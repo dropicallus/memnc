@@ -52,11 +52,32 @@ ACTIVE_STATES = {"CODING", "PLANNING", "CRITIQUE", "RECEIVED", "CRITIQUING"}
 STATUS_SUBJECT = "mesh.control.update"
 
 
-def sh(cmd: list[str], *, cwd: Path = REPO, timeout: int = 1800) -> tuple[int, str]:
+def _clean_env() -> dict[str, str]:
+    """Env for docker compose: no mesh vars, or they leak into interpolation.
+
+    The service runs with NATS_URL/NATS_NKEYS_SEED for its own bus connection;
+    compose would substitute those into the worker containers (${NATS_URL:-...}),
+    which made every recreated worker dial 127.0.0.1:4222 inside its container.
+    """
+    env = dict(os.environ)
+    for key in ("NATS_URL", "NATS_TOKEN", "NATS_NKEYS_SEED", "NATS_SERVERS"):
+        env.pop(key, None)
+    return env
+
+
+def sh(
+    cmd: list[str], *, cwd: Path = REPO, timeout: int = 1800, clean_env: bool = False
+) -> tuple[int, str]:
     """Run a command in the repo; return (rc, combined output)."""
     try:
         proc = subprocess.run(
-            cmd, cwd=str(cwd), capture_output=True, text=True, timeout=timeout, check=False
+            cmd,
+            cwd=str(cwd),
+            capture_output=True,
+            text=True,
+            timeout=timeout,
+            check=False,
+            env=_clean_env() if clean_env else None,
         )
         return proc.returncode, (proc.stdout + proc.stderr).strip()
     except subprocess.TimeoutExpired:
@@ -95,6 +116,20 @@ async def active_tasks() -> int:
     except Exception as exc:  # noqa: BLE001 - never silently report an idle mesh
         print(f"active_tasks: bus lookup failed ({exc}); assuming bus is busy", flush=True)
         return 10**6
+
+
+def _resolve_drain_timeout(data: dict, default: int) -> int:
+    """drain_timeout from the request, or the CLI default when absent.
+
+    Must not use ``or``: a caller passing ``0`` (update immediately once a task
+    has cleared) is a valid value, and ``0 or default`` would silently swap it
+    for the default (as within-loop ``0`` means "no wait", that choked every
+    --force --drain-timeout 0 request into a 900 s drain).
+    """
+    raw = data.get("drain_timeout")
+    if raw is None:
+        return default
+    return int(raw)
 
 
 async def run_update(
@@ -157,7 +192,11 @@ async def run_update(
 
     sh(["systemctl", "--user", "stop", "memnc-backlog-driver"], timeout=120)
     try:
-        rc, out = sh(["docker", "compose", "create", "--force-recreate", *services], timeout=600)
+        rc, out = sh(
+            ["docker", "compose", "create", "--force-recreate", *services],
+            timeout=600,
+            clean_env=True,
+        )
         if rc != 0:
             await status("error", f"recreate failed: {out[-800:]}")
             return
@@ -199,7 +238,7 @@ async def main() -> int:
             node,
             ref=str(data.get("ref") or "main"),
             force=bool(data.get("force")),
-            drain_timeout=args.drain_timeout,
+            drain_timeout=_resolve_drain_timeout(data, args.drain_timeout),
             nc=nc,
             dry_run=bool(data.get("dry_run")),
         )
