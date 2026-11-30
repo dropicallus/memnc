@@ -235,6 +235,20 @@ class Settings(BaseSettings):
     # advertised model from the roster instead of re-picking the broken one.
     # Human retry intent (model_override) always wins.
     model_rotate_on_fail: bool = True
+    # Baustein 2 (E9 T9.7-T9.9): wenn aktiv, filtert die Rotation gewaehlte
+    # Modelle gegen den Serving-Twin (ModelManager->NodeHealth). Ein Modell ist
+    # nur dann waehlbar, wenn ein frischer Node es schon geladen hat ODER seine
+    # (bekannte) Groesse in den freien VRAM eines frischen Nodes passt. Ohne
+    # frischen Twin (keine Health-Meldungen) wird nichts blockiert -> identisches
+    # Verhalten wie ohne Flag, damit der Wechsel ohne Serving-Infra lauffaehig bleibt.
+    model_rotate_serve_aware: bool = True
+    # Baustein 3 (E9 T9.10): wenn aktiv, sendet die Rotation nach dem
+    # serve-aware-Gate einen ENSURE-Intent (mesh.model.intent) aus, falls
+    # das Gate keine Kandidaten uebrig laesst, damit ein ModelManager ein
+    # passendes Modell zur Laufzeit hochfahren kann. Failsoft: fehlt der
+    # Intent-Kanal (kein publish_model_intent), wird nichts gesendet und die
+    # Rotation verhaelt sich wie ohne das Flag.
+    model_rotate_ensure_on_stall: bool = True
     # Ship-gate V2 (docs/roadmap.md): mechanical deliverable
     # checks, opt-in like done_requires_activity. 0 = check off.
     verify_min_lines: int = 0

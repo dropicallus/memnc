@@ -1,6 +1,7 @@
 """Tests for synergy aggregation (plan section 14.13, step 3/5)."""
 
 import asyncio
+from datetime import UTC
 
 from memnc.observations import TaskObservation
 from memnc.synergy import (
@@ -141,6 +142,79 @@ def test_one_in_three_keeps_claiming_at_default() -> None:
     # only clearly-bad records (0/3) bench themselves
     stats = {"node-x:model": {"total": 3, "successes": 1, "success_ratio": 1 / 3}}
     assert not should_withdraw(stats, "node-x:model")
+
+
+def test_server_success_window_drops_old_failures() -> None:
+    # Two old failures must age out so a benched server can recover.
+    route = {"planner": "node-x:model", "coder": "node-y:model"}
+    old = [
+        _obs("f1", "failed", route).model_copy(update={"observed_at": "2026-01-01T00:00:00+00:00"}),
+        _obs("f2", "failed", route).model_copy(update={"observed_at": "2026-01-02T00:00:00+00:00"}),
+    ]
+    new = [
+        _obs("d1", "done", route).model_copy(update={"observed_at": f"2026-02-0{i}T00:00:00+00:00"})
+        for i in (1, 2, 3)
+    ]
+    stats = compute_server_success(old + new, window=3)
+    assert stats["node-x:model"]["total"] == 3
+    assert stats["node-x:model"]["success_ratio"] == 1.0
+
+
+def test_infra_error_failures_do_not_bench() -> None:
+    # A dead back-end (HTTP 500 / closed client) is not model evidence.
+    route = {"planner": "node-x:model"}
+    obs = [
+        _obs("i1", "failed", route).model_copy(
+            update={"error": "HTTP 500 Internal Server Error"}
+        ),
+        _obs("i2", "failed", route).model_copy(
+            update={"error": "Cannot send a request, as the client has been closed."}
+        ),
+        _obs("i3", "failed", route).model_copy(
+            update={"error": "Context size has been exceeded."}
+        ),
+    ]
+    assert compute_server_success(obs) == {}
+
+
+def test_should_withdraw_cooldown_allows_probe() -> None:
+    from datetime import datetime
+
+    stats = {"node-x:model": {"total": 3, "successes": 0, "success_ratio": 0.0}}
+    now = datetime(2026, 3, 1, 12, 0, tzinfo=UTC)
+    assert should_withdraw(stats, "node-x:model") is True
+    assert (
+        should_withdraw(
+            stats,
+            "node-x:model",
+            last_seen_at="2026-03-01T11:00:00+00:00",
+            cooldown_s=1800,
+            now=now,
+        )
+        is False
+    )
+    assert (
+        should_withdraw(
+            stats,
+            "node-x:model",
+            last_seen_at="2026-03-01T11:50:00+00:00",
+            cooldown_s=1800,
+            now=now,
+        )
+        is True
+    )
+
+
+def test_last_server_seen_at() -> None:
+    from memnc.synergy import last_server_seen_at
+
+    route = {"planner": "node-x:model", "coder": "node-y:model"}
+    obs = [
+        _obs("t1", "failed", route).model_copy(update={"observed_at": "2026-01-01T00:00:00+00:00"}),
+        _obs("t2", "failed", route).model_copy(update={"observed_at": "2026-01-05T00:00:00+00:00"}),
+    ]
+    assert last_server_seen_at(obs, "node-x:model") == "2026-01-05T00:00:00+00:00"
+    assert last_server_seen_at(obs, "node-z:model") is None
 
 
 # -- 14.13 step 3 views: console dashboard + Telegram digest ------------------

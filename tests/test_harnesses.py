@@ -185,6 +185,14 @@ class _FakeBus:
     async def put_snapshot(self, snapshot):
         return None
 
+    async def get_budget(self, model, role):
+        from memnc.adaptive import initial_budget_for
+
+        return initial_budget_for(role)
+
+    async def put_budget(self, model, role, budget):
+        return None
+
 
 class _FakeTools:
     available = True

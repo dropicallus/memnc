@@ -103,3 +103,93 @@ async def test_missing_model_for_load_is_rejected(manager):
     result = manager.handle_intent(ModelIntentOp.LOAD, mcp=mcp)
     assert result["ok"] is False
     assert result["reason"] == "bad_request"
+
+
+# --- Baustein 3: mesh.model.intent channel (IntentListener) ----------
+
+
+class _FakeNats:
+    """Mirrors the exact surface IntentListener uses: nc.subscribe(cb=...)."""
+
+    def __init__(self):
+        self.handlers = {}
+
+    async def subscribe(self, subject, cb=None, **k):
+        self.handlers[subject] = cb
+        return _Sub()
+
+    async def dispatch(self, subject, data):
+        if subject in self.handlers:
+            await self.handlers[subject](type("M", (), {"data": data, "subject": subject})())
+
+
+class _FakeBus:
+    def __init__(self):
+        self.nc = _FakeNats()
+
+
+class _Sub:
+    async def unsubscribe(self):
+        pass
+
+
+from memnc.schema import Envelope, Kind, ModelIntent  # noqa: E402
+
+
+def _intent_bytes(**fields):
+    intent = ModelIntent(op=ModelIntentOp.ENSURE, model="critic-3b", **fields)
+    return Envelope(
+        task_id="model", trace_id="tr", kind=Kind.COMMAND, node=intent.node,
+        payload={"intent": intent.model_dump()},
+    ).model_dump_json().encode()
+
+
+async def test_listener_dispatches_ensure_to_manager(manager):
+    mcp = _FakeMCP(_registry())
+    from memnc.model_manager import IntentListener
+
+    bus = _FakeBus()
+    listener = IntentListener(manager=manager, mcp=mcp, bus=bus, node="node-a")
+    await listener.subscribe()
+    assert listener.subscribed is True
+    await bus.nc.dispatch("mesh.model.intent", _intent_bytes())
+    names = [n for n, _ in mcp.calls]
+    assert "start_server" in names
+    assert "validate_models" in names
+
+
+async def test_listener_ignores_intent_for_other_node(manager):
+    mcp = _FakeMCP(_registry())
+    from memnc.model_manager import IntentListener
+
+    bus = _FakeBus()
+    listener = IntentListener(manager=manager, mcp=mcp, bus=bus, node="node-a")
+    await listener.subscribe()
+    # Intent explicitly targeting node-b must not run on node-a.
+    await bus.nc.dispatch("mesh.model.intent", _intent_bytes(node="node-b"))
+    assert mcp.calls == []
+
+
+async def test_listener_tolerates_unparseable_message(manager):
+    mcp = _FakeMCP(_registry())
+    from memnc.model_manager import IntentListener
+
+    bus = _FakeBus()
+    listener = IntentListener(manager=manager, mcp=mcp, bus=bus, node="node-a")
+    await listener.subscribe()
+    await bus.nc.dispatch("mesh.model.intent", b"not json")
+    assert mcp.calls == []  # must not crash, just ignored
+
+
+async def test_listener_subscribe_failure_is_failsoft(manager):
+    mcp = _FakeMCP(_registry())
+    from memnc.model_manager import IntentListener
+
+    class _NoSubscribeBus:
+        class nc:
+            async def subscribe(self, subject, cb=None, **k):
+                raise OSError("no nats")
+
+    listener = IntentListener(manager=manager, mcp=mcp, bus=_NoSubscribeBus(), node="node-a")
+    await listener.subscribe()  # must not raise
+    assert listener.subscribed is False

@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import json
 import logging
 import os
 import time
@@ -27,6 +28,7 @@ from nats.js.errors import (
 )
 
 from . import acl
+from .adaptive import StepBudget, initial_budget_for
 from .config import Settings
 from .observations import OBSERVATIONS_BUCKET, TaskObservation
 from .pheromone import PheromoneStore
@@ -46,6 +48,7 @@ from .schema import (
     SUBJECT_DLQ,
     SUBJECT_EVENTS,
     SUBJECT_MODEL_DECISION,
+    SUBJECT_MODEL_INTENT,
     SUBJECT_RESULT,
     SUBJECT_SHUTDOWN,
     TERMINAL_STATES,
@@ -61,6 +64,7 @@ from .schema import (
     GrantLevel,
     GrantRecord,
     Kind,
+    ModelIntent,
     ModelReputation,
     ModelRequest,
     NodeInfo,
@@ -69,6 +73,7 @@ from .schema import (
     TaskState,
     TrustEntry,
     background_key,
+    budget_key,
     new_id,
     now_iso,
     reputation_key,
@@ -431,6 +436,45 @@ class Bus:
         await self.kv.put(reputation_key(model), rep.model_dump_json().encode())
         return rep
 
+    # -- Adaptive per-model+role budget -------------------------------------
+    async def get_budget(self, model: str, role: str) -> StepBudget:
+        """Fetch the learned execution budget for a model+role.
+
+        Partitioned per model: a model switch reads nothing here, so the next
+        run re-arms at the initial budget and the rejection/learning cycle
+        starts over (schema.budget_key replaces ':' KV-forbidden chars).
+        """
+        assert self.kv is not None
+        try:
+            entry = await self.kv.get(budget_key(model, role))
+            return StepBudget(**json.loads(entry.value))
+        except (KeyError, KeyNotFoundError, ValueError):
+            # No learned value yet (fresh model/key): seed from the operator's
+            # configured timeouts instead of the small adaptive defaults. The
+            # config constants (planner/coder/critic_timeout_s) are set for the
+            # real hardware/model wall-clock — a 26B model decoding a full
+            # num_predict=32768 turn takes 15-27 min, which the old 600s
+            # hardcoded start could never reach, so the learning loop would
+            # only ever see timeouts. Start where the operator says the work
+            # actually fits, then let feedback tune from there.
+            try:
+                from .schema import Role
+
+                config_role = Role(role)
+                return StepBudget(
+                    steps=self.settings.max_tool_steps,
+                    timeout_s=self.settings.timeout_for(config_role),
+                )
+            except Exception:  # noqa: BLE001 - fall back to static defaults
+                return initial_budget_for(role)
+
+    async def put_budget(self, model: str, role: str, budget: StepBudget) -> None:
+        """Persist the learned budget for a model+role (best effort)."""
+        assert self.kv is not None
+        await self.kv.put(
+            budget_key(model, role), json.dumps(budget.__dict__).encode()
+        )
+
     async def record_critic_feedback(
         self,
         coder_model: str,
@@ -492,6 +536,24 @@ class Bus:
             payload={"event": "model.decision", "request": request.model_dump()},
         )
         await self.nc.publish(SUBJECT_MODEL_DECISION, envelope.model_dump_json().encode())
+
+    async def publish_model_intent(self, intent: ModelIntent) -> None:
+        """Send a model-manager intent (Baustein 3, E9 T9.10).
+
+        The orchestrator states *demand* (e.g. ENSURE), the ModelManager
+        process — subscribing on ``mesh.model.intent`` — executes it against
+        its llauncher MCP. Node-scoped intents carry the target node; an
+        empty ``node`` means any manager that can satisfy the intent.
+        """
+        assert self.nc is not None
+        envelope = Envelope(
+            task_id="model",
+            trace_id=new_id(),
+            kind=Kind.COMMAND,
+            node=intent.node,
+            payload={"intent": intent.model_dump()},
+        )
+        await self.nc.publish(SUBJECT_MODEL_INTENT, envelope.model_dump_json().encode())
 
     async def publish_shutdown(
         self, *, node: str | None = None, reason: str = "control"

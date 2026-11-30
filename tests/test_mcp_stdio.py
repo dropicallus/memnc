@@ -100,3 +100,60 @@ async def test_mcp_client_reconnects_after_server_death(tmp_path):
         assert client.available
     finally:
         await client.close()
+
+
+class _ToolCamel:
+    name = "read_file"
+    description = "Read a file."
+    inputSchema = {"type": "object", "properties": {"path": {"type": "string"}}, "required": ["path"]}
+
+
+class _ToolSnake:
+    """mcp 2.x shape: input_schema instead of inputSchema."""
+
+    name = "read_file"
+    description = "Read a file."
+    input_schema = {"type": "object", "properties": {"path": {"type": "string"}}, "required": ["path"]}
+
+
+class _ToolDumpOnly:
+    name = "read_file"
+    description = "Read a file."
+
+    def model_dump(self):
+        return {
+            "name": "read_file",
+            "input_schema": {
+                "type": "object",
+                "properties": {"path": {"type": "string"}},
+                "required": ["path"],
+            },
+        }
+
+
+@pytest.mark.parametrize("tool", [_ToolCamel(), _ToolSnake(), _ToolDumpOnly()])
+def test_tool_schema_survives_sdk_spellings(tool):
+    from memnc.mcp.client import _to_openai_tool
+
+    params = _to_openai_tool(tool)["function"]["parameters"]
+    assert params["required"] == ["path"]
+    assert "path" in params["properties"]
+
+
+@pytest.mark.asyncio
+async def test_mcp_tool_schemas_expose_required_arguments(tmp_path):
+    settings = Settings(
+        workspace_root=tmp_path,
+        allow_shell=True,
+        shell_timeout_s=10,
+        mcp_enabled=True,
+    )
+    client = MCPClient(settings)
+    await client.start()
+    try:
+        by_name = {s["function"]["name"]: s["function"]["parameters"] for s in client.schemas}
+        assert "path" in by_name["read_file"]["properties"]
+        assert by_name["read_file"]["required"] == ["path"]
+        assert "path" in by_name["list_dir"]["properties"]
+    finally:
+        await client.close()

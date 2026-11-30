@@ -36,7 +36,12 @@ class StepBudget:
 MIN_STEPS = 1
 MAX_STEPS = 10
 MIN_TIMEOUT_S = 60
-MAX_TIMEOUT_S = 600
+# Must exceed the wall-clock cost of a full completion: 26B reasoning models on
+# 2x RX 6800 XT at ~20-40 tok/s decode a full num_predict=32768 turn in 15-27
+# minutes, so a single worker step can legitimately take >600s. A 600s cap
+# makes every long inference look like a timeout and collapses the learned
+# budget; the ceiling must let a real inference finish.
+MAX_TIMEOUT_S = 3600
 
 # How strongly one observation moves the budget.
 STEPS_DELTA = 1

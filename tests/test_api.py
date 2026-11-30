@@ -132,6 +132,7 @@ def test_write_verbs_cover_t2_actions():
         "cancel",
         "retry",
         "decide",
+        "answer",
         "stop_worker",
         "pause_node",
         "resume_node",

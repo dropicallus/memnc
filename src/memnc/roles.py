@@ -10,7 +10,7 @@ from .schema import MessageTuple, Role
 
 # Recorded with every bench result and worker deposit. Bump it when the prompt
 # text changes; records written under an older value keep that value.
-PROMPT_VERSION = "1.1"
+PROMPT_VERSION = "1.2"
 
 MAX_FILE_CHARS = 20_000
 MAX_PROMPT_CHARS = 90_000
@@ -55,6 +55,9 @@ SYSTEM_PROMPTS: dict[Role, str] = {
         "JSON response. Before finishing, verify every Python file compiles "
         "(for example run `python -m py_compile <file>` with run_shell when available). "
         "If you are revising, address every issue from the critique. "
+        "When the critique (or its past-failure evidence) names a root cause, "
+        "explain in `note` how you are fixing it rather than merely re-listing "
+        "the task. "
         "If a blocking requirement is ambiguous or impossible without a decision, "
         'reply with {"question": "your question"} instead of files; the task pauses '
         "until a human answers. "
@@ -67,12 +70,21 @@ SYSTEM_PROMPTS: dict[Role, str] = {
         "`python -m py_compile <file>`), and do not approve code that fails to parse. "
         "Reply with ONLY a JSON object of the form:\n"
         '{"approved": true|false, "summary": "...", '
+        '"diagnosis": "root-cause hypothesis or empty string", '
         '"issues": [{"file": "...", "line": 1, "severity": "minor|major|blocker", '
         '"issue": "...", "fix": "..."}]}\n'
+        "When the intermediate output lists tool-failure blockers (empty/truncated "
+        "tool arguments, connection errors, no usable artifact) or the task clearly "
+        "never ran, set `diagnosis` to your root-cause hypothesis so the coder is "
+        "told the real problem instead of only being re-sent to retry. "
         "If you need information from the human (for example which of two valid "
         'interpretations applies), reply with {"question": "your question"} instead of a '
         "verdict; the task pauses until a human answers. "
-        "Approve only if the implementation is correct, complete and safe. No prose, no markdown fences."
+        "Approve only if the implementation is correct, complete and safe. "
+        "If past-failure evidence is included, treat it as context: check "
+        "whether those failure patterns apply to this code, but do not reject "
+        "solely because a pattern keyword matches — verify against the actual "
+        "code. No prose, no markdown fences."
     ),
 }
 
@@ -130,8 +142,26 @@ def build_user_prompt(
             if io.files:
                 io_parts.append(f"FILES:\n{_format_files([f.model_dump() for f in io.files])}")
             if io.issues:
+                blocker_issues = [i for i in io.issues if i.severity == "blocker"]
                 io_parts.append(f"ISSUES:\n{_dump([i.model_dump() for i in io.issues])}")
-            parts.append("INTERMEDIATE OUTPUT (superseded by your result):\n" + "\n".join(io_parts))
+                if blocker_issues:
+                    io_parts.append(
+                        "Coder tool-failure blockers present: diagnose the root "
+                        "cause (per the CRITIC instructions set `diagnosis`); do "
+                        "not reject code that never ran for code-level defects."
+                    )
+            # Team channel: the producer's root-cause diagnosis and written
+            # rebuttal ride the same IntermediateOutput so the peer answers
+            # the real problem, not a re-summary.
+            if io.diagnosis:
+                io_parts.append(
+                    f"CRITIC DIAGNOSIS (root-cause hypothesis to answer):\n{io.diagnosis}"
+                )
+            if io.note:
+                io_parts.append(f"PRODUCER NOTE:\n{io.note}")
+            parts.append(
+                "INTERMEDIATE OUTPUT (superseded by your result):\n" + "\n".join(io_parts)
+            )
     else:
         parts: list[str] = [f"TASK:\n{payload.get('task', '')}"]
         context = payload.get("context")
@@ -160,12 +190,26 @@ def build_user_prompt(
         parts.append(f"CURRENT IMPLEMENTATION SUMMARY:\n{code.get('summary', '')}")
         parts.append(f"CURRENT FILES:\n{_format_files(code.get('files', []))}")
 
+    failures = payload.get("code_failures") or []
+    if failures and role is Role.CRITIC:
+        parts.append(
+            "CODER TOOL FAILURES (why the coder could not produce useful "
+            "output — diagnose the cause, do not reject code that never ran):\n"
+            + _dump(failures)
+        )
+
     critique = payload.get("critique")
     if critique and role is Role.CODER:
         parts.append(
             "CRITIQUE TO ADDRESS (this is revision "
             f"{payload.get('revisions', 0)}):\n{_dump(critique)}"
         )
+        diag = critique.get("diagnosis")
+        if diag:
+            parts.append(
+                "CRITIC DIAGNOSIS (root-cause hypothesis to fix, answer it "
+                "directly in your `note`):\n" + diag
+            )
 
     last_error = payload.get("last_error")
     if last_error and role is Role.CODER:

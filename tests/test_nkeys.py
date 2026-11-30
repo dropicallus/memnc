@@ -20,8 +20,11 @@ class TestFailClosedSeed:
         s = Settings(nats_nkeys_seed="/nonexistent/node-b.nk")
         assert s.nats_nkeys_seed == "/nonexistent/node-b.nk"
 
-    def test_default_is_none_token_mode(self):
-        s = Settings()
+    def test_default_is_none_token_mode(self, monkeypatch):
+        # The default is about the *code*, not the shell: a developer box with
+        # NATS_NKEYS_SEED exported must not turn this into a false red.
+        monkeypatch.delenv("NATS_NKEYS_SEED", raising=False)
+        s = Settings(_env_file=None)
         assert s.nats_nkeys_seed is None
 
 

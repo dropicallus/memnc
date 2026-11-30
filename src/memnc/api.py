@@ -36,6 +36,7 @@ WRITE_VERBS = {
     "task.cancel",
     "task.retry",
     "task.decide",
+    "task.answer",
     "node.stop_worker",
     "node.pause_node",
     "node.resume_node",
@@ -148,6 +149,7 @@ class ApiServer:
             approved=args.get("approved"),
             gate=str(args.get("gate") or ""),
             model_override=str(args.get("model_override") or ""),
+            text=str(args.get("text") or ""),
         )
         assert self.bus.nc is not None
         reply = await self.bus.nc.request(

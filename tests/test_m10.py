@@ -74,6 +74,14 @@ class FakeBus:
     async def get_result(self, *_):
         return None
 
+    async def get_budget(self, model, role):
+        from memnc.adaptive import initial_budget_for
+
+        return initial_budget_for(role)
+
+    async def put_budget(self, model, role, budget):
+        return None
+
 
 def _planner_snapshot(task_id="parent-1", n_steps=2, fanout=True) -> TaskSnapshot:
     snapshot = TaskSnapshot(
@@ -193,6 +201,69 @@ def test_snapshot_fanout_defaults():
     assert snapshot.fanout is False
     assert snapshot.subtasks == {}
     assert snapshot.parent_task_id == ""
+
+
+async def _drive_replan(
+    orchestrator: Orchestrator, snapshot: TaskSnapshot
+) -> None:
+    """Feed a second (replan) PLANNER result through _handle_result."""
+    payload = {
+        "ok": True,
+        "output": {
+            "plan": [
+                {"step": 1, "description": "do part 1", "id": "s1"},
+                {"step": 2, "description": "do part 2", "id": "s2"},
+            ]
+        },
+        "model": "qwen36-a3b-32k",
+    }
+    envelope = Envelope(
+        task_id=snapshot.task_id,
+        trace_id="trace-1",
+        kind=Kind.RESULT,
+        role=Role.PLANNER,
+        node="node-a",
+        payload=ResultPayload(**payload).model_dump(),
+    )
+
+    class _Msg:
+        subject = "mesh.task.result.node-a"
+        data = envelope.model_dump_json().encode()
+
+    await orchestrator._handle_result(_Msg())
+
+
+def test_fanout_parent_does_not_duplicate_subtasks_on_replan():
+    """One fanout task fans out exactly once (M10 guard).
+
+    After _fanout parks the parent (last_action=fanout-wait), a second
+    PLANNER result must NOT re-fanout — that would duplicate every subtask.
+    """
+    orchestrator = Orchestrator(Settings())
+    orchestrator.bus = FakeBus()  # type: ignore[assignment]
+    snapshot = _planner_snapshot(task_id="p-replan")
+    orchestrator.bus.snapshots[snapshot.task_id] = snapshot
+
+    # First fan-out emits 2 subtasks and parks the parent.
+    asyncio.run(orchestrator._fanout(snapshot))
+    first_submission_count = len(orchestrator.bus.nc.submitted)
+    assert first_submission_count == 2
+
+    # Wrap _fanout so a re-fanout would be observable (emit only).
+    called = {"fanout": 0}
+
+    original_fanout = orchestrator._fanout
+
+    async def bump(*_args, **_kwargs):
+        called["fanout"] += 1
+
+    orchestrator._fanout = bump  # type: ignore[method-assign]
+    asyncio.run(_drive_replan(orchestrator, snapshot))
+
+    assert called["fanout"] == 0, "re-plan must not re-fanout a parked parent"
+    assert len(orchestrator.bus.nc.submitted) == first_submission_count
+    assert len(snapshot.subtasks) == 2
+    orchestrator._fanout = original_fanout  # type: ignore[method-assign]
 
 
 def test_ledger_subject_not_in_stream_coverage():

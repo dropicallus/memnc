@@ -169,6 +169,7 @@ def _node_subs(node: str) -> list[str]:
         "mesh.agent.work",  # SUBJECT_AGENT_WORK: adapter work loop ingress
         "mesh.auction.*.*",
         "mesh.shutdown",  # SUBJECT_SHUTDOWN: workers receive (never publish) a shutdown broadcast
+        "mesh.model.intent",  # IntentListener (SUBJECT_MODEL_INTENT): node model manager receives load/unload
         f"mesh.node.{node}.>",
         "mem.agent.*.work",
         "$KV.>",

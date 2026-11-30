@@ -68,6 +68,7 @@ COMMAND_GROUPS: list[tuple[str, list[tuple[str, str, str]]]] = [
             ("submit", "new task", "<task>"),
             ("cancel", "cancel task", "<task-id>"),
             ("retry", "rerun task (optionally another model)", "<task-id> [--model <name>]"),
+            ("answer", "respond to a parked clarifying question", "<task-id> <text>"),
             ("stop worker", "withdraw a node", "<node>"),
         ],
     ),
@@ -114,7 +115,7 @@ MIN_TASK_PREFIX = 6
 
 # Verbs that change mesh state. Only senders on TELEGRAM_ALLOW_USERS may use
 # them; any allowed chat may still read.
-WRITE_VERBS = frozenset({"submit", "cancel", "retry", "approve", "reject", "gate", "stop"})
+WRITE_VERBS = frozenset({"submit", "cancel", "retry", "answer", "approve", "reject", "gate", "stop"})
 NOT_AUTHORIZED = "not authorized: write commands need an allow-listed user"
 
 
@@ -498,6 +499,7 @@ class TelegramObserver:
         self._seen_nodes: set[str] = set()
         self._seen_requests: set[str] = set()
         self._pending_submit: set[str] = set()
+        self._parked_alerts: set[str] = set()
 
     # -- outbound ----------------------------------------------------------
     async def _push_pending_requests(self) -> None:
@@ -513,6 +515,43 @@ class TelegramObserver:
                     format_pending_request(r),
                     markup=mreq_buttons(r.request_id),
                 )
+
+    async def _push_park_alerts(self) -> None:
+        """E8/§14.10: parked work older than ten minutes becomes a DM.
+
+        The console already ranks problems; the observer reuses that list so
+        the chat and the dashboard can never disagree about what is stuck.
+        Deduped by the problem's stable ``key``; the key is dropped again once
+        the task is unblocked, so the next park alerts afresh.
+        """
+        if not getattr(self.settings, "telegram_park_alerts", True):
+            return
+        from .console_view import collect_problems
+
+        parked = getattr(self, "_parked_alerts", None)
+        if parked is None:
+            parked = self._parked_alerts = set()
+        tasks = [t.model_dump() for t in await self.bus.list_tasks()]
+        nodes = [n.model_dump() for n in await self.bus.list_nodes()]
+        alerts = [
+            p
+            for p in collect_problems(tasks, nodes)
+            if p.get("notify") and p.get("key")
+        ]
+        live = {p["key"] for p in alerts}
+        parked &= live  # re-arm tasks that got unblocked
+        for problem in alerts:
+            if problem["key"] in parked:
+                continue
+            parked.add(problem["key"])
+            minutes = int((problem.get("age_s") or 0) // 60)
+            text = f"WAITING {minutes} min: {problem.get('title', '')}"
+            if problem.get("detail"):
+                text += f"\n{problem['detail']}"
+            task_id = problem.get("task_id") or ""
+            if task_id:
+                text += f"\n/task {task_id[:12]}"
+            await self.broadcast(text, markup=task_buttons(task_id) if task_id else None)
 
     async def broadcast(self, text: str, markup: dict[str, Any] | None = None) -> None:
         for chat in sorted(self.chats):
@@ -632,9 +671,17 @@ class TelegramObserver:
                     await self.broadcast("mesh: " + "; ".join(parts))
                 self._seen_nodes = current
                 await self._push_pending_requests()
+                try:
+                    await self._push_park_alerts()
+                except Exception as exc:  # noqa: BLE001 - one optional push must not stop the poll
+                    log.warning(
+                        "park alerts failed: %s",
+                        _redact(str(exc), getattr(getattr(self, "bot", None), "token", "")),
+                    )
             except Exception as exc:  # noqa: BLE001 - observer must never disturb the mesh
                 log.warning(
-                    "roster poll failed: %s", _redact(str(exc), getattr(self.bot, "token", ""))
+                    "roster poll failed: %s",
+                    _redact(str(exc), getattr(getattr(self, "bot", None), "token", "")),
                 )
             await asyncio.sleep(max(self.settings.telegram_poll_s, 5))
 
@@ -756,6 +803,20 @@ class TelegramObserver:
             tid = await self._resolve_task(chat, parts[2])
             if tid:
                 await self._control(chat, "decide", f"{tid} {parts[1]}")
+        elif cmd == "answer":
+            # /answer <task-id> <text>: answer a parked clarifying question
+            # (TaskState.WAIT_INPUT). Resolves the id like cancel/retry, then
+            # forwards task_id + text through the same gated mesh.control path.
+            if len(parts) < 3:
+                await self.bot.send_message(
+                    chat, "usage: /answer <task-id> <text>"
+                )
+                return
+            self._pending_submit.discard(chat)
+            tid = await self._resolve_task(chat, parts[1])
+            if not tid:
+                return
+            await self._control(chat, "answer", f"{tid} {parts[2]}")
         elif cmd in ("submit", "cancel", "retry"):
             if cmd == "submit" and len(parts) < 2:
                 # 14.11 item 11 (drafted submit): /submit with no argument
@@ -873,6 +934,7 @@ class TelegramObserver:
             "cancel": "task.cancel",
             "retry": "task.retry",
             "decide": "task.decide",
+            "answer": "task.answer",
             "stop_worker": "node.stop_worker",
             "pause_node": "node.pause_node",
             "resume_node": "node.resume_node",
@@ -888,6 +950,12 @@ class TelegramObserver:
             words = argument.split()
             args["task_id"] = words[0].lstrip("#") if words else ""
             args["approved"] = len(words) >= 2 and words[1] == "approve"
+        elif action == "answer":
+            # task_id + text, split on the first space so the answer text
+            # may itself contain spaces.
+            words = argument.split(maxsplit=1)
+            args["task_id"] = words[0].lstrip("#") if words else ""
+            args["text"] = words[1] if len(words) >= 2 else ""
         elif action in ("cancel", "retry"):
             args["task_id"] = argument.split()[0].lstrip("#")
             if model_override:

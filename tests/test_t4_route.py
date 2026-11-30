@@ -68,7 +68,7 @@ def test_worker_records_route_on_advance():
 
     async def scenario():
         # _run stamps the executed model onto the result (T4)
-        async def fake_run_impl(env, snap):
+        async def fake_run_impl(env, snap, budget=None):
             return ResultPayload(ok=True, output={})
 
         worker._run_impl = fake_run_impl  # type: ignore[method-assign]

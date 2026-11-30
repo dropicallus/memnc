@@ -41,7 +41,9 @@ class _Router:
         self.critic_outputs = list(critic_outputs)
         self.planner_output = planner_output
 
-    async def __call__(self, envelope: Envelope, snapshot: TaskSnapshot) -> ResultPayload:
+    async def __call__(
+        self, envelope: Envelope, snapshot: TaskSnapshot, budget=None
+    ) -> ResultPayload:
         role = (envelope.role or Role.CODER).value
         self.calls.append((role, (envelope.payload or {}).get("model_override")))
         if role == "coder":

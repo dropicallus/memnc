@@ -214,10 +214,18 @@ async def request_json(
             delay = min(delay * 2, 8)
             continue
 
-        if response.status_code in (429, 500, 502, 503, 504) and attempt < retries:
-            await asyncio.sleep(delay)
-            delay = min(delay * 2, 8)
-            continue
+        if response.status_code in (429, 500, 502, 503, 504):
+            text = (response.text or "").strip()[:600]
+            # A prompt that does not fit the slot's context window fails
+            # deterministically; retrying only re-sends the same oversized
+            # prompt. llama.cpp answers 500 with a one-line reason body, so
+            # surface that text instead of an opaque status code.
+            fatal = "context" in text.lower() or "exceed" in text.lower()
+            if attempt < retries and not fatal:
+                await asyncio.sleep(delay)
+                delay = min(delay * 2, 8)
+                continue
+            raise RuntimeError(f"HTTP {response.status_code} from {url}: {text}")
         response.raise_for_status()
         return response.json()
 

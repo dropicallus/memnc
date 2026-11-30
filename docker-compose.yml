@@ -53,7 +53,7 @@ x-mesh-env: &mesh-env
   # T7: pull whitelist. Empty list = pull path closed (matches the code default
   # in config.py — secure by default). Patterns are fnmatch against ollama
   # model tags. Enable explicitly in .env, e.g.:
-  #   MODEL_PULL_WHITELIST=["llama3.2:3b","llama3.1:8b","qwen2.5:7b","qwen2.5-coder:7b","gemma*"]
+  #   MODEL_PULL_WHITELIST=["llama3.2:3b","llama3.1:8b","qwen36*","gemma*"]
   MODEL_PULL_WHITELIST: ${MODEL_PULL_WHITELIST:-[]}
   # 15.3 item 5: experience store. Default off = no deposits written;
   # enable in .env (EXPERIENCE_FROM_OBSERVATIONS=1). The store file path is
@@ -220,7 +220,7 @@ services:
       ROLE: coder
       NODE_NAME: ${NODE_NAME:-node-a}-coder
       NATS_NKEYS_SEED: /secrets/${NODE_NAME:-node-a}-coder.nk
-      MODEL_CODER: ${MODEL_CODER:-qwen2.5-coder:7b}
+      MODEL_CODER: ${MODEL_CODER:-qwen36-a3b-32k}
       HARNESS_CODER: ${HARNESS_CODER:-inproc}
     volumes:
       - /home/frank/memnc-work/node-a:/workspace

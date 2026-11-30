@@ -34,6 +34,7 @@ from .schema import (
     Background,
     CoderOutput,
     ControlCommand,
+    CriticIssue,
     CriticOutput,
     Envelope,
     GrantLevel,
@@ -41,6 +42,8 @@ from .schema import (
     Kind,
     MessageTuple,
     ModelEntry,
+    ModelIntent,
+    ModelIntentOp,
     NodeHealth,
     PlannerOutput,
     ResultPayload,
@@ -56,6 +59,29 @@ from .scoring import router_candidates, score_candidates
 from .version import code_version
 
 log = logging.getLogger(__name__)
+
+
+def _diagnosis_as_issues(raw: list[dict]) -> list[CriticIssue]:
+    """Turn the coder-run tool-cause record into blocker issues the critic
+    sees. Keeps the "no hammer" origin explicit instead of a bare absent-file
+    narrative."""
+    out: list[CriticIssue] = []
+    for f in raw:
+        tool = f.get("tool", "?")
+        kind = f.get("kind", "tool_error")
+        detail = f.get("detail", "")
+        repeats = f.get("repeats", 1)
+        out.append(
+            CriticIssue(
+                file=None,
+                line=None,
+                severity="blocker",
+                issue=f"tool '{tool}' failed ({kind}) x{repeats}"
+                + (f": {detail[:200]}" if detail else ""),
+                fix="",
+            )
+        )
+    return out
 
 
 def now_iso_age_s(ts: str, now: float) -> float:
@@ -144,6 +170,35 @@ class Allocator:
         free, node = candidates[0]
         return self._claim(AllocResult(ok=True, model=model, node=node), task_id, size_mb)
 
+    def serving_ok(self, model: str) -> bool:
+        """Serving-twin gate for model choice (Baustein 2, E9 T9.7-T9.9).
+
+        A candidate model is acceptable to the rotation/advisory only if a
+        fresh node has it loaded, or (when we know its size) it fits into the
+        free VRAM of some fresh node.  Strictly backward-compatible: without
+        any fresh health we cannot judge, so nothing is blocked (pure roster
+        behaviour).  This closes the error loop where the rotation picks a
+        roster-advertised model that no node actually serves.
+        """
+        fresh = self._fresh()
+        if not fresh:
+            return True  # no serving knowledge -> don't block
+        for health in fresh.values():
+            entry = health.models.get(model)
+            if entry is not None and entry.loaded:
+                return True
+        # Not loaded anywhere fresh: permit only if our known size fits VRAM.
+        size = 0.0
+        for health in fresh.values():
+            entry = health.models.get(model)
+            if entry is not None:
+                size = max(size, entry.vram_mb)
+        if size <= 0:
+            return True  # size unknown -> can't prove it won't fit, don't block
+        return any(
+            h.gpu.vram_free_mb >= size for h in fresh.values()
+        )
+
     def release(self, task_id: str) -> None:
         """Free a task's claim and VRAM reservation once the task is terminal.
 
@@ -188,6 +243,11 @@ class Orchestrator:
         self._results = None
         self._submit_sub = None
         self._heartbeat_sub = None
+        # A timeout event that does not change the state (e.g. a task parked in
+        # WAIT_INPUT) used to re-warn every 5 s forever: the reaper only clears
+        # last_action on a real transition. Remember the at_epoch we already
+        # escalated per task so each stalled step warns exactly once.
+        self._timeout_notified: dict[str, float] = {}
         # P5.1 lease by liveness: heartbeat time per worker identity
         # (node_name, e.g. "node-a-coder"), which is exactly the part of
         # `claimed_by` before the colon.
@@ -736,9 +796,15 @@ class Orchestrator:
                         f"only {len(sizes)} artifacts claimed, verify_min_files="
                         f"{self.settings.verify_min_files}"
                     )
+                # Keep the worker's own failure text: a coder that never
+                # produced an artifact usually failed a step earlier, and the
+                # gate reason alone hides that root cause.
+                detail = "; ".join(reasons)
+                if payload.error:
+                    detail = f"{payload.error} ({detail})"
                 payload = ResultPayload(
                     ok=False,
-                    error="; ".join(reasons),
+                    error=detail,
                     tool_steps=payload.tool_steps,
                 )
 
@@ -751,7 +817,12 @@ class Orchestrator:
         event = Event("result", ok=payload.ok, reason=payload.error or "")
         if payload.ok and envelope.role is not None:
             try:
-                self._store_output(snapshot, envelope.role, payload.output)
+                self._store_output(
+                    snapshot,
+                    envelope.role,
+                    payload.output,
+                    tool_failures=payload.tool_failures,
+                )
             except Exception as exc:  # noqa: BLE001
                 event = Event("result", ok=False, reason=f"invalid output: {exc}")
             # An agent can ask a clarifying question instead of producing
@@ -771,15 +842,28 @@ class Orchestrator:
                 )
             # M10 hive fan-out: a multi-step plan on a fanout task is split
             # into independent subtasks; the parent waits and aggregates.
+            # Guard: once a parent has emitted subtasks (last_action=fanout-wait)
+            # it must NOT re-fanout on later replans/critiques — that would
+            # duplicate every subtask. One task fans out once.
+            already_fanned_out = (
+                isinstance(snapshot.last_action, dict)
+                and snapshot.last_action.get("role") == "fanout-wait"
+            )
             if (
                 event.ok
                 and envelope.role is Role.PLANNER
                 and snapshot.fanout
                 and snapshot.plan is not None
                 and len(snapshot.plan.plan) >= 2
+                and not already_fanned_out
             ):
                 await self._fanout(snapshot)
                 return
+            if already_fanned_out:
+                log.info(
+                    "replan on already-fanned-out task; skip re-fanout",
+                    extra={"task_id": snapshot.task_id},
+                )
             if event.ok and event.type == "result":
                 # T5: stream the coder/critic debate as events + history so
                 # the negotiation is readable live (Telegram observer) and
@@ -794,6 +878,10 @@ class Orchestrator:
                 "ok": event.ok,
                 "approved": event.approved,
                 "executed_on": envelope.node,
+                # Without this the payload's failure text never reaches the
+                # logs and a role error looks like a silent empty result.
+                "reason": (event.reason or "")[:400],
+                "worker_error": (payload.error or "")[:400],
             },
         )
         if not event.ok and envelope.role is not None:
@@ -814,11 +902,19 @@ class Orchestrator:
 
         await emit_debate(self.bus, snapshot, role)
 
-    def _store_output(self, snapshot: TaskSnapshot, role: Role, output: dict) -> None:
+    def _store_output(
+        self,
+        snapshot: TaskSnapshot,
+        role: Role,
+        output: dict,
+        tool_failures: list[dict] | None = None,
+    ) -> None:
         if role is Role.PLANNER:
             snapshot.plan = PlannerOutput.model_validate(output)
         elif role is Role.CODER:
             snapshot.code = CoderOutput.model_validate(output)
+            if tool_failures:
+                snapshot.code_failures = tool_failures
             if self.settings.apply_artifacts:
                 written = apply_artifacts(
                     Path(self.settings.workspace_root),
@@ -857,19 +953,32 @@ class Orchestrator:
 
     def _message_tuple(self, snapshot: TaskSnapshot, role: Role) -> MessageTuple:
         """Assemble the dispatch tuple: short imperative message, shared
-        background, and the previous hop's intermediate output."""
+        background, and the previous hop's intermediate output.
+
+        Team handshake (agent-to-agent, not a narrow handover): on the CRITIC
+        hop the *cause* of the coder run (snapshot.code_failures) rides along
+        as blocker issues, so a hammer-level failure surfaces as a diagnosable
+        problem instead of a bare "claimed and absent". On the CODER hop the
+        critic's root-cause diagnosis is carried back as IntermediateOutput.
+        diagnosis so the coder answers the real problem instead of re-running
+        into the same failure.
+        """
         io: IntermediateOutput | None = None
         if role is Role.CRITIC and snapshot.code is not None:
+            issues = list(snapshot.code_failures or [])
             io = IntermediateOutput(
                 role=Role.CODER,
                 summary=snapshot.code.summary,
                 files=list(snapshot.code.files),
+                issues=_diagnosis_as_issues(issues),
+                note=snapshot.code.note,
             )
         elif role is Role.CODER and snapshot.critique is not None:
             io = IntermediateOutput(
                 role=Role.CRITIC,
                 summary=snapshot.critique.summary,
                 issues=list(snapshot.critique.issues),
+                diagnosis=snapshot.critique.diagnosis,
             )
         messages = {
             Role.PLANNER: "Produce a plan for the task.",
@@ -951,21 +1060,72 @@ class Orchestrator:
         failed = payload.model or (snapshot.route.get(role.value, "").split(":")[-1] or "")
         try:
             nodes = await self.bus.list_nodes()
+            reps = await self.bus.list_reputation()
         except Exception:  # noqa: BLE001 - rotation is best effort
             return
+        rep = {r.model: r for r in reps}
         candidates: list[str] = []
         for node in nodes:
             if node.paused or role.value not in node.roles:
                 continue
             for model in node.models:
-                if model != failed and model not in candidates:
-                    candidates.append(model)
+                info = rep.get(model)
+                if model == failed or model in candidates:
+                    continue
+                if info is not None and info.retired:
+                    continue
+                candidates.append(model)
+        # Baustein 2: resource-aware gate. When enabled and a serving twin is
+        # live, drop models no fresh node loads (or that can't fit in free
+        # VRAM). Backward-compatible: no allocator yet / no fresh health ->
+        # nothing blocked, pure roster behaviour.
+        # Baustein 3: snapshot the roster candidates *before* the gate. If the
+        # gate later empties the list, we ENSURE the best of these so a live
+        # node twin gets booted for the next rotation to pick up.
+        pre_gate = candidates[:]
+        if self.settings.model_rotate_serve_aware:
+            alloc = getattr(self, "_allocator", None)
+            if alloc is not None:
+                candidates = [
+                    m for m in candidates if alloc.serving_ok(m)
+                ]
         if not candidates:
             snapshot.record(
                 "model.rotate",
                 f"no alternative for {role.value} (was {failed or 'unknown'}, {kind})",
             )
+            # Baustein 3 (E9 T9.10): the gate left nothing servable here, but
+            # roster alternatives exist. Ask a ModelManager (via its llauncher
+            # MCP) to boot the best-ranked of them on some node, so the next
+            # rotation finds a serving twin. Failsoft: missing intent channel
+            # or any publish error only drops the demand — never the retry.
+            if (
+                self.settings.model_rotate_ensure_on_stall
+                and pre_gate
+            ):
+                ensure = max(
+                    pre_gate,
+                    key=lambda m: rep[m].approvals if m in rep else 0,
+                )
+                intent = ModelIntent(op=ModelIntentOp.ENSURE, model=ensure)
+                publish = getattr(self.bus, "publish_model_intent", None)
+                if publish is not None:
+                    try:
+                        await publish(intent)
+                        snapshot.record(
+                            "model.ensure",
+                            f"ENSURE {ensure} for {role.value} (gate stalled)",
+                        )
+                    except Exception:  # noqa: BLE001 - intents must never crash
+                        log.warning(
+                            "model.rotate ENSURE %s failed (non-fatal)", ensure
+                        )
             return
+        # Evidence-aware pick: rank by reputation approvals, not first-in-roster.
+        # Mirrors _suggest_model so the rotation applies the same reputation/SIM
+        # signal the advisory card suggests, instead of blindly taking the first
+        # other advertised model.
+        candidates.sort(key=lambda m: rep[m].approvals if m in rep else 0, reverse=True)
         pick = candidates[0]
         snapshot.model_overrides[role.value] = pick
         snapshot.record(
@@ -1417,23 +1577,32 @@ class Orchestrator:
             if not last or "at_epoch" not in last:
                 continue
             limit = float(last.get("timeout_s", 60)) + self.settings.orchestrator_grace_s
-            if now - float(last["at_epoch"]) > limit:
-                log.warning(
-                    "step timed out",
-                    extra={
-                        "task_id": snapshot.task_id,
-                        "role": last.get("role"),
-                        "state": snapshot.state.value,
-                    },
-                )
-                await self._apply(
-                    snapshot,
-                    Event(
-                        "timeout",
-                        ok=False,
-                        reason=f"{last.get('role')} timed out after {int(limit)}s",
-                    ),
-                )
+            at_epoch = float(last["at_epoch"])
+            if now - at_epoch <= limit:
+                continue
+            # A task parked for a human answer is not late: no worker owes a
+            # result, so escalating it would only spam the log and burn CAS.
+            if snapshot.state is TaskState.WAIT_INPUT:
+                continue
+            if self._timeout_notified.get(snapshot.task_id) == at_epoch:
+                continue
+            self._timeout_notified[snapshot.task_id] = at_epoch
+            log.warning(
+                "step timed out",
+                extra={
+                    "task_id": snapshot.task_id,
+                    "role": last.get("role"),
+                    "state": snapshot.state.value,
+                },
+            )
+            await self._apply(
+                snapshot,
+                Event(
+                    "timeout",
+                    ok=False,
+                    reason=f"{last.get('role')} timed out after {int(limit)}s",
+                ),
+            )
 
     async def _reap_stale_claims(self) -> None:
         """P5.1 lease by liveness: free CAS claims whose worker is gone.

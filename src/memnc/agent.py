@@ -22,10 +22,28 @@ class AgentLimitError(RuntimeError):
 
 
 @dataclass
+class ToolFailure:
+    """One diagnosed tool problem, surfaced so the critic sees the cause.
+
+    The agent loop used to swallow these as logs and force a fabricated final
+    answer. Recording them lets the worker relay the real cause (no usable
+    hammer) to the critic instead of a bare "no files" narrative.
+    """
+
+    tool: str
+    kind: str  # "missing_arguments" | "tool_error" | "backend"
+    detail: str = ""
+    repeats: int = 1
+
+
+@dataclass
 class AgentRun:
     content: str
     tool_steps: int = 0
     messages: list[dict[str, Any]] = field(default_factory=list)
+    # Success: one failure per tool, capped, with repeat counts. This is the
+    # only structured record of *why* the run produced no usable output.
+    tool_failures: list[ToolFailure] = field(default_factory=list)
 
 
 MAX_CALLS_PER_TURN = 8
@@ -242,7 +260,19 @@ async def run_agent(
     # tools instead.
     required = required_arguments(tools)
     rejections: dict[str, int] = {}
+    # Accumulated cause per tool: {name: ToolFailure}. Finalised into the
+    # AgentRun so the worker can relay why no usable output exists.
+    failures: dict[str, ToolFailure] = {}
     force_final = False
+
+    def _note_failure(tool: str, kind: str, detail: str = "") -> None:
+        prior = failures.get(tool)
+        if prior is None:
+            failures[tool] = ToolFailure(tool=tool, kind=kind, detail=detail)
+        else:
+            prior.kind = kind
+            prior.detail = detail or prior.detail
+            prior.repeats += 1
     while True:
         prompt = fit_messages(
             messages,
@@ -307,13 +337,23 @@ async def run_agent(
                     "the model likely spent the entire num_predict budget on "
                     "reasoning tokens - raise num_predict or shrink the prompt"
                 )
-            return AgentRun(content=result.content, tool_steps=steps, messages=messages)
+            return AgentRun(
+                content=result.content,
+                tool_steps=steps,
+                messages=messages,
+                tool_failures=list(failures.values()),
+            )
 
         if force_final:
             # The backend still asked for a tool although none were offered.
             # Take whatever text came with it instead of looping again.
             if (result.content or "").strip():
-                return AgentRun(content=result.content, tool_steps=steps, messages=messages)
+                return AgentRun(
+                    content=result.content,
+                    tool_steps=steps,
+                    messages=messages,
+                    tool_failures=list(failures.values()),
+                )
             raise AgentLimitError(
                 "model kept requesting tools after they were withdrawn following "
                 "repeated empty/truncated tool arguments"
@@ -350,6 +390,11 @@ async def run_agent(
             if missing:
                 key = f"{call.name}:{','.join(missing)}"
                 rejections[key] = rejections.get(key, 0) + 1
+                _note_failure(
+                    call.name,
+                    "missing_arguments",
+                    f"missing required: {', '.join(missing)} (empty/truncated JSON)",
+                )
                 output = (
                     f"tool call rejected: missing required argument(s) "
                     f"{', '.join(missing)} - the arguments arrived empty or "
@@ -380,6 +425,7 @@ async def run_agent(
             try:
                 output = await execute_tool(call.name, call.arguments)
             except Exception as exc:  # noqa: BLE001 - surface tool errors to the model
+                _note_failure(call.name, "tool_error", str(exc)[:400])
                 output = f"tool error: {exc}"
             if on_tool_result is not None:
                 await on_tool_result(call, output)

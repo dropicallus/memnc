@@ -26,9 +26,23 @@ from urllib.parse import urlparse
 
 from .bus import Bus
 from .config import Settings, get_settings
+from .console_view import (
+    SILENT_NODE_AFTER_S,
+    age_s,
+    build_timeline,
+    collect_problems,
+    node_activity,
+    state_of,
+    summarize,
+)
 from .schema import TERMINAL_STATES
 
 _REFRESH_MS = 3000
+# E8 push stream (/api/events). The poll interval is the server-side check
+# for change; the browser's own reconnect interval comes from `retry:`.
+STREAM_POLL_S = 2.0
+STREAM_TTL_S = 600.0
+HEARTBEAT_S = 15.0
 
 _PAGE = """<!doctype html>
 <html lang="en">
@@ -43,13 +57,17 @@ body { background:#0d1117; color:#c9d1d9; font:14px/1.5 ui-monospace,monospace;
 h1 { font-size:1.1rem; color:#58a6ff; margin:0 0 .2rem; }
 h2 { font-size:.95rem; color:#8b949e; border-bottom:1px solid #21262d;
      margin:1.4rem 0 .5rem; padding-bottom:.2rem; }
+h3 { font-size:.85rem; color:#8b949e; margin:1rem 0 .3rem; }
 #status { color:#8b949e; font-size:.8rem; }
+.muted { color:#6e7681; font-weight:normal; }
 table { border-collapse:collapse; width:100%; margin-bottom:.5rem; }
 th { color:#8b949e; text-align:left; font-weight:normal; font-size:.8rem;
-     border-bottom:1px solid #30363d; padding:.25rem .6rem; }
+     border-bottom:1px solid #30363d; padding:.25rem .6rem; white-space:nowrap; }
 td { padding:.25rem .6rem; border-bottom:1px solid #161b22; vertical-align:top; }
-tr:hover td { background:#161b22; cursor:pointer; }
-.state { font-weight:bold; }
+tr:hover td { background:#161b22; }
+tr[data-id] { cursor:pointer; }
+tr.sel td { background:#172033; }
+.state { font-weight:bold; white-space:nowrap; }
 .RECEIVED,.PLANNED { color:#8b949e; }
 .PLANNING,.DISPATCHED,.CLAIMED,.CODING,.REVIEWING { color:#d29922; }
 .CRITIQUE { color:#a371f7; }
@@ -58,27 +76,48 @@ tr:hover td { background:#161b22; cursor:pointer; }
 .ok { color:#3fb950; } .warn { color:#d29922; } .bad { color:#f85149; }
 pre { background:#010409; border:1px solid #21262d; border-radius:6px;
       padding:.6rem; overflow-x:auto; font-size:.75rem; }
-#detail { margin-top:.6rem; }
 button { background:#21262d; color:#c9d1d9; border:1px solid #30363d;
          border-radius:4px; padding:.15rem .5rem; cursor:pointer; font-size:.7rem; }
 button:hover { background:#30363d; }
 a { color:#58a6ff; text-decoration:none; }
+.pill { display:inline-block; border-radius:9px; padding:0 .45rem; font-size:.7rem;
+        border:1px solid #30363d; }
+.sev-bad { border-color:#f85149; color:#f85149; }
+.sev-warn { border-color:#d29922; color:#d29922; }
+.sev-info { border-color:#30363d; color:#8b949e; }
+.row-bad td { background:#2d1214; }
+.row-warn td { background:#2b2412; }
+#problems table { margin-bottom:0; }
+.bar { background:#21262d; height:6px; border-radius:3px; overflow:hidden; margin-top:.1rem; }
+.bar > span { display:block; height:100%; background:#58a6ff; }
 </style>
 </head>
 <body>
-<h1>memnc mesh console</h1>
+<h1>memnc mesh console <span id="live" class="muted">· starting</span></h1>
 <div id="status">connecting…</div>
+<div id="problems"></div>
 <h2>Nodes</h2><table id="nodes"></table>
 <h2>Tasks</h2><table id="tasks"></table>
+<div id="detail"></div>
 <h2>Node roster (capabilities)</h2><table id="caps"></table>
 <h2>Grants</h2><table id="grants"></table>
 <h2>Trust</h2><table id="trust"></table>
 <h2>Synergy (model pairs)</h2><table id="synergy"></table>
 <h2>Ledger</h2><pre id="ledger">…</pre>
-<div id="detail"></div>
 <script>
-const esc = s => String(s ?? "").replace(/[&<>"]/g,
-  c => ({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;"}[c]));
+const esc = s => String(s ?? "").replace(/[&<>"']/g,
+  c => ({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;"}[c]));
+const REFRESH = _REFRESH_MS_PLACEHOLDER;
+let selected = null, lastPush = 0;
+
+function fmtAge(s) {
+  if (s === null || s === undefined) return "-";
+  s = Math.max(0, Math.round(s));
+  if (s < 60) return s + "s";
+  if (s < 3600) return Math.floor(s / 60) + "m" + String(s % 60).padStart(2, "0");
+  if (s < 86400) return Math.floor(s / 3600) + "h" + String(Math.floor(s % 3600 / 60)).padStart(2, "0");
+  return Math.floor(s / 86400) + "d";
+}
 function fill(id, rows) {
   const el = document.getElementById(id);
   if (rows) el.innerHTML = rows;
@@ -91,70 +130,215 @@ document.addEventListener("click", e => {
   if (b.dataset.task) payload.task_id = b.dataset.task;
   control(payload, b);
 });
+
+function renderProblems(d) {
+  const sum = d.problem_summary || {total: 0, bad: 0, warn: 0, info: 0};
+  const box = document.getElementById("problems");
+  if (!sum.total) {
+    box.innerHTML = '<h2>Problems</h2><div class="ok">✓ nothing needs a human</div>';
+    return;
+  }
+  const counts = ['bad','warn','info'].filter(k => sum[k])
+    .map(k => `<span class="sev-${k} pill">${sum[k]} ${k}</span>`).join(" ");
+  box.innerHTML = '<h2>Problems <span class="muted">' + counts + '</span></h2>' +
+    '<table><tr><th>sev</th><th>kind</th><th>subject</th><th>age</th>' +
+    '<th>detail</th><th></th></tr>' +
+    d.problems.map(p => {
+      const act = p.action && p.action !== "answer"
+        ? `<button data-action="${esc(p.action)}" data-task="${esc(p.task_id)}"` +
+          ` data-node="${esc(p['node'])}">${esc(p.action)}</button>`
+        : (p.task_id ? `<button data-action="show" data-task="${esc(p.task_id)}">open</button>` : "");
+      return `<tr class="row-${esc(p.severity)}" data-id="${esc(p.task_id)}">` +
+        `<td><span class="sev-${esc(p.severity)} pill">${esc(p.severity)}</span></td>` +
+        `<td>${esc(p.kind)}</td><td>${esc(p.subject)}</td>` +
+        `<td>${fmtAge(p.age_s)}</td>` +
+        `<td>${esc(p.detail || p.title)}</td><td>${act}</td></tr>`;
+    }).join("") + "</table>";
+}
+
+function renderNodes(d) {
+  fill("nodes",
+    "<tr><th>node</th><th>health</th><th>roles</th><th>models</th><th>vram</th>" +
+    "<th>age</th><th>now running</th><th></th></tr>" +
+    d.nodes.map(n => {
+      const act = (n.activity || []).map(a =>
+        `<div><span class="state ${esc(a.state)}">${esc(a.role)}</span> ` +
+        `${esc(a.task_id)} <span class="muted">${fmtAge(a.age_s)}</span><br>` +
+        `<span class="muted">${esc(a.task)}</span></div>`).join("");
+      return `<tr><td>${esc(n.node_id)}</td>` +
+        `<td class="${n.health === 'live' ? 'ok' : n.health === 'paused' ? 'warn' : 'bad'}">` +
+        `${esc(n.health)}</td>` +
+        `<td>${esc((n.roles || []).join(", "))}</td>` +
+        `<td>${esc((n.models || []).join(", "))}</td>` +
+        `<td>${esc(n.vram_gb)} GB ${esc(n.gpu)}</td>` +
+        `<td>${fmtAge(n.age_s)}</td>` +
+        `<td>${act || '<span class="muted">idle</span>'}</td>` +
+        `<td><button data-action="${n.paused ? "resume_node" : "pause_node"}" ` +
+        `data-node="${esc(n.node_id)}">${n.paused ? "resume" : "pause"}</button></td></tr>`;
+    }).join(""));
+}
+
+function renderTasks(d) {
+  const rows = d.tasks.map(t => {
+    const cls = t.state === "FAILED" || t.state === "CANCELLED" ? "bad"
+      : t.needs_human ? "warn" : "";
+    return `<tr data-id="${esc(t.task_id)}" class="${selected === t.task_id ? 'sel' : ''}">` +
+      `<td>${esc(t.task_id)}</td>` +
+      `<td class="state ${esc(t.state)}">${esc(t.state)}` +
+      `${t.needs_human ? ' <span class="pill sev-warn">needs you</span>' : ''}</td>` +
+      `<td>${t.revisions}${t.attempt ? " · a" + t.attempt : ""}</td>` +
+      `<td>${fmtAge(t.age_s)}</td>` +
+      `<td class="muted">${esc(t.next_role || "")}</td>` +
+      `<td>${esc(t.task)}</td>` +
+      `<td>${t.terminal ? "" :
+        `<button data-action="cancel" data-task="${esc(t.task_id)}">cancel</button> ` +
+        `<button data-action="retry" data-task="${esc(t.task_id)}">retry</button>`}</td></tr>`;
+  }).join("");
+  fill("tasks",
+    "<tr><th>task</th><th>state</th><th>rev</th><th>age</th><th>next</th>" +
+    "<th>task text</th><th></th></tr>" + rows);
+}
+
+function render(d) {
+  document.getElementById("status").textContent =
+    "broker " + d.nats_url + " · " + d.tasks.length + " tasks, " +
+    d.caps.length + " capabilities · " + new Date().toLocaleTimeString();
+  renderProblems(d);
+  renderNodes(d);
+  renderTasks(d);
+  fill("caps",
+    "<tr><th>agent</th><th>skill</th><th>node</th><th>load</th><th>model</th></tr>" +
+    d.caps.map(c =>
+      `<tr><td>${esc(c.agent_id)}</td><td>${esc(c.skill)}</td>` +
+      `<td>${esc(c.node ?? "-")}</td>` +
+      `<td class="${c.load / c.capacity > .8 ? "bad" : "ok"}">${c.load}/${c.capacity}</td>` +
+      `<td>${esc(c.model ?? "-")}</td></tr>`).join(""));
+  fill("grants",
+    "<tr><th>agent</th><th>level</th><th>by</th><th>expires</th></tr>" +
+    d.grants.map(g =>
+      `<tr><td>${esc(g.agent_id)}</td><td class="${g.level === "root" ? "warn" : "ok"}">` +
+      `${esc(g.level)}</td><td>${esc(g.granted_by)}</td><td>${esc(g.expires)}</td></tr>`)
+    .join(""));
+  fill("trust",
+    "<tr><th>agent</th><th>score</th><th>last</th></tr>" +
+    d.trust.map(t =>
+      `<tr><td>${esc(t.subject)}</td>` +
+      `<td class="${t.score < .3 ? "bad" : "ok"}">${t.score.toFixed(2)}</td>` +
+      `<td>${esc(t.last_outcome ?? "")}</td></tr>`).join(""));
+  fill("synergy",
+    "<tr><th>pair</th><th>n</th><th>successes</th><th>ratio</th><th>mean rev</th></tr>" +
+    (d.synergy || []).map(s => {
+      const parts = s.pair.split("|+|");
+      const a = parts[0], b = parts.length > 1 ? parts[1] : "?";
+      const cls = s.success_ratio >= .7 ? "ok" : (s.success_ratio < .4 ? "bad" : "warn");
+      return `<tr><td>${esc(a)} + ${esc(b)}</td><td>${s.total}</td>` +
+        `<td>${s.successes}</td><td class="${cls}">${s.success_ratio.toFixed(2)}</td>` +
+        `<td>${s.mean_revisions.toFixed(2)}</td></tr>`;}).join(""));
+  fill("ledger", esc(JSON.stringify(d.ledger, null, 2)));
+  if (selected) renderDetail(selected);
+}
+
 async function poll() {
-  const t0 = performance.now();
   try {
     const r = await fetch("/api/state");
-    const d = await r.json();
-    document.getElementById("status").textContent =
-      "broker " + esc(d.nats_url) + " · live · " + d.tasks.length + " tasks, "
-      + d.caps.length + " capabilities · " + new Date().toLocaleTimeString();
-    fill("nodes",
-      "<tr><th>node</th><th>roles</th><th>models</th><th>vram</th>" +
-      "<th>paused</th><th>updated</th><th></th></tr>" +
-      d.nodes.map(n =>
-        `<tr><td>${esc(n.node_id)}</td>` +
-        `<td>${esc(n.roles.join(", "))}</td>` +
-        `<td>${esc(n.models.join(", "))}</td>` +
-        `<td>${esc(n.vram_gb)} GB ${esc(n.gpu)}</td>` +
-        `<td class="${n.paused ? "bad" : "ok"}">${n.paused ? "PAUSED" : "live"}</td>` +
-        `<td>${esc(n.updated_at)}</td>` +
-        `<td><button data-action="${n.paused ? "resume_node" : "pause_node"}" data-node="${esc(n.node_id)}">` +
-        `${n.paused ? "resume" : "pause"}</button></td></tr>`).join(""));
-    fill("tasks",
-      "<tr><th>task</th><th>state</th><th>rev</th><th>created</th><th>task text</th><th></th></tr>" +
-      d.tasks.map(t =>
-        `<tr data-id="${esc(t.task_id)}"><td>${esc(t.task_id)}</td>` +
-        `<td class="state ${esc(t.state)}">${esc(t.state)}</td>` +
-        `<td>${t.revisions}</td><td>${esc(t.created_at)}</td>` +
-        `<td>${esc(t.task)}</td>` +
-        `<td>${t.terminal ? "" :
-          `<button data-action="cancel" data-task="${esc(t.task_id)}">cancel</button> ` +
-          `<button data-action="retry" data-task="${esc(t.task_id)}">retry</button>`}</td></tr>`).join(""));
-    fill("caps",
-      "<tr><th>agent</th><th>skill</th><th>node</th><th>load</th><th>model</th></tr>" +
-      d.caps.map(c =>
-        `<tr><td>${esc(c.agent_id)}</td><td>${esc(c.skill)}</td>` +
-        `<td>${esc(c.node ?? "-")}</td>` +
-        `<td class="${c.load/c.capacity > .8 ? "bad" : "ok"}">${c.load}/${c.capacity}</td>` +
-        `<td>${esc(c.model ?? "-")}</td></tr>`).join(""));
-    fill("grants",
-      "<tr><th>agent</th><th>level</th><th>by</th><th>expires</th></tr>" +
-      d.grants.map(g =>
-        `<tr><td>${esc(g.agent_id)}</td><td class="${g.level === "root" ? "warn" : "ok"}">` +
-        `${esc(g.level)}</td><td>${esc(g.granted_by)}</td><td>${esc(g.expires)}</td></tr>`)
-      .join(""));
-    fill("trust",
-      "<tr><th>agent</th><th>score</th><th>last</th></tr>" +
-      d.trust.map(t =>
-        `<tr><td>${esc(t.subject)}</td>` +
-        `<td class="${t.score < .3 ? "bad" : "ok"}">${t.score.toFixed(2)}</td>` +
-        `<td>${esc(t.last_outcome ?? "")}</td></tr>`).join(""));
-    fill("synergy",
-      "<tr><th>pair</th><th>n</th><th>successes</th><th>ratio</th><th>mean rev</th></tr>" +
-      (d.synergy || []).map(s => {
-        const parts = s.pair.split("|+|");
-        const a = parts[0], b = parts.length > 1 ? parts[1] : "?";
-        const cls = s.success_ratio >= .7 ? "ok" : (s.success_ratio < .4 ? "bad" : "warn");
-        return `<tr><td>${esc(a)} + ${esc(b)}</td><td>${s.total}</td>` +
-          `<td>${s.successes}</td><td class="${cls}">${s.success_ratio.toFixed(2)}</td>` +
-          `<td>${s.mean_revisions.toFixed(2)}</td></tr>`;}).join(""));
-    fill("ledger", esc(JSON.stringify(d.ledger, null, 2)));
+    render(await r.json());
+    document.getElementById("live").className = "ok";
+    document.getElementById("live").textContent = "· live";
   } catch (e) {
     document.getElementById("status").innerHTML =
       '<span class="bad">broker unreachable: ' + esc(e.message) + "</span>";
+    document.getElementById("live").className = "bad";
+    document.getElementById("live").textContent = "· offline";
   }
 }
+
+function stepRow(s) {
+  const open = s.task_id
+    ? ` <a href="#" data-open="${esc(s.task_id)}">${esc(s.task_id)}</a>` : "";
+  const dep = (s.depends_on || []).length ? esc(s.depends_on.join(", ")) : "-";
+  const res = s.result ? `<div class="muted">${esc(s.result)}</div>` : "";
+  return `<tr><td>${esc(s.step)}</td>` +
+    `<td class="state ${esc(s.status.toUpperCase())}">${esc(s.status)}</td>` +
+    `<td>${esc(s.description)}${res}${open}</td>` +
+    `<td class="muted">${esc((s.skills || []).join(", "))}</td>` +
+    `<td class="muted">${dep}</td>` +
+    `<td class="muted">${esc(s.worker || "")}${s.attempts ? " · a" + s.attempts : ""}</td></tr>`;
+}
+
+async function renderDetail(taskId) {
+  selected = taskId;
+  const box = document.getElementById("detail");
+  box.innerHTML = "<h2>Task " + esc(taskId) + "</h2><div class='muted'>loading…</div>";
+  try {
+    const [r1, r2] = await Promise.all([
+      fetch("/api/task/" + taskId),
+      fetch("/api/timeline/" + taskId),
+    ]);
+    const s = await r1.json();
+    const tl = await r2.json();
+    if (s.error || tl.error) {
+      box.innerHTML = "<h2>Task " + esc(taskId) + "</h2><div class='bad'>" +
+        esc(s.error || tl.error) + "</div>";
+      return;
+    }
+    let html = `<h2>Task ${esc(taskId)} <span class="muted">${esc(tl.state)}` +
+      `${tl.parent_task_id ? " · parent " + esc(tl.parent_task_id) : ""}` +
+      `${tl.fanout ? " · fan-out" : ""}${tl.depth ? " · depth " + tl.depth : ""}</span></h2>`;
+
+    const phases = Object.entries(tl.phase_s || {}).sort((a, b) => b[1] - a[1]);
+    if (phases.length) {
+      const top = Math.max(...phases.map(p => p[1]), 1);
+      html += `<h3>Phase time <span class="muted">${tl.total_s.toFixed(1)}s total</span></h3>` +
+        phases.map(([name, sec]) =>
+          `<div><span class="state ${esc(name)}">${esc(name)}</span> ` +
+          `<span class="muted">${sec.toFixed(1)}s</span>` +
+          `<div class="bar"><span style="width:${Math.max(2, sec / top * 100).toFixed(1)}%"></span></div></div>`
+        ).join("");
+    }
+
+    if ((tl.steps || []).length) {
+      html += "<h3>Plan <span class='muted'>" +
+        tl.steps.filter(s => s.status === "done").length + "/" + tl.steps.length +
+        " steps done</span></h3><table>" +
+        "<tr><th>#</th><th>status</th><th>step</th><th>skills</th><th>needs</th>" +
+        "<th>worker</th></tr>" + tl.steps.map(stepRow).join("") + "</table>";
+    }
+
+    if (tl.route && Object.keys(tl.route).length) {
+      html += "<h3>Routing</h3><ul>" + Object.entries(tl.route).map(([r, m]) =>
+        "<li><b>" + esc(r) + "</b>: " + esc(m) + "</li>").join("") + "</ul>";
+    }
+    if ((tl.attempt_journal || []).length) {
+      html += "<h3>Attempts</h3><ul>" + tl.attempt_journal.map(a =>
+        "<li>" + esc(typeof a === "string" ? a : JSON.stringify(a)) + "</li>").join("") + "</ul>";
+    }
+    if ((tl.events || []).length) {
+      html += "<h3>Timeline</h3><table><tr><th>at</th><th>+</th><th>state</th>" +
+        "<th>event</th><th>detail</th></tr>" + tl.events.map(e =>
+          `<tr><td class="muted">${esc((e.at || "").replace("T", " ").slice(0, 19))}</td>` +
+          `<td class="muted">${e.dt_s === null ? "-" : e.dt_s.toFixed(1) + "s"}</td>` +
+          `<td class="state ${esc(e.state)}">${esc(e.state)}</td>` +
+          `<td>${esc(e.event)}</td>` +
+          `<td>${esc(e.detail).replace(/\n/g, "<br>")}</td></tr>`).join("") + "</table>";
+    }
+    if (!tl.steps.length && !tl.events.length) {
+      html += "<pre>" + esc(JSON.stringify(s, null, 2)) + "</pre>";
+    }
+    box.innerHTML = html;
+  } catch (e) {
+    box.innerHTML = "<h2>Task " + esc(taskId) + "</h2><div class='bad'>error: " +
+      esc(String(e)) + "</div>";
+  }
+}
+
+document.addEventListener("click", e => {
+  const open = e.target.closest("a[data-open]");
+  if (open) { e.preventDefault(); renderDetail(open.dataset.open); return; }
+  const tr = e.target.closest("tr[data-id]");
+  if (!tr || e.target.tagName === "BUTTON") return;
+  if (tr.dataset.id) renderDetail(tr.dataset.id);
+});
+
 async function control(payload, btn) {
   if (btn) { btn.disabled = true; }
   try {
@@ -164,55 +348,62 @@ async function control(payload, btn) {
       body: JSON.stringify(payload),
     });
     const d = await r.json();
-    if (d.error) { document.getElementById("status").innerHTML = '<span class="bad">' + esc(d.error) + "</span>"; }
-    else { await poll(); }
+    if (d.error) {
+      document.getElementById("status").innerHTML =
+        '<span class="bad">' + esc(d.error) + "</span>";
+    } else { await poll(); }
   } catch (e) {
-    document.getElementById("status").innerHTML = '<span class="bad">' + esc(e.message) + "</span>";
+    document.getElementById("status").innerHTML =
+      '<span class="bad">' + esc(e.message) + "</span>";
   } finally {
     if (btn) { btn.disabled = false; }
   }
 }
-document.getElementById("tasks").addEventListener("click", async ev => {
-  if (ev.target.tagName === "BUTTON") return;  // action buttons, not detail
-  const tr = ev.target.closest("tr[data-id]");
-  if (!tr) return;
-  document.getElementById("detail").textContent = "loading " + tr.dataset.id + "…";
-  try {
-    const r = await fetch("/api/task/" + tr.dataset.id);
-    const s = await r.json();
-    let html = "<h2>Task " + esc(tr.dataset.id) + "</h2>"
-      + "<pre>" + esc(JSON.stringify(s, null, 2)) + "</pre>";
-    // T4 (model-routing-visible): which node:model ran each role step
-    if (s.route && Object.keys(s.route).length > 0) {
-      html += "<h2>Routing</h2><ul>" + Object.entries(s.route).map(([r, m]) =>
-        "<li><b>" + esc(r) + "</b>: " + esc(m) + "</li>").join("") + "</ul>";
-    }
-    // T5: render the coder/critic debate as a readable trace
-    if (Array.isArray(s.history) && s.history.length > 0) {
-      html += "<h2>Debate trace</h2><ul>" + s.history.map(h =>
-        "<li><b>" + esc(h.event || "?") + "</b>" +
-        (h.detail ? ": " + esc(h.detail).replace(/\\n/g, "<br>") : "") +
-        "</li>").join("") + "</ul>";
-    }
-    document.getElementById("detail").innerHTML = html;
-  } catch (e) { document.getElementById("detail").textContent = "error: " + e; }
-});
-poll(); setInterval(poll, _REFRESH_MS_PLACEHOLDER);
+
+// Push first, poll as the safety net: the SSE stream only carries state
+// changes, so an idle mesh costs one request instead of one per interval.
+function connectEvents() {
+  if (!window.EventSource) return;
+  const es = new EventSource("/api/events");
+  es.addEventListener("state", ev => {
+    lastPush = Date.now();
+    document.getElementById("live").className = "ok";
+    document.getElementById("live").textContent = "· live (push)";
+    try { render(JSON.parse(ev.data)); } catch (_) {}
+  });
+  es.onerror = () => {
+    document.getElementById("live").className = "warn";
+    document.getElementById("live").textContent = "· reconnecting";
+  };
+}
+poll();
+if (window.EventSource) connectEvents();
+setInterval(() => { if (Date.now() - lastPush > 2 * REFRESH) poll(); }, REFRESH);
 </script>
 </body></html>
 """.replace("_REFRESH_MS_PLACEHOLDER", str(_REFRESH_MS))
+
+
+def _field(obj, name, default=None):
+    """Read a field from a pydantic model or a JSON dict."""
+    if isinstance(obj, dict):
+        return obj.get(name, default)
+    return getattr(obj, name, default)
 
 
 def _format_grants(grants) -> list[dict]:
     now = time.time()
     rows = []
     for g in grants:
+        level = _field(g, "level")
+        level = getattr(level, "value", level)
+        expires_at = _field(g, "expires_at", 0) or 0
         rows.append(
             {
-                "agent_id": g.agent_id,
-                "level": g.level.value,
-                "granted_by": g.granted_by,
-                "expires": (f"in {g.expires_at - now:.0f}s" if g.expires_at > 0 else "never"),
+                "agent_id": _field(g, "agent_id"),
+                "level": level,
+                "granted_by": _field(g, "granted_by"),
+                "expires": (f"in {expires_at - now:.0f}s" if expires_at > 0 else "never"),
             }
         )
     return rows
@@ -240,36 +431,62 @@ async def collect_state(settings, bus) -> dict:
         metrics = compute_synergy_metrics(await bus.list_observations())
         return [{"pair": pair, **m} for pair, m in metrics.items()]
 
-    tasks = await try_api("task.list", bus.list_tasks)
-    nodes = await try_api("node.list", bus.list_nodes)
+    def _plain(items):
+        # api_request returns JSON dicts; the Bus fallback returns pydantic
+        # models. Normalise once so every view model below sees dicts.
+        return [i.model_dump() if hasattr(i, "model_dump") else i for i in items]
+
+    tasks = _plain(await try_api("task.list", bus.list_tasks))
+    nodes = _plain(await try_api("node.list", bus.list_nodes))
     caps = await try_api("cap.list", bus.list_capabilities)
     grants = await try_api("grant.list", bus.list_grants)
     trust = await try_api("trust.list", bus.list_trust)
     synergy = await try_api("obs.synergy", _synergy_fallback)
     ledger = await try_api("ledger.read", bus.read_ledger)
+    node_rows = [
+        {
+            "node_id": n["node_id"],
+            "roles": n["roles"],
+            "models": n["models"],
+            "vram_gb": n["vram_gb"],
+            "gpu": n["gpu"],
+            "load": n.get("load", 0.0),
+            "paused": n["paused"],
+            "updated_at": n["updated_at"],
+            "age_s": age_s(n.get("updated_at")),
+            "health": (
+                "silent"
+                if (age_s(n.get("updated_at")) or 0) > SILENT_NODE_AFTER_S
+                else ("paused" if n["paused"] else "live")
+            ),
+            "activity": [],
+        }
+        for n in sorted(nodes, key=lambda n: n["node_id"])
+    ]
+    by_node = {row["node_id"]: row for row in node_rows}
+    for node_id, entries in node_activity(tasks, nodes).items():
+        by_node.setdefault(node_id, {"node_id": node_id, "activity": []})["activity"] = entries
+
+    problems = collect_problems(tasks, nodes)
     return {
         "nats_url": settings.nats_url,
-        "nodes": [
-            {
-                "node_id": n["node_id"],
-                "roles": n["roles"],
-                "models": n["models"],
-                "vram_gb": n["vram_gb"],
-                "gpu": n["gpu"],
-                "load": n.get("load", 0.0),
-                "paused": n["paused"],
-                "updated_at": n["updated_at"],
-            }
-            for n in sorted(nodes, key=lambda n: n["node_id"])
-        ],
+        "now": time.time(),
+        "nodes": list(by_node.values()),
+        "problems": problems,
+        "problem_summary": summarize(problems),
         "tasks": [
             {
                 "task_id": t["task_id"],
-                "state": str(t["state"]),
+                "state": state_of(t),
                 "revisions": t["revisions"],
                 "created_at": t["created_at"],
                 "task": t["task"][:80],
-                "terminal": str(t["state"]) in TERMINAL_STATES,
+                "terminal": state_of(t) in TERMINAL_STATES,
+                "next_role": t.get("next_role", ""),
+                "claimed_by": t.get("claimed_by", ""),
+                "needs_human": bool(t.get("needs_human")),
+                "age_s": age_s(t.get("updated_at")),
+                "attempt": t.get("attempt", 0),
             }
             for t in sorted(tasks, key=lambda s: s["created_at"], reverse=True)
         ],
@@ -323,6 +540,12 @@ class ConsoleHandler(BaseHTTPRequestHandler):
                 task_id = path.removeprefix("/api/task/")
                 data = asyncio.run(self._task(task_id))
                 self._send(200, json.dumps(data).encode(), "application/json")
+            elif path.startswith("/api/timeline/"):
+                task_id = path.removeprefix("/api/timeline/")
+                data = asyncio.run(self._timeline(task_id))
+                self._send(200, json.dumps(data).encode(), "application/json")
+            elif path == "/api/events":
+                self._events()
             else:
                 self._send(404, b"not found", "text/plain")
         except Exception as exc:  # render errors in the page, not crash the poll
@@ -335,6 +558,45 @@ class ConsoleHandler(BaseHTTPRequestHandler):
         bus = _shared_bus()
         resp = await api_request(bus, "task.detail", task_id=task_id)
         return resp["data"]
+
+    async def _timeline(self, task_id: str) -> dict:
+
+        return build_timeline(await self._task(task_id))
+
+    def _events(self) -> None:
+        """E8: server-sent events — push state only when it actually changes.
+
+        The page still polls as a safety net, but an idle mesh costs one
+        request per change instead of one per interval. The stream expires
+        after STREAM_TTL_S and the browser reconnects on its own.
+        """
+        self.send_response(200)
+        self.send_header("Content-Type", "text/event-stream")
+        self.send_header("Cache-Control", "no-cache")
+        self.send_header("Connection", "keep-alive")
+        self.send_header("X-Accel-Buffering", "no")
+        self.end_headers()
+        last: str | None = None
+        last_write = time.time()
+        deadline = last_write + STREAM_TTL_S
+        try:
+            self.wfile.write(b"retry: 5000\n\n")
+            self.wfile.flush()
+            while time.time() < deadline:
+                state = asyncio.run(collect_state(self.settings, _shared_bus()))
+                blob = json.dumps(state, sort_keys=True, default=str)
+                if blob != last:
+                    last = blob
+                    self.wfile.write(f"event: state\ndata: {blob}\n\n".encode())
+                    self.wfile.flush()
+                    last_write = time.time()
+                elif time.time() - last_write >= HEARTBEAT_S:
+                    self.wfile.write(b": ping\n\n")
+                    self.wfile.flush()
+                    last_write = time.time()
+                time.sleep(STREAM_POLL_S)
+        except (BrokenPipeError, ConnectionResetError):
+            pass
 
     def _same_origin(self) -> bool:
         """Refuse cross-site and DNS-rebound requests (CSRF, rebinding).

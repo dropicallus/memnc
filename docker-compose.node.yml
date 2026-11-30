@@ -68,7 +68,7 @@ services:
     command: ["python", "-m", "memnc.adapter",
               "--name", "${NODE_ID:-node-b}-agent",
               "--node", "${NODE_ID:-node-b}",
-              "--model", "${AGENT_MODEL:-qwen2.5-coder:7b}",
+              "--model", "${AGENT_MODEL:-qwen36-a3b-32k}",
               "--contact", "mcp://memnc-agent",
               "--skill", "code"]
     environment:

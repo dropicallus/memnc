@@ -19,3 +19,6 @@ scripts/leakscan_rules.local.py
 scripts/laya-calib/
 .hermes/
 data/*.lock
+
+# Lokale, nicht publizierbare Artefakte (2026-11-28)
+/local/

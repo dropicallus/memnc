@@ -100,11 +100,28 @@ ROSTER_TTL = 60  # seconds; worker heartbeats refresh every ~20s
 # loads the model from disk — no network download. If no node has it on disk
 # either, the request falls back to a "pull" proposal (T7 path).
 SUBJECT_MODEL_DECISION = "mesh.model.decision"
+# Baustein 3 (E9 T9.10): Orchestrator->ModelManager intent channel.
+# Orchestrator states demand (ENSURE), the manager executes it.
+# Subject name matches the ModelIntent docstring: mesh.model.intent.
+SUBJECT_MODEL_INTENT = "mesh.model.intent"
 MODEL_REQUESTS_BUCKET = "model_requests"
 MODEL_REQUEST_KEY = "mreq.{request_id}"
 
 # T7: per-model reputation from critic verdicts (hard numbers only).
 REPUTATION_KEY = "model_rep.{model}"
+
+# Learned per-model+role execution budget. The key is partitioned by model so
+# a model switch starts a fresh budget automatically (rejection/learning
+# happens again from initial_budget_for) instead of inheriting the old model's
+# learned values.
+BUDGET_KEY = "budget.{model}.{role}"
+
+
+def budget_key(model: str, role: str) -> str:
+    """KV-safe budget key (KV charset forbids ':' — ollama tags use it)."""
+    return BUDGET_KEY.format(
+        model=model.replace(":", "_"), role=role.replace(":", "_")
+    )
 
 
 def background_key(task_id: str) -> str:
@@ -571,6 +588,11 @@ class CoderOutput(BaseModel):
     summary: str = ""
     files: list[FileArtifact] = Field(default_factory=list)
     commands: list[str] = Field(default_factory=list)
+    # Team channel: the coder's written message back to the critic on a REVISE
+    # hop (rebuttal, diagnosis of a tool/infra failure, what it will fix and
+    # how). Empirically-parsed by the agent loop; free-form text otherwise.
+    # Without a note the critic only ever sees a re-summary, never an answer.
+    note: str = ""
 
 
 class CriticIssue(BaseModel):
@@ -586,6 +608,11 @@ class CriticOutput(BaseModel):
     question: str = ""  # non-empty: the critic asks back instead of verdicting
     summary: str = ""
     issues: list[CriticIssue] = Field(default_factory=list)
+    # Root-cause hypothesis the critic formed while reviewing, handed back to
+    # the coder on a REVISE hop. Free text (e.g. "submit tool keeps arriving
+    # with truncated JSON — you are out of output budget, not out of code").
+    # Without it the coder re-runs against the same failure and re-stumbles.
+    diagnosis: str = ""
 
     @model_validator(mode="after")
     def _needs_verdict_or_question(self) -> CriticOutput:
@@ -622,6 +649,15 @@ class IntermediateOutput(BaseModel):
     summary: str = ""
     files: list[FileArtifact] = Field(default_factory=list)
     issues: list[CriticIssue] = Field(default_factory=list)
+    # The producer's written message back to the peer on this hop. Carries the
+    # coder's rebuttal/diagnosis (CoderOutput.note) when reviewing, so the
+    # critic sees the producer explain the failure instead of a bare summary.
+    note: str = ""
+    # The critic's diagnosis of *why* production failed, carried back to the
+    # coder on a REVISE hop. Combined with the issues list this is the
+    # "debate" record: coder explains (note), critic responds (issues +
+    # diagnosis), coder answers again on the next loop.
+    diagnosis: str = ""
 
 
 class MessageTuple(BaseModel):
@@ -641,6 +677,11 @@ class ResultPayload(BaseModel):
     # 15.4.5 gap 3: claimed-vs-existing artifact cross-check. The worker
     # stamps path -> size in bytes (-1 = claimed but absent in the workspace).
     artifact_sizes: dict[str, int] = Field(default_factory=dict)
+    # Tool-cause record: [{tool, kind, detail, repeats}] from the agent loop.
+    # Lets the orchestrator see a hammer-level failure (empty/truncated arg
+    # rejections, tool errors, backend 404s) and hand it to the critic as a
+    # diagnosis instead of a bare "no files" narrative.
+    tool_failures: list[dict[str, Any]] = Field(default_factory=list)
     # Ship-gate V2: path -> non-blank line count (-1 = claimed but absent).
     # Lets the orchestrator refuse thin stub files mechanically, without
     # trusting the coder narrative.
@@ -793,6 +834,11 @@ class TaskSnapshot(BaseModel):
     peer_answers: dict[str, str] = Field(default_factory=dict)
     plan: PlannerOutput | None = None
     code: CoderOutput | None = None
+    # Hammer-level cause of the latest coder run: [{tool, kind, detail,
+    # repeats}]. Persisted with the output so the critic hop can SEE why the
+    # coder produced no usable files instead of "claimed and absent". This is
+    # the record that turns a blame-narrative into a diagnosable problem.
+    code_failures: list[dict] = Field(default_factory=list)
     critique: CriticOutput | None = None
     acceptance: str = ""  # 15.4.5 gap 2: deterministic acceptance-check evidence
     final_review: PlanStep | None = None
