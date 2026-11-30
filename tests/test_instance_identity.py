@@ -10,11 +10,11 @@ from __future__ import annotations
 
 import asyncio
 
-from test_m11_claim import _snapshot
+from test_m11_claim import FakeKV, _snapshot
 from test_m14 import SilentBus
 
 from memnc.config import Settings
-from memnc.schema import Envelope, NodeInfo, Role, TaskState
+from memnc.schema import Envelope, InstanceInfo, NodeInfo, Role, TaskState
 from memnc.worker import Worker
 
 
@@ -116,6 +116,7 @@ class CaptureBus(SilentBus):
         super().__init__(settings)
         self.published: list[tuple[str, bytes]] = []
         self.advertised: list[NodeInfo] = []
+        self.instances: list[InstanceInfo] = []
 
         class _NC:
             def __init__(self, sink: CaptureBus):
@@ -128,6 +129,11 @@ class CaptureBus(SilentBus):
 
     async def advertise_node(self, info: NodeInfo) -> None:  # type: ignore[override]
         self.advertised.append(info)
+
+    async def advertise_instance(  # type: ignore[override]
+        self, info: InstanceInfo
+    ) -> None:
+        self.instances.append(info)
 
 
 def test_heartbeat_payload_and_roster_carry_harness():
@@ -150,3 +156,51 @@ def test_heartbeat_payload_and_roster_carry_harness():
 
     assert bus.advertised, "roster entry never advertised"
     assert bus.advertised[0].harness == w.settings.harness_coder
+
+    assert bus.instances, "instance roster entry never advertised"
+    assert bus.instances[0].instance_id == w._instance_id()
+    assert bus.instances[0].harness == w.settings.harness_coder
+
+
+def test_instance_roster_roundtrip_and_listing():
+    """The instance roster is a KV entry per instance; several fit per host."""
+    bus = SilentBus(Settings())  # real KV writes; CaptureBus would swallow them
+    bus._roster = FakeKV()  # type: ignore[assignment]  # SilentBus has no NATS
+    w = _worker(Role.CODER, bus)
+    iid = w._instance_id()
+
+    info = InstanceInfo(
+        instance_id=iid,
+        node_id=w.settings.node_name,
+        role="coder",
+        model="qwen36-a3b-32k:latest",
+        harness="inproc",
+        busy=True,
+        task_id="t-42",
+    )
+    asyncio.run(bus.advertise_instance(info))
+
+    got = asyncio.run(bus.get_instance(iid))
+    assert got is not None
+    assert got.instance_id == iid
+    assert got.node_id == w.settings.node_name
+    assert got.harness == "inproc"
+    assert got.busy is True and got.task_id == "t-42"
+
+    # Sibling instances of the same node+role are independently listed.
+    for model in ("m1", "m2"):
+        asyncio.run(
+            bus.advertise_instance(
+                InstanceInfo(
+                    instance_id=f"n~coder~{model}~inproc",
+                    node_id="n",
+                    role="coder",
+                    model=model,
+                    harness="inproc",
+                )
+            )
+        )
+    listed = asyncio.run(bus.list_instances())
+    ids = {i.instance_id for i in listed}
+    assert iid in ids
+    assert {"n~coder~m1~inproc", "n~coder~m2~inproc"} <= ids

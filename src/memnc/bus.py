@@ -40,6 +40,7 @@ from .revocation import (
 from .schema import (
     CAPACITY_PREFIX,
     GRANT_BUCKET,
+    INSTANCE_KEY,
     MODEL_REQUEST_KEY,
     MODEL_REQUESTS_BUCKET,
     REGISTRY_BUCKET,
@@ -64,6 +65,7 @@ from .schema import (
     Envelope,
     GrantLevel,
     GrantRecord,
+    InstanceInfo,
     Kind,
     ModelIntent,
     ModelReputation,
@@ -74,7 +76,7 @@ from .schema import (
     TaskState,
     TrustEntry,
     background_key,
-capacity_key,
+    capacity_key,
     new_id,
     now_iso,
     reputation_key,
@@ -375,6 +377,46 @@ class Bus:
         for key in sorted(keys):
             entry = await self._roster.get(key)
             out.append(NodeInfo.model_validate_json(entry.value))
+        return out
+
+    async def advertise_instance(self, info: InstanceInfo) -> None:
+        """D1/D3 (Slice C prep): refresh one instance's roster entry.
+
+        Instances live in the same KV bucket as nodes (same TTL lifecycle)
+        under ``instance.{instance_id}``; one host runs several. A revoked
+        node's instances are refused outright, like the node heartbeat.
+        """
+        if await self.revocation_of(info.node_id) is not None:
+            log.warning("refusing instance heartbeat from revoked node %s", info.node_id)
+            return
+        await self.ensure_roster()
+        assert self._roster is not None
+        await self._roster.put(info.key(), info.model_dump_json().encode())
+        log.debug("advertised instance %s", info.instance_id)
+
+    async def get_instance(self, instance_id: str) -> InstanceInfo | None:
+        await self.ensure_roster()
+        assert self._roster is not None
+        try:
+            entry = await self._roster.get(INSTANCE_KEY.format(instance_id=instance_id))
+        except (KeyError, NotFoundError):
+            return None
+        return InstanceInfo.model_validate_json(entry.value)
+
+    async def list_instances(self) -> list[InstanceInfo]:
+        """Return all live instance roster entries, sorted by instance id."""
+        await self.ensure_roster()
+        assert self._roster is not None
+        out: list[InstanceInfo] = []
+        try:
+            keys = await self._roster.keys()
+        except NoKeysError:
+            return out
+        for key in sorted(keys):
+            if not key.startswith("instance."):
+                continue
+            entry = await self._roster.get(key)
+            out.append(InstanceInfo.model_validate_json(entry.value))
         return out
 
     async def set_node_paused(self, node_id: str, paused: bool) -> NodeInfo | None:

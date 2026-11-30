@@ -59,6 +59,7 @@ from .schema import (
     CriticOutput,
     Envelope,
     FileArtifact,
+    InstanceInfo,
     MessageTuple,
     ModelRequest,
     NodeInfo,
@@ -682,6 +683,21 @@ class Worker:
                         # Slice B: the harness this node's instances run by
                         # default (per-task override via TaskSubmission).
                         harness=self.settings.harness_coder,
+                    )
+                )
+                # Slice C (prep): one roster entry per instance, so the pool
+                # can select among (host, role, model, harness) combinations
+                # instead of only among nodes.
+                await self.bus.advertise_instance(
+                    InstanceInfo(
+                        instance_id=self._instance_id(),
+                        node_id=self.settings.node_name,
+                        role=self.role.value,
+                        model=model,
+                        harness=self.settings.harness_coder,
+                        busy=self._busy,
+                        task_id=self._current_task,
+                        version=code_version(),
                     )
                 )
             except Exception:  # noqa: BLE001 - roster refresh is best effort

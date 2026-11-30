@@ -93,6 +93,10 @@ REGISTRY_BUCKET = "registry"
 ROSTER_BUCKET = "roster"
 ROSTER_KEY = "roster.{node_id}"
 ROSTER_TTL = 60  # seconds; worker heartbeats refresh every ~20s
+# Slice C (prep): per-instance roster entries — one host runs several
+# instances, and the pool selects among instances, not nodes. Same bucket,
+# so the same TTL lifecycle applies.
+INSTANCE_KEY = "instance.{instance_id}"
 
 # --- T7.5: model demand planning (plan §14.7) -------------------------------
 # When a task's needs.model is loaded nowhere but present on a node's local
@@ -245,6 +249,28 @@ class NodeInfo(BaseModel):
             paused=self.paused or other.paused,
             updated_at=now_iso(),
         )
+
+
+class InstanceInfo(BaseModel):
+    """D1/D3 (Slice C prep): one worker instance's live registry entry.
+
+    An instance is the (host, role, model, harness) combination that claims
+    tasks; one host runs several. The roster keeps one entry per instance so
+    the pool can select among instances, not just nodes.
+    """
+
+    instance_id: str  # host~role~model~harness (see Worker._instance_id)
+    node_id: str
+    role: str
+    model: str
+    harness: str = ""
+    busy: bool = False
+    task_id: str | None = None
+    version: str = "dev"
+    updated_at: str = Field(default_factory=now_iso)
+
+    def key(self) -> str:
+        return INSTANCE_KEY.format(instance_id=self.instance_id)
 
 
 def satisfies(needs: TaskNeeds | None, node: NodeInfo | None, role: str) -> bool:
