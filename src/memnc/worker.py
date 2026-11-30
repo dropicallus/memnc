@@ -14,7 +14,6 @@ from pydantic import ValidationError
 
 from . import clarify, journal
 from .acceptance import acceptance_from_steps
-from .adaptive import Outcome, StepBudget, apply_outcome
 from .agent import extract_json, parse_role_output, run_agent
 from .backends import make_backend
 from .bus import Bus, emit_debate
@@ -311,17 +310,6 @@ def max_tool_steps_for(role: Role | str, settings: Settings) -> int:
     if name == Role.PLANNER.value:
         return settings.planner_max_tool_steps
     return settings.max_tool_steps
-
-
-def _outcome_of(result: ResultPayload) -> Outcome:
-    """Map a run's result onto the SIM training outcome for budget feedback."""
-    if result.ok:
-        return Outcome.SUCCESS
-    if result.error and (
-        "timed out" in result.error.lower() or "timeout" in result.error.lower()
-    ):
-        return Outcome.TIMEOUT
-    return Outcome.STEP_LIMIT
 
 
 class Worker:
@@ -752,12 +740,10 @@ class Worker:
         self._busy = True
         self._current_task = envelope.task_id
         try:
-            role = envelope.role or self.role
-            budget = await self.bus.get_budget(self._active_model(envelope), role.value)
             timeout_s = (
                 envelope.timeout_ms / 1000
                 if envelope.timeout_ms
-                else float(budget.timeout_s)
+                else float(self.settings.timeout_for(self.role))
             )
             log.info(
                 "command received",
@@ -770,7 +756,7 @@ class Worker:
             )
             try:
                 result = await asyncio.wait_for(
-                    self._run(envelope, snapshot, budget=budget), timeout=timeout_s + 5
+                    self._run(envelope, snapshot), timeout=timeout_s + 5
                 )
             except TimeoutError:
                 result = ResultPayload(ok=False, error="worker timed out")
@@ -806,12 +792,7 @@ class Worker:
             self._busy = False
             self._current_task = None
 
-    async def _run(
-        self,
-        envelope: Envelope,
-        snapshot: TaskSnapshot,
-        budget: StepBudget | None = None,
-    ) -> ResultPayload:
+    async def _run(self, envelope: Envelope, snapshot: TaskSnapshot) -> ResultPayload:
         """Run one role step; stamp the executed model onto the result (T4)."""
         result = await self._run_impl(envelope, snapshot)
         result.model = self._command_model(envelope, envelope.role or self.role)
@@ -866,12 +847,7 @@ class Worker:
             prompt_version=PROMPT_VERSION,
         )
 
-    async def _run_impl(
-        self,
-        envelope: Envelope,
-        snapshot: TaskSnapshot,
-        budget: StepBudget | None = None,
-    ) -> ResultPayload:
+    async def _run_impl(self, envelope: Envelope, snapshot: TaskSnapshot) -> ResultPayload:
         role = envelope.role or self.role
         # Retry-with-intent: an explicit model override on the snapshot wins
         # over the worker's role default.
@@ -917,8 +893,7 @@ class Worker:
                 model=model,
                 messages=messages,
                 tools=tools,
-                max_steps=(budget.steps if budget else None)
-                or max_tool_steps_for(role, self.settings),
+                max_steps=max_tool_steps_for(role, self.settings),
                 execute_tool=execute,
                 temperature=0.2,
                 num_ctx=self.settings.num_ctx,
@@ -969,9 +944,6 @@ class Worker:
             output=output.model_dump(),
             prompt_version=PROMPT_VERSION,
             tool_steps=run.tool_steps,
-            tool_failures=[
-                f.model_dump() for f in (getattr(run, "tool_failures", None) or [])
-            ],
             artifact_sizes=verify_artifacts(
                 Path(self.settings.workspace_root), getattr(output, "files", [])
             ),
@@ -1343,11 +1315,6 @@ class Worker:
                     "context": snapshot.context,
                     "plan": snapshot.plan.model_dump() if snapshot.plan else None,
                     "code": snapshot.code.model_dump() if snapshot.code else None,
-                    # Team channel: the tool-cause record rides to the critic
-                    # (M14 self-pipeline bypasses the orchestrator tuple so we
-                    # carry it explicitly); the critic's diagnosis is inside
-                    # `critique` and travels back to the coder.
-                    "code_failures": snapshot.code_failures,
                     "critique": snapshot.critique.model_dump() if snapshot.critique else None,
                     "revisions": snapshot.revisions,
                     "workspace_root": str(self.settings.workspace_root),
@@ -1359,10 +1326,9 @@ class Worker:
                 },
             )
             try:
-                budget = await self.bus.get_budget(self._active_model(envelope), role.value)
-                timeout_s = float(budget.timeout_s)
+                timeout_s = float(self.settings.timeout_for(role))
                 result = await asyncio.wait_for(
-                    self._run(envelope, snapshot, budget=budget), timeout=timeout_s + 5
+                    self._run(envelope, snapshot), timeout=timeout_s + 5
                 )
             except TimeoutError:
                 result = ResultPayload(ok=False, error="worker timed out")
@@ -1409,12 +1375,7 @@ class Worker:
             try:
                 output_model = _OUTPUT_SCHEMA[envelope.role]
                 output = output_model.model_validate(result.output)
-                self._store_output(
-                    snapshot,
-                    envelope.role,
-                    output,
-                    tool_failures=result.tool_failures,
-                )
+                self._store_output(snapshot, envelope.role, output)
                 if envelope.role is Role.PLANNER:
                     # tuple schema: persist the shared Background (plan update)
                     save = getattr(self.bus, "save_background", None)
@@ -1519,9 +1480,8 @@ class Worker:
             },
         )
         try:
-            budget = await self.bus.get_budget(self._active_model(envelope), Role.CRITIC.value)
-            timeout_s = float(budget.timeout_s)
-            result = await asyncio.wait_for(self._run(envelope, snapshot, budget=budget), timeout=timeout_s + 5)
+            timeout_s = float(self.settings.timeout_for(Role.CRITIC))
+            result = await asyncio.wait_for(self._run(envelope, snapshot), timeout=timeout_s + 5)
         except TimeoutError:
             return Event("result", ok=False, reason="self-critique timed out")
         except Exception as exc:  # noqa: BLE001 - behave like a failed claim step
@@ -1854,19 +1814,11 @@ class Worker:
             log.warning("invalid message_tuple in payload; falling back to prose")
             return None
 
-    def _store_output(
-        self,
-        snapshot: TaskSnapshot,
-        role: Role,
-        output,
-        tool_failures: list[dict] | None = None,
-    ) -> None:
+    def _store_output(self, snapshot: TaskSnapshot, role: Role, output) -> None:
         if role is Role.PLANNER:
             snapshot.plan = output
         elif role is Role.CODER:
             snapshot.code = output
-            if tool_failures:
-                snapshot.code_failures = tool_failures
             if self.settings.apply_artifacts:
                 apply_artifacts(
                     self.settings.workspace_root,

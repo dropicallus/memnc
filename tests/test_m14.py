@@ -49,7 +49,7 @@ def _worker(role: Role, bus: SilentBus, output: ResultPayload) -> Worker:
     )
     w = Worker(settings, bus=bus)
 
-    async def fake_run(envelope: Envelope, snapshot: TaskSnapshot, budget=None) -> ResultPayload:
+    async def fake_run(envelope: Envelope, snapshot: TaskSnapshot) -> ResultPayload:
         return output
 
     w._run = fake_run  # type: ignore[method-assign]

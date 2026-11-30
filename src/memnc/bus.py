@@ -462,45 +462,6 @@ class Bus:
         await self.kv.put(reputation_key(model), rep.model_dump_json().encode())
         return rep
 
-    # -- Adaptive per-model+role budget -------------------------------------
-    async def get_budget(self, model: str, role: str) -> StepBudget:
-        """Fetch the learned execution budget for a model+role.
-
-        Partitioned per model: a model switch reads nothing here, so the next
-        run re-arms at the initial budget and the rejection/learning cycle
-        starts over (schema.budget_key replaces ':' KV-forbidden chars).
-        """
-        assert self.kv is not None
-        try:
-            entry = await self.kv.get(budget_key(model, role))
-            return StepBudget(**json.loads(entry.value))
-        except (KeyError, KeyNotFoundError, ValueError):
-            # No learned value yet (fresh model/key): seed from the operator's
-            # configured timeouts instead of the small adaptive defaults. The
-            # config constants (planner/coder/critic_timeout_s) are set for the
-            # real hardware/model wall-clock — a 26B model decoding a full
-            # num_predict=32768 turn takes 15-27 min, which the old 600s
-            # hardcoded start could never reach, so the learning loop would
-            # only ever see timeouts. Start where the operator says the work
-            # actually fits, then let feedback tune from there.
-            try:
-                from .schema import Role
-
-                config_role = Role(role)
-                return StepBudget(
-                    steps=self.settings.max_tool_steps,
-                    timeout_s=self.settings.timeout_for(config_role),
-                )
-            except Exception:  # noqa: BLE001 - fall back to static defaults
-                return initial_budget_for(role)
-
-    async def put_budget(self, model: str, role: str, budget: StepBudget) -> None:
-        """Persist the learned budget for a model+role (best effort)."""
-        assert self.kv is not None
-        await self.kv.put(
-            budget_key(model, role), json.dumps(budget.__dict__).encode()
-        )
-
     async def record_critic_feedback(
         self,
         coder_model: str,

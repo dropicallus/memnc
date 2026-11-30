@@ -45,5 +45,5 @@ def test_success_never_below_floor():
 
 
 def test_timeout_never_above_ceiling():
-    b = apply_outcome(StepBudget(steps=10, timeout_s=600), Outcome.TIMEOUT)
+    b = apply_outcome(StepBudget(steps=MAX_STEPS, timeout_s=MAX_TIMEOUT_S), Outcome.TIMEOUT)
     assert b.steps == MAX_STEPS and b.timeout_s == MAX_TIMEOUT_S

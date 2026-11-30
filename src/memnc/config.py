@@ -167,6 +167,15 @@ class Settings(BaseSettings):
     @model_validator(mode="after")
     def _claim_outlives_a_legitimate_step(self) -> Settings:
         floor = self.critic_timeout_s + self.orchestrator_grace_s
+        if self.claim_ttl_s is None:
+            # Self-adapting default instead of a fixed constant: a deployment
+            # that raises CRITIC_TIMEOUT_S but leaves CLAIM_TTL_S unset must
+            # not trip its own validation (a pure-default config can never
+            # crash). Keep 900 as the floor so standard configs behave as
+            # before; large critic timeouts push the TTL to 2x the step
+            # ceiling so the reaper cannot free a live claim.
+            self.claim_ttl_s = max(900.0, float(floor) * 2.0)
+            return self
         if self.claim_ttl_s <= floor:
             raise ValueError(
                 f"claim_ttl_s ({self.claim_ttl_s:g}) must exceed critic_timeout_s + "
@@ -213,7 +222,7 @@ class Settings(BaseSettings):
     # orphan the task. The reaper frees claims older than this many seconds;
     # must comfortably exceed the longest legitimate step
     # (critic_timeout_s + orchestrator_grace_s).
-    claim_ttl_s: float = 900
+    claim_ttl_s: float | None = None
     # P5.1 lease by liveness: a claim whose node has been silent this long is
     # released immediately instead of waiting for claim_ttl_s. Workers beat
     # every 20 s, so 90 s = three missed beats.
