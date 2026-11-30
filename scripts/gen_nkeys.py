@@ -146,6 +146,11 @@ def _node_pubs(node: str) -> list[str]:
         "mesh.agent.*.result",  # role results (role is payload, not transport)
         "mesh.agent.work",  # SUBJECT_AGENT_WORK: adapter work loop egress
         "mesh.bid.*.*",  # SUBJECT_BID = mesh.bid.{task_id}.{step_id}
+        # M16b/api: the telegram observer and worker tooling send write
+        # commands (submit/cancel/retry/decide) through the API request
+        # subject mesh.api.request.*; without this publish right the retry
+        # button dies on a NATS permissions violation.
+        "mesh.api.request.>",
         # P5.1: the worker dead-letters a command it refused to run. Without
         # this the DLQ publish is denied, the message redelivers to exhaustion
         # and a poisoned task blocks the whole role.

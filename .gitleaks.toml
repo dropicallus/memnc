@@ -1,0 +1,13 @@
+# memnc gitleaks config (picked up automatically by `gitleaks detect`).
+#
+# Legacy findings: pre-2026-11-30 .env.bak snapshots of .env, committed in
+# 792797b7 before 846ad35 untracked all .env.bak* files. They contain a
+# live telegram-bot-api-token and remain in repo history. Allowlisting the
+# path keeps the pre-commit hook blocking NEW secrets instead of failing
+# every commit on the historical residue.
+#
+# NOTE: the leaked token is still live in history — ROTATE it.
+[allowlist]
+paths = [
+    '''\.env\.bak.*''',
+]
