@@ -642,6 +642,8 @@ class Worker:
                     "role": self.role.value,
                     "node": self.settings.node_name,
                     "model": model,
+                    # Slice B: the harness this instance runs (registry info).
+                    "harness": self.settings.harness_coder,
                     "busy": self._busy,
                     "task_id": self._current_task,
                 },
@@ -677,6 +679,9 @@ class Worker:
                         disk_models=list(self._disk_models),
                         vram_gb=self.settings.node_vram_gb,
                         gpu=self.settings.node_gpu,
+                        # Slice B: the harness this node's instances run by
+                        # default (per-task override via TaskSubmission).
+                        harness=self.settings.harness_coder,
                     )
                 )
             except Exception:  # noqa: BLE001 - roster refresh is best effort
@@ -1217,6 +1222,23 @@ class Worker:
             return False
         return matches or not withdrawn
 
+    def _instance_id(self) -> str:
+        """D1: instance identity (host, role, model, harness).
+
+        One host runs several instances in parallel, each with its own
+        (role, model, harness); the instance is the unit that claims tasks.
+
+        Joined with ``~`` because model names contain ``:`` (e.g.
+        ``hf.co/...:latest``, ``qwen36-a3b-32k:latest``) while the legacy
+        ``node:role`` claim id also uses ``:`` — a ``:``-join would not
+        round-trip as one field. ``~`` never appears in node/role/model/
+        harness names.
+        """
+        return (
+            f"{self.settings.node_name}~{self.role.value}~"
+            f"{self.settings.model_for(self.role)}~{self.settings.harness_coder}"
+        )
+
     async def _claim_loop(self) -> None:
         """Poll the ledger and CAS-claim tasks matching our next role.
 
@@ -1226,8 +1248,11 @@ class Worker:
         to the other node is the point of the mesh.
         M14: when the task carries a next_role, only that role may claim it
         and the claiming worker runs the whole pipeline itself (self_pipeline).
+        Slice B: claims carry the instance id (host~role~model~harness), not
+        the plain node:role — two instances of the same role on one host are
+        distinguishable in ``claimed_by`` and in the trust ledger.
         """
-        worker_id = f"{self.settings.node_name}:{self.role.value}"
+        worker_id = self._instance_id()
         while not self._stop.is_set():
             await asyncio.sleep(self.settings.claim_poll_s)
             try:
@@ -1294,7 +1319,10 @@ class Worker:
                         if rep.retired:
                             continue
                     claimed = await self.bus.try_claim(
-                        snapshot.task_id, worker_id, role=self.role.value
+                        snapshot.task_id,
+                        worker_id,
+                        role=self.role.value,
+                        node=self.settings.node_name,
                     )
                     if claimed is None:
                         continue

@@ -210,6 +210,9 @@ class NodeInfo(BaseModel):
     vram_total_mb: float = 0.0
     loaded_models: list[str] = Field(default_factory=list)
     gpu: str = ""
+    # Slice B: default harness this node's instances run (per-task override
+    # stays possible via TaskSubmission.harness).
+    harness: str = ""
     load: float = 0.0
     paused: bool = False  # T4: human pause — claim loop skips this node
     updated_at: str = Field(default_factory=now_iso)

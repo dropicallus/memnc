@@ -970,13 +970,21 @@ class Bus:
         return Background.model_validate_json(entry.value)
 
     async def try_claim(
-        self, task_id: str, worker_id: str, role: str | None = None
+        self,
+        task_id: str,
+        worker_id: str,
+        role: str | None = None,
+        node: str | None = None,
     ) -> TaskSnapshot | None:
         """M11: CAS-claim a claimable RECEIVED task. Conflict => None.
 
         Reads the raw KV entry (revision included), mutates only if the task
         is still unclaimed, then PUTs with last=revision. Two agents racing
         on the same task: exactly one update wins, the loser gets None.
+
+        Slice B: ``worker_id`` is instance-scoped (host~role~model~harness),
+        so ``node``/``role`` must be passed explicitly by the worker; legacy
+        callers that pass a ``node:role`` id still work (parse fallback).
         """
         assert self.kv is not None
         try:
@@ -995,7 +1003,7 @@ class Bus:
             return None
         # M7: revocation gate — a claim from a revoked node is denied outright
         # (fail-closed, before any CAS write). In-flight tasks are untouched.
-        node_id, _sep, _role = worker_id.partition(":")
+        node_id = node if node is not None else worker_id.partition(":")[0]
         if node_id and await self.revocation_of(node_id) is not None:
             log.warning("claim %s denied: node %s revoked", task_id, node_id)
             return None
@@ -1008,9 +1016,9 @@ class Bus:
         # infrastructure roles (planner/critic) run fixed per-node models.
         # The roles constraint applies to every claim.
         if snapshot.needs is not None:
-            node_id, role_name = worker_id.split(":", 1)
-            node = await self.get_node(node_id)
-            if not satisfies(snapshot.needs, node, role_name):
+            role_name = role if role is not None else worker_id.split(":", 1)[1]
+            node_info = await self.get_node(node_id)
+            if not satisfies(snapshot.needs, node_info, role_name):
                 return None
         snapshot.claimed_by = worker_id
         snapshot.claimed_at_epoch = time.time()
