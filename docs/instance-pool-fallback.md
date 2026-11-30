@@ -1,7 +1,7 @@
 # Instance Pool + Fallback-by-Rotation (roadmap: Fallback)
 
-**Status.** Slice A implemented (2026-11-30); design + decision log
-`docs/log/roadmap-log.md`. Slices B–D pending.
+**Status.** Slices A + B implemented (2026-11-30); design + decision log
+`docs/log/roadmap-log.md`. Slices C + D pending.
 **Related.** plan §0 §14.2–14.7, `roster.py`, `pick_model_for_role`, M14 self-pipeline,
 roadmap T6.7/T6.8 (capacity profile, Thompson selection).
 **Problem it closes.** A dead or degraded model fails the task instead of rotating
@@ -62,7 +62,7 @@ A task **never dies** on a dead model — it rotates.
 
 | # | Decision | Consequence |
 |---|---|---|
-| D1 | Instance identity replaces `node:role` as the claim key. | `InstanceId = host:role:model:harness`; a host runs several. Registries/roster key on instances. |
+| D1 | Instance identity replaces `node:role` as the claim key. | `InstanceId = host:role:model:harness`; a host runs several. Registries/roster key on instances. String form is `~`-joined (`host~role~model~harness`): model names contain `:` (`hf.co/x:latest`) and the legacy claim id also uses `:`. |
 | D2 | Claim becomes an application (bid) against the pool, not a fixed role→task grab. | `try_claim` semantics extended or a new `apply` verb; winner picked among applicants. |
 | D3 | Fallback operates on instances, not models. | `pick_model_for_role` generalised to instances; harness joins the selection dimensions. |
 | D4 | Both hard and qualitative failure recycle the task into the pool. | Worker classifies the failure; terminal FAILED only when the pool is exhausted or the task is genuinely un-solvable. |
@@ -101,10 +101,24 @@ Ordered so each slice is independently shippable and testable.
   task survives, reaps=1, claimable again; content failures keep the FSM
   path (reaps=0).
 
-### Slice B — instance identity + pool
+### Slice B — instance identity + pool — IMPLEMENTED 2026-11-30
 - `InstanceId` entity; worker registers `(host, role, model, harness)` into the
   roster/registry on start (heartbeat already carries role+model — add harness).
-- `worker_id` becomes instance-scoped; claims carry the instance id.
+  `Worker._instance_id()` (worker.py) renders
+  `host~role~model~harness` (`~`-join, see D1); `Settings.harness_coder` is the
+  node-default harness, per-task override stays possible via
+  `TaskSubmission.harness`.
+- `worker_id` becomes instance-scoped; claims carry the instance id:
+  `_claim_loop` claims with its instance id and passes `node` + `role`
+  explicitly to `bus.try_claim`, which no longer parses the claim id for
+  node/role (legacy `node:role` ids still parse as a fallback — all pre-Slice-B
+  callers/tests keep working unchanged). `claimed_by` and the trust ledger
+  therefore distinguish two instances of the same `node:role`.
+- Heartbeat carries the harness (`payload["harness"]`) and `NodeInfo` gained a
+  `harness` field, so the roster/registry knows the (host, role, model, harness)
+  tuple per worker.
+- Test: `tests/test_instance_identity.py` — id format/round-trip, claim by
+  instance id, sibling-instance CAS conflict, harness in heartbeat + roster.
 
 ### Slice C — bid/apply selection over the pool
 - Generalise roster selection (`pick_model_for_role` → instances, add harness
