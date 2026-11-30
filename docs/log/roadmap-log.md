@@ -3396,3 +3396,32 @@ dispatch and rotation (`1dc6b83`). Recording ignores clarifying questions (`18b9
 per-route step and timeout budgets, is not built. No live two-node run has been done.
 
 **Test baseline.** 1155 passed, 1 skipped, 0 failed, ruff clean on `src` and `tests`.
+
+---
+
+## 2026-11-30 — Instance-Pool-Fallback (Design entschieden)
+
+**Kontext.** Problem 2 aus Franks Liste ("Modell down → kein Fallback im Node → task failed"). Analyse im Code bestätigt: `worker.py:801 _command_model` = `model_override or settings.model_for(role)` (ein harter Wert), `_run_impl` → `ResultPayload(ok=False)` → `_advance` → FSM → `FAILED` (terminal). `roster.pick_model_for_role` (Eskalation größer→cloud→discuss) existiert, ist aber nur an den Orchestrator-Pfad (`model.suggest`/`pheromone`) angebunden — der M14-Self-Pipeline-Pfad umgeht ihn.
+
+**Entscheide (Frank, wörtlich präzisiert):**
+1. **Node = Instanz = (Host, Rolle, Modell, Harness)-Kombi**, nicht die Maschine — ein Host kann mehrere Instanzen parallel laufen lassen. ("Nodes heisst dabei aber nicht Maschine gell" / "Sondern Instanz also Modell /harness kombi")
+2. **Claim = Bewerbung:** Es gibt einen Instanz-Pool; jede Instanz darf sich mit ihrer Rolle X für Task y bewerben; Auswahl unter den Bewerbern. ("wir wollen das entkoppeln es gibt einen Pool und jetzt darf sich jeder bewerben mit Rolle X für Task y")
+3. **Fallback = Rotation:** hart (404/conn) UND quali (Reputation) → Instanz fliegt aus dem Pool ("der Boden wird rausgenommen"), Task wird wieder claimable und von den verbliebenen Instanzen geclaimed — nie terminal FAILED bei totem Modell.
+
+**Artefakt.** `docs/instance-pool-fallback.md` (Design: 6 Entscheide, 4 Slices A–D, 3 offene Fragen). Slices: A recycle-not-fail (klein, vertikal), B Instanz-Identität + Pool, C Bid/Apply-Selektion (pick_model_for_role auf Instanzen + Harness-Dimension), D qualitative Rotation. Retired bleibt human-gated (§18).
+
+**Nicht betroffen.** Modell-Serving-Ebene (mesh connected only, never serves); HITL-Gate und cancel-all-Broadcast sind separate Items.
+
+## 2026-11-30 — Instance-Pool-Fallback: Slice A implementiert (recycle-not-fail)
+
+**Umgesetzt (worker-getriebener Self-Pipeline-Pfad, M14):**
+- `schema.py`: `ResultPayload.fault: str = ""` — `""` = kein Modell-Fehler, `"model"` = harter Fault (überlebt den JSON-Envelope).
+- `config.py`: `model_fault_recycle=True` (Gate) + `model_fault_cooldown_s=120.0` (Depool-Dauer der Instanz).
+- `worker.py`:
+  - `is_model_fault(exc)`: hart = `httpx.TransportError`/`TimeoutException`/`HTTPStatusError` oder `RuntimeError("HTTP <code> from <url>: …")` (Format aus backends/__init__.py:228). Explizit NICHT hart: Context-Overflow-5xx (`run_agent` refittet schon), Content-/Budget-/Harness-Fehler.
+  - Fault-Marker an allen drei Run-Wrappern (`_run_impl`, `_run_consult`, `_self_pipeline`-Wrapper inkl. `worker timed out`).
+  - `_self_pipeline`: bei `fault == "model"` + Gate → `_model_fault_recycle`: `bus.release_claim` (P5.1-Reuse — Signatur `(task_id, reason, role)` verifiziert, bus.py:1043) → Task wieder claimable für dieselbe Rolle, `reaps += 1`, `attempt` unberührt (Infra-Tod ≠ Modell-Budget); Event `claim.recycled` statt Result-Envelope; Worker steht `model_fault_cooldown_s` vom Claim-Loop zurück (kein sofortiges Selbst-Reclaim).
+- **Tests** `tests/test_model_fault_recycle.py` (neu, 6 Tests): Klassifikation (hart/weich inkl. Context-Overflow-Ausnahme), Recycle → Pool zurück + reaps=1 + attempt konstant, `model_fault_recycle=False` → alter FSM-Pfad, Content-Fehler → kein Recycle (reaps=0).
+- **Verifikation:** `pytest`: 1184 passed, 7 skipped, 0 failed (Baseline 1155+1 → +6 neue, Skip-Delta durch Suite-Zustand). `ruff check src tests`: clean.
+
+**Bewusst offen (Slice B/C):** reaps-obergrenze (toter Pool aktuell = ewige Bounce bis Mensch fixx); Instanz-Identität als Claim-Key; Reputation-basierte qualitative Rotation (Slice D).

@@ -8,6 +8,7 @@ import json
 import logging
 import os
 import sys
+import time
 from pathlib import Path
 
 from pydantic import ValidationError
@@ -82,6 +83,30 @@ from .version import code_version, is_stale
 from .vram_probe import fetch_loaded_models
 
 log = logging.getLogger(__name__)
+
+
+def is_model_fault(exc: BaseException) -> bool:
+    """True when a step died on a HARD model/backend fault.
+
+    Slice A (docs/instance-pool-fallback.md): the backend is unreachable, the
+    model is gone (HTTP 404), the server is broken (5xx, after retries) or the
+    transport timed out. These are rotatable — the task must be re-claimed by
+    the remaining instances instead of failing terminal. Content failures
+    (invalid output, syntax, tool errors) and budget failures are NOT model
+    faults; context-overflow 5xx is a config problem ``run_agent`` already
+    handles by refitting, so it stays out of the recycle path.
+    """
+    import httpx
+
+    if isinstance(exc, (httpx.TransportError, httpx.TimeoutException, httpx.HTTPStatusError)):
+        return True
+    text = str(exc)
+    if text.startswith("HTTP ") and " from " in text:
+        low = text.lower()
+        if "context" in low or "exceed" in low:
+            return False
+        return True
+    return False
 
 
 async def _no_tool(name: str, arguments: dict) -> str:  # pragma: no cover
@@ -335,6 +360,10 @@ class Worker:
         # T7: models currently loaded in the local inference backend
         # (refreshed in the heartbeat loop; used by the alloc gate).
         self._loaded_models: set[str] = set()
+        # Slice A: epoch until which this worker stands down from claiming
+        # after a hard model fault (avoids immediately re-winning the very
+        # task that just died on this instance).
+        self._model_fault_until: float = 0.0
 
     @property
     def role(self) -> Role:
@@ -830,7 +859,11 @@ class Worker:
                 num_predict=self.settings.num_predict,
             )
         except Exception as exc:  # noqa: BLE001
-            return ResultPayload(ok=False, error=f"agent error: {exc}")
+            return ResultPayload(
+                ok=False,
+                error=f"agent error: {exc}",
+                fault="model" if is_model_fault(exc) else "",
+            )
         try:
             answer = ConsultAnswer.model_validate(extract_json(run.content))
         except (ValueError, ValidationError) as exc:
@@ -900,7 +933,11 @@ class Worker:
                 num_predict=self.settings.num_predict,
             )
         except Exception as exc:  # noqa: BLE001
-            return ResultPayload(ok=False, error=f"agent error: {exc}")
+            return ResultPayload(
+                ok=False,
+                error=f"agent error: {exc}",
+                fault="model" if is_model_fault(exc) else "",
+            )
 
         log.info(
             "raw role output",
@@ -1198,6 +1235,12 @@ class Worker:
                 # refreshes; cleared by resume_node or a process restart).
                 if await self._paused():
                     continue
+                # Slice A: after a hard model fault this worker stands down
+                # for model_fault_cooldown_s so it does not immediately
+                # re-claim the very task that just died on it (the remaining
+                # instances win the re-claim instead).
+                if time.time() < self._model_fault_until:
+                    continue
                 # 14.13 step 5: experience-driven claim gate. One shot per
                 # poll: aggregate the deposited observations and withdraw
                 # from claiming when OUR track record on this role is below
@@ -1331,10 +1374,25 @@ class Worker:
                     self._run(envelope, snapshot), timeout=timeout_s + 5
                 )
             except TimeoutError:
-                result = ResultPayload(ok=False, error="worker timed out")
+                result = ResultPayload(ok=False, error="worker timed out", fault="model")
             except Exception as exc:  # noqa: BLE001
                 log.exception("self pipeline run failed")
-                result = ResultPayload(ok=False, error=f"{type(exc).__name__}: {exc}")
+                result = ResultPayload(
+                    ok=False,
+                    error=f"{type(exc).__name__}: {exc}",
+                    fault="model" if is_model_fault(exc) else "",
+                )
+
+            # Slice A (fallback-by-rotation): a HARD model fault (backend
+            # unreachable, HTTP 404/5xx, timeout) must not fail the task
+            # terminal. Release the claim — the task goes back into the pool
+            # and the remaining instances re-claim it; this worker stands
+            # down for the cooldown so it cannot immediately re-win the very
+            # task that just died on it. Content/budget failures keep the
+            # normal FSM path (fault == "").
+            if self.settings.model_fault_recycle and result.fault == "model":
+                await self._model_fault_recycle(snapshot, role, result)
+                return
 
             result_envelope = Envelope(
                 task_id=envelope.task_id,
@@ -1355,6 +1413,35 @@ class Worker:
         finally:
             self._busy = False
             self._current_task = None
+
+    async def _model_fault_recycle(
+        self, snapshot: TaskSnapshot, role: Role, result: ResultPayload
+    ) -> None:
+        """Slice A: recycle the claim after a hard model fault.
+
+        The task goes back into the pool (same role, claimable) and this
+        worker stands down for ``model_fault_cooldown_s`` so the remaining
+        instances get the re-claim first. ``reaps`` counts the recycle;
+        ``attempt`` is untouched (an infra death is not a model failure and
+        must not consume the weak->strong budget, see bus.release_claim).
+        """
+        self._model_fault_until = time.time() + self.settings.model_fault_cooldown_s
+        reason = f"model fault: {result.error or 'unknown'}"
+        released = await self.bus.release_claim(
+            snapshot.task_id, reason, role=role
+        )
+        log.warning(
+            "model fault recycles claim",
+            extra={
+                "task_id": snapshot.task_id,
+                "role": role.value,
+                "error": reason[:300],
+                "reaps": released.reaps if released else None,
+            },
+        )
+        await self.bus.emit_event(
+            snapshot, "claim.recycled", f"model fault: task back in the pool ({reason[:200]})"
+        )
 
     async def _advance(
         self, snapshot: TaskSnapshot, envelope: Envelope, result: ResultPayload

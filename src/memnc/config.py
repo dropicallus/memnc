@@ -110,6 +110,14 @@ class Settings(BaseSettings):
     # After this long without a new observation a benched server may try one
     # probe claim; otherwise the gate deadlocks (no claim -> no evidence).
     claim_synergy_cooldown_s: int = 1800
+    # Slice A (fallback-by-rotation): when a worker-driven self-pipeline step
+    # dies on a HARD model fault (unreachable backend, HTTP 404/5xx, timeout),
+    # the worker releases the claim and the task goes back into the pool
+    # instead of failing terminal (docs/instance-pool-fallback.md D3/D4).
+    model_fault_recycle: bool = True
+    # While a worker waits out a model fault, it stops claiming this role (any
+    # task) so the remaining instances get the re-claimed task first.
+    model_fault_cooldown_s: float = Field(default=120.0, ge=0)
     # P4 slice 2 (node update logic): when enabled, a worker refuses any
     # dispatch command whose mesh_version differs from its own code
     # fingerprint — stale nodes stop claiming until they upgrade.

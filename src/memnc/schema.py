@@ -698,6 +698,11 @@ class ResultPayload(BaseModel):
     # T4 (model-routing-visible): the model the worker actually ran, so the
     # orchestrator can record node:model per role on the task snapshot.
     model: str | None = None
+    # Slice A (fallback-by-rotation): hard model fault marker — "model" means
+    # the backend is unreachable/404/5xx/timeout (as opposed to a content or
+    # budget failure). Lets the self-pipeline recycle the claim instead of
+    # failing the task terminal. "" = no model fault.
+    fault: str = ""
 
 
 class ConsultRequest(BaseModel):
