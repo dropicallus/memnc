@@ -3425,3 +3425,14 @@ per-route step and timeout budgets, is not built. No live two-node run has been 
 - **Verifikation:** `pytest`: 1184 passed, 7 skipped, 0 failed (Baseline 1155+1 → +6 neue, Skip-Delta durch Suite-Zustand). `ruff check src tests`: clean.
 
 **Bewusst offen (Slice B/C):** reaps-obergrenze (toter Pool aktuell = ewige Bounce bis Mensch fixx); Instanz-Identität als Claim-Key; Reputation-basierte qualitative Rotation (Slice D).
+
+## 2026-11-30 — Instance-Pool-Fallback: Slice B implementiert (Instanz-Identität)
+
+**Umgesetzt (Entscheid D1 wirksam):**
+- `worker.py`: `Worker._instance_id()` — Claim-Key ist jetzt `host~role~model~harness` statt `node:role`. `~`-Join, weil Modellnamen `:` enthalten (`hf.co/x:latest`) und die Legacy-ID ebenfalls `:` nutzt — ein `:`-Join würde nicht als ein Feld zurück-runden. Node-Default-Harness = `Settings.harness_coder`; Per-Task-Override via `TaskSubmission.harness` bleibt.
+- `bus.py`: `try_claim(task_id, worker_id, role=None, node=None)` — `node`/`role` werden explizit übergeben, kein String-Parsing der Claim-ID mehr; Legacy-`node:role`-Ids parsen weiter als Fallback (alle Vorbestands-Tests unverändert grün).
+- Heartbeat trägt `payload["harness"]`; `NodeInfo.harness` (schema.py) neu — das Roster kennt damit die (host, role, model, harness)-Kombi je Worker.
+- **Test** `tests/test_instance_identity.py` (4): ID-Format/Round-Trip, Claim per Instanz-ID, Sibling-Instanz-CAS-Konflikt, harness in Heartbeat+Roster.
+- **Verifikation:** pytest 1188 passed, 7 skipped (Baseline 1184+7 → +4); ruff check src tests: clean. Commits `35c376b` (docs) + `43f84ac` (feat), gepusht `fe4a3b3..43f84ac`.
+
+**Nächster Schritt:** Slice C — `pick_model_for_role` auf Instanzen generalisieren (harness-Dimension + Reputation/Thompson aus T6.7/T6.8), Winner-Auswahl unter Bewerbern (D2/D3). Dafür fehlt noch die Instanz-Registrierung (mehrere Instanzen je Host im Roster, nicht nur eine NodeInfo-Zeile).
