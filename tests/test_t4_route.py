@@ -10,12 +10,14 @@ from __future__ import annotations
 
 import asyncio
 import json
+from types import SimpleNamespace
 
 from test_m10 import FakeBus, _FakeMsg, _result_envelope
 
 from memnc.config import Settings
 from memnc.orchestrator import Orchestrator
 from memnc.schema import (
+    Envelope,
     ResultPayload,
     Role,
     TaskSnapshot,
@@ -80,6 +82,46 @@ def test_worker_records_route_on_advance():
 
     stored = bus.snapshots[snapshot.task_id]
     assert stored.route == {"coder": f"{settings.node_name}:{settings.model_coder}"}
+
+
+def test_model_override_is_the_model_stamped_on_result(tmp_path, monkeypatch):
+    """A command run on an override (retry or rotation) records the model that ran."""
+    import memnc.worker as worker_mod
+
+    ran_on: list[str] = []
+
+    async def fake_run_agent(**kwargs):
+        ran_on.append(kwargs["model"])
+        return SimpleNamespace(
+            content=json.dumps({"summary": "done", "files": []}), tool_steps=0, messages=[]
+        )
+
+    # Pinned for this test only: test_clarify patches run_agent without restoring it.
+    monkeypatch.setattr(worker_mod, "run_agent", fake_run_agent)
+    settings = Settings(
+        role="coder",
+        node_name="node-a",
+        model_coder="default-coder",
+        apply_artifacts=False,
+        mcp_enabled=False,
+        workspace_root=str(tmp_path),
+    )
+    bus = FakeBus()
+    worker = Worker(settings, tools=None, bus=bus)  # type: ignore[arg-type]
+    snapshot = _snapshot("route-4")
+    bus.snapshots[snapshot.task_id] = snapshot
+    envelope = Envelope(
+        task_id=snapshot.task_id,
+        trace_id=snapshot.trace_id,
+        kind="command",
+        role=Role.CODER,
+        payload={"task": snapshot.task, "model_override": "override-coder"},
+    )
+
+    stamped = asyncio.run(worker._run(envelope, snapshot))
+
+    assert ran_on == ["override-coder"]
+    assert stamped.model == "override-coder"
 
 
 def test_route_absent_when_result_has_no_model():

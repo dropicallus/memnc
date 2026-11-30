@@ -39,6 +39,7 @@ from .roles import (
     SYSTEM_PROMPTS,
     build_consult_user_prompt,
     build_user_prompt,
+    tool_allowed,
 )
 from .scheduling import fit, placement_for, rest_split
 from .schema import (
@@ -812,42 +813,13 @@ class Worker:
         budget: StepBudget | None = None,
     ) -> ResultPayload:
         """Run one role step; stamp the executed model onto the result (T4)."""
-        role = envelope.role or self.role
-        if budget is None:
-            budget = await self.bus.get_budget(self._active_model(envelope), role.value)
-        result = await self._run_impl(envelope, snapshot, budget=budget)
-        result.model = self.settings.model_for(role)
-        await self._feedback_budget(envelope, budget, result)
+        result = await self._run_impl(envelope, snapshot)
+        result.model = self._command_model(envelope, envelope.role or self.role)
         return result
 
-    def _active_model(self, envelope: Envelope) -> str:
-        """The model actually used for inference, mirroring _run_impl: an
-        explicit model_override on the snapshot wins over the role default."""
-        override = (envelope.payload or {}).get("model_override")
-        if override:
-            return override
-        return self.settings.model_for(envelope.role or self.role)
-
-    async def _feedback_budget(
-        self,
-        envelope: Envelope,
-        budget: StepBudget,
-        result: ResultPayload,
-    ) -> None:
-        """Update the persisted training budget from this run's outcome (SIM
-        self-improvement loop): classify the result, shift the budget, and write
-        it back keyed by budget.{model}.{role} so a model swap starts fresh."""
-        try:
-            outcome = _outcome_of(result)
-            updated = apply_outcome(budget, outcome)
-            if updated != budget:
-                await self.bus.put_budget(
-                    self._active_model(envelope),
-                    (envelope.role or self.role).value,
-                    updated,
-                )
-        except Exception as exc:  # noqa: BLE001
-            log.warning("budget feedback failed", extra={"error": str(exc)})
+    def _command_model(self, envelope: Envelope, role: Role) -> str:
+        """The model a command runs on: its dispatch override, else the role default."""
+        return (envelope.payload or {}).get("model_override") or self.settings.model_for(role)
 
     async def _run_consult(
         self, envelope: Envelope, role: Role, model: str, consult: dict
@@ -903,7 +875,7 @@ class Worker:
         role = envelope.role or self.role
         # Retry-with-intent: an explicit model override on the snapshot wins
         # over the worker's role default.
-        model = (envelope.payload or {}).get("model_override") or self.settings.model_for(role)
+        model = self._command_model(envelope, role)
         # M16 mesh-clarify: this command is a peer consult, not a role run.
         consult = (envelope.payload or {}).get("consult")
         if consult:
@@ -914,11 +886,7 @@ class Worker:
         if role is Role.CODER and harness_name != "inproc":
             return await self._run_harness(envelope, role, model, harness_name)
         self._written_files = {}
-        tools = (
-            list(self.tools.schemas)
-            if self.tools is not None and getattr(self.tools, "available", False)
-            else []
-        )
+        tools = self._role_tools(role)
         # M11: agents as submitters — every role may throw sub-tasks back
         # into the mesh (bounded by max_submit_depth in the orchestrator).
         tools.append(MESH_SUBMIT_TOOL)
@@ -1031,11 +999,7 @@ class Worker:
         if harness_name == "discuss":
             # DiscussHarness (14.14 item 4): debate the plan among models,
             # then execute the winner through the same in-proc tool loop.
-            tools = (
-                list(self.tools.schemas)
-                if self.tools is not None and getattr(self.tools, "available", False)
-                else []
-            )
+            tools = self._role_tools(role)
             tools.append(MESH_SUBMIT_TOOL)
 
             async def _execute(name: str, arguments: dict) -> str:
@@ -1127,7 +1091,21 @@ class Worker:
             log.warning("SIM digest unavailable: %s", exc, exc_info=True)
             return ""
 
+    def _role_tools(self, role: Role) -> list[dict]:
+        """MCP tool schemas this role may see (per-role scope, roles.ROLE_TOOLS)."""
+        if self.tools is None or not getattr(self.tools, "available", False):
+            return []
+        return [s for s in self.tools.schemas if tool_allowed(role, s["function"]["name"])]
+
     async def _execute_tool(self, envelope: Envelope, name: str, arguments: dict) -> str:
+        if not tool_allowed(envelope.role, name):
+            log.warning(
+                "tool refused for role",
+                extra={"task_id": envelope.task_id, "tool": name, "role": str(envelope.role)},
+            )
+            return json.dumps(
+                {"ok": False, "error": f"tool {name!r} is not allowed for role {envelope.role or 'unknown'}"}
+            )
         # M11: mesh_submit is a built-in (no MCP needed) — intercept first.
         if name == "mesh_submit":
             return await self._mesh_submit(envelope, arguments)

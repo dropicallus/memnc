@@ -5,21 +5,23 @@ from __future__ import annotations
 import asyncio
 import json
 import logging
+import random
 import time
 from datetime import datetime
 from pathlib import Path
 
-from . import acl, clarify, journal
+from . import acl, capacity, clarify, journal
 from .acl import check_registry_write
 from .api import ApiServer
 from .bus import Bus
 from .config import Settings, get_settings
 from .failclass import MODEL_LEVEL_KINDS, classify_failure
-from .fsm import Event, done_block_reason, transition
+from .fsm import Action, Event, done_block_reason, transition
 from .fsutil import apply_artifacts
 from .harnesses.workspace import workspace_listing
 from .observations import TaskObservation, observation_from_snapshot
 from .pheromone import route_strategy, task_type_from_prompt
+from .results import STALE_ROLE, SUPERSEDED, artifact_gate, stale_result
 from .schema import (
     SUBJECT_ALLOC,
     SUBJECT_CMD,
@@ -99,6 +101,11 @@ def now_iso_age_s(ts: str, now: float) -> float:
 # M8: live router cadence + subject for published rankings.
 ROUTER_INTERVAL = 10.0
 ROUTER_SUBJECT = "mesh.router.scores"
+
+
+def _route_rng() -> random.Random:
+    """T6.8: a fresh rng per routing decision; tests replace it to pin the draw."""
+    return random.Random()
 
 
 # --- T5: planner allocation over the health twin -----------------------------
@@ -214,9 +221,7 @@ class Allocator:
             else:
                 self._reserved_mb.pop(node, None)
 
-    def _claim(
-        self, result: AllocResult, task_id: str, size_mb: float
-    ) -> AllocResult:
+    def _claim(self, result: AllocResult, task_id: str, size_mb: float) -> AllocResult:
         if task_id:
             self._claims[task_id] = result.node or ""
         node = result.node or ""
@@ -736,23 +741,19 @@ class Orchestrator:
         if snapshot.next_role:
             return
 
-        last_action = snapshot.last_action or {}
-        expected_role = last_action.get("role")
-        if expected_role and envelope.role and envelope.role.value != expected_role:
+        stale = stale_result(snapshot, envelope)
+        if stale == STALE_ROLE:
+            last_action = snapshot.last_action or {}
             log.warning(
                 "ignoring stale result",
                 extra={
                     "task_id": snapshot.task_id,
-                    "expected": expected_role,
+                    "expected": last_action.get("role"),
                     "got": envelope.role.value,
                 },
             )
             return
-        if (
-            envelope.correlation_id
-            and last_action.get("command_id")
-            and envelope.correlation_id != last_action["command_id"]
-        ):
+        if stale == SUPERSEDED:
             log.info(
                 "ignoring result for superseded command",
                 extra={"task_id": snapshot.task_id},
@@ -764,49 +765,14 @@ class Orchestrator:
         except Exception as exc:  # noqa: BLE001
             log.warning("bad result payload: %s", exc)
             return
-        # 15.4.5 gap 3 + ship-gate V2: the orchestrator has no filesystem
-        # access, so the worker stamps claimed-vs-existing sizes and line
-        # counts. Missing artifacts, thin stub files and empty deliveries
-        # fail the step mechanically instead of passing on the narrative.
+        # 15.4.5 gap 3 + ship-gate V2: missing artifacts, thin stub files and
+        # empty deliveries fail the step mechanically (results.artifact_gate).
         if envelope.role is Role.CODER:
-            sizes = payload.artifact_sizes or {}
-            lines = payload.artifact_lines or {}
-            missing = [p_ for p_, v_ in sizes.items() if v_ < 0]
-            # A worker that does not stamp artifact_lines yet counts as 0
-            # lines per claimed file: an old worker cannot smuggle stubs
-            # past the gate while the rollout is in flight.
-            thin = [
-                f"{p_} ({lines.get(p_, 0)} lines < {self.settings.verify_min_lines})"
-                for p_ in sizes
-                if sizes[p_] >= 0 and lines.get(p_, 0) < self.settings.verify_min_lines
-            ]
-            too_few = (
-                self.settings.verify_min_files > 0 and len(sizes) < self.settings.verify_min_files
+            payload = artifact_gate(
+                payload,
+                self.settings.verify_min_lines,
+                self.settings.verify_min_files,
             )
-            if missing or thin or too_few:
-                reasons = []
-                if missing:
-                    reasons.append(
-                        "claimed artifacts missing from workspace: " + ", ".join(missing)
-                    )
-                if thin:
-                    reasons.append("deliverables below verify_min_lines: " + ", ".join(thin))
-                if too_few:
-                    reasons.append(
-                        f"only {len(sizes)} artifacts claimed, verify_min_files="
-                        f"{self.settings.verify_min_files}"
-                    )
-                # Keep the worker's own failure text: a coder that never
-                # produced an artifact usually failed a step earlier, and the
-                # gate reason alone hides that root cause.
-                detail = "; ".join(reasons)
-                if payload.error:
-                    detail = f"{payload.error} ({detail})"
-                payload = ResultPayload(
-                    ok=False,
-                    error=detail,
-                    tool_steps=payload.tool_steps,
-                )
 
         snapshot.seen_result_ids.append(envelope.id)
         snapshot.seen_result_ids = snapshot.seen_result_ids[-50:]
@@ -857,6 +823,7 @@ class Orchestrator:
                 and len(snapshot.plan.plan) >= 2
                 and not already_fanned_out
             ):
+                await self._record_capacity(envelope, payload, event)
                 await self._fanout(snapshot)
                 return
             if already_fanned_out:
@@ -870,6 +837,7 @@ class Orchestrator:
                 # replayable via /trace or `meshctl trace`.
                 await self._emit_debate(snapshot, envelope.role)
 
+        await self._record_capacity(envelope, payload, event)
         log.info(
             "result received",
             extra={
@@ -895,6 +863,27 @@ class Orchestrator:
         if envelope.node:
             # visibility for meshctl tail: which node executed this stage
             await self.bus.emit_event(snapshot, "result.executed_on", envelope.node)
+
+    async def _record_capacity(
+        self, envelope: Envelope, payload: ResultPayload, event: Event
+    ) -> None:
+        """T6.8: one capacity outcome for the node:model route that ran this step.
+
+        A step is a success when the worker returned ok and the critic did not
+        reject it. A clarifying question (ask) is neither, so it records nothing.
+        Off unless Settings.capacity_routing is set; best effort.
+        """
+        if not self.settings.capacity_routing or not payload.model or event.type != "result":
+            return
+        route = f"{envelope.node or '?'}:{payload.model}"
+        ok = event.ok and event.approved is not False
+        now = time.time()
+        try:
+            existing = await self.bus.get_capacity(route)
+            profile = existing if existing is not None else capacity.new_profile(route, now)
+            await self.bus.record_capacity(route, capacity.record(profile, ok, now))
+        except Exception:  # noqa: BLE001 - capacity bookkeeping is best effort
+            log.warning("capacity record failed", extra={"route": route}, exc_info=True)
 
     async def _emit_debate(self, snapshot: TaskSnapshot, role: Role) -> None:
         """T5: delegate the debate stream to the shared bus helper."""
@@ -1024,6 +1013,11 @@ class Orchestrator:
             return
         candidates.sort(key=lambda m: rep[m].approvals if m in rep else 0, reverse=True)
         pick = candidates[0]
+        if self.settings.capacity_routing:
+            try:
+                pick = await self._capacity_model(role, exclude=failed) or pick
+            except Exception:  # noqa: BLE001 - the suggestion stays advisory
+                log.debug("capacity suggestion failed", exc_info=True)
         snapshot.record("model.suggest", f"{role}: {pick} ({kind})")
         log.info(
             "model suggestion recorded",
@@ -1055,7 +1049,12 @@ class Orchestrator:
         if kind not in MODEL_LEVEL_KINDS:
             return
         existing = snapshot.model_overrides.get(role.value) or snapshot.model_override
-        if existing:
+        selected = (
+            self.settings.capacity_routing
+            and role.value in snapshot.selected_roles
+            and not snapshot.model_override
+        )
+        if existing and not selected:
             return  # a human/intent override wins; never second-guess it
         failed = payload.model or (snapshot.route.get(role.value, "").split(":")[-1] or "")
         try:
@@ -1127,7 +1126,21 @@ class Orchestrator:
         # other advertised model.
         candidates.sort(key=lambda m: rep[m].approvals if m in rep else 0, reverse=True)
         pick = candidates[0]
+        if self.settings.capacity_routing:
+            try:
+                pick = await self._capacity_model(role.value, exclude=failed)
+            except Exception:  # noqa: BLE001 - rotation is best effort
+                log.debug("capacity rotation failed", exc_info=True)
+                pick = None
+        if pick is None:
+            snapshot.record(
+                "model.rotate",
+                f"no alternative for {role.value} (was {failed or 'unknown'}, {kind})",
+            )
+            return
         snapshot.model_overrides[role.value] = pick
+        if role.value in snapshot.selected_roles:
+            snapshot.selected_roles.remove(role.value)
         snapshot.record(
             "model.rotate",
             f"{role.value}: {failed or 'unknown'} -> {pick} ({kind})",
@@ -1137,6 +1150,66 @@ class Orchestrator:
             kind,
             extra={"task_id": snapshot.task_id, "role": role.value, "from": failed, "to": pick},
         )
+
+    # -- T6.8: capacity-driven model choice ----------------------------------
+    async def _capacity_model(
+        self, role: str, *, exclude: str = "", proven_only: bool = False
+    ) -> str | None:
+        """Model name picked by capacity.choose_route over the role's routes.
+
+        Routes are the models a healthy (not paused) node advertises for the
+        role, minus the excluded model and retired models. With proven_only,
+        a pick is made only when some route is already proven or degraded.
+        Raises on bus errors; callers keep their default then.
+        """
+        nodes = await self.bus.list_nodes()
+        retired = {rep.model for rep in await self.bus.list_reputation() if rep.retired}
+        routes: list[str] = []
+        for node in nodes:
+            if node.paused or role not in node.roles:
+                continue
+            for model in node.models:
+                route = f"{node.node_id}:{model}"
+                if model != exclude and model not in retired and route not in routes:
+                    routes.append(route)
+        if not routes:
+            return None
+        profiles = {p.route: p for p in await self.bus.list_capacity()}
+        now = time.time()
+        if proven_only:
+            weighted = [
+                r
+                for r in routes
+                if r in profiles and capacity.in_roster(capacity.current(profiles[r], now))
+            ]
+            if not weighted:
+                return None
+        route = capacity.choose_route(profiles, routes, now, _route_rng())
+        return route.partition(":")[2] if route else None
+
+    async def _select_model(self, snapshot: TaskSnapshot, role: Role) -> None:
+        """T6.8: stamp a capacity-chosen model for the role before dispatch.
+
+        Skipped when something already pins the role (a human override, a
+        rotation or an earlier selection) or the task requires a model. Only a
+        proven or degraded route leads: until one exists the role keeps its
+        default model, and candidates still reach traffic through the probation
+        share of choose_route.
+        """
+        if snapshot.model_override or snapshot.model_overrides.get(role.value):
+            return
+        if snapshot.needs is not None and snapshot.needs.model:
+            return
+        try:
+            model = await self._capacity_model(role.value, proven_only=True)
+        except Exception:  # noqa: BLE001 - selection is best effort
+            log.debug("capacity selection failed for %s", role.value, exc_info=True)
+            return
+        if model is None:
+            return
+        snapshot.model_overrides[role.value] = model
+        snapshot.selected_roles.append(role.value)
+        snapshot.record("model.select", f"{role.value}: {model} (capacity)")
 
     async def _apply(self, snapshot: TaskSnapshot, event: Event) -> None:
         result = transition(
@@ -1225,65 +1298,80 @@ class Orchestrator:
             await self._deposit_pheromone(snapshot)
 
         for action in result.actions:
-            if action.type == "dispatch" and action.role is not None:
-                await self._dispatch(snapshot, action.role)
-            elif action.type == "finish":
-                if gate_block:
-                    await self.bus.put_snapshot(snapshot)
-                    await self.bus.emit_event(snapshot, "task.failed", gate_block)
-                    continue
-                snapshot.record("task.done")
-                await self.bus.put_snapshot(snapshot)
-                await self.bus.emit_event(snapshot, "task.done", "workflow complete")
-            elif action.type == "escalate":
-                snapshot.record("task.failed", action.reason)
-                await self.bus.put_snapshot(snapshot)
-                await self.bus.emit_event(snapshot, "task.failed", action.reason)
-                await self.bus.dead_letter(
-                    Envelope(
-                        task_id=snapshot.task_id,
-                        trace_id=snapshot.trace_id,
-                        kind="event",
-                        node=self.settings.node_name,
-                        payload={"reason": action.reason, "task": snapshot.task},
-                    ),
-                    action.reason,
-                )
-            elif action.type == "cancel":
-                snapshot.record("task.cancelled", action.reason)
-                await self.bus.put_snapshot(snapshot)
-                await self.bus.emit_event(snapshot, "task.cancelled", action.reason)
-            elif action.type == "park":
-                # T3 approval gate: park at CRITIQUE for a human decision.
-                snapshot.needs_human = True
-                snapshot.record("task.parked", action.reason)
-                await self.bus.put_snapshot(snapshot)
-                verdict = "approved" if event.approved else "rejected"
-                summary = snapshot.critique.summary if snapshot.critique else ""
-                await self.bus.emit_event(
-                    snapshot,
-                    "task.parked",
-                    f"critic {verdict}; {action.reason} — /approve or /reject "
-                    f"{snapshot.task_id} | {summary}",
-                )
-
-            elif action.type == "ask":
-                # Agent asked a clarifying question: surface it to the human.
-                snapshot.question = action.reason
-                snapshot.question_role = action.role
-                snapshot.record("task.question", action.reason)
-                await self.bus.put_snapshot(snapshot)
-                await self.bus.emit_event(
-                    snapshot,
-                    "task.question",
-                    f"question: {action.reason} — /answer {snapshot.task_id} <text>",
-                )
+            await self._run_action(snapshot, action, event, gate_block)
 
         if result.state is TaskState.REVISE:
             # 14.15.10: a failed verify is a failed edge - re-select so
             # pheromone never re-picks the strategy that just failed.
             await self._select_strategy(snapshot, failed_edge=snapshot.routing_edge)
             await self._apply(snapshot, Event("start"))
+
+    async def _run_action(
+        self, snapshot: TaskSnapshot, action: Action, event: Event, gate_block: str
+    ) -> None:
+        if action.type == "dispatch" and action.role is not None:
+            await self._dispatch(snapshot, action.role)
+        elif action.type == "finish":
+            await self._finish_task(snapshot, gate_block)
+        elif action.type == "escalate":
+            await self._escalate_task(snapshot, action.reason)
+        elif action.type == "cancel":
+            snapshot.record("task.cancelled", action.reason)
+            await self.bus.put_snapshot(snapshot)
+            await self.bus.emit_event(snapshot, "task.cancelled", action.reason)
+        elif action.type == "park":
+            await self._park_task(snapshot, action.reason, event)
+        elif action.type == "ask":
+            await self._ask_task(snapshot, action)
+
+    async def _finish_task(self, snapshot: TaskSnapshot, gate_block: str) -> None:
+        if gate_block:
+            await self.bus.put_snapshot(snapshot)
+            await self.bus.emit_event(snapshot, "task.failed", gate_block)
+            return
+        snapshot.record("task.done")
+        await self.bus.put_snapshot(snapshot)
+        await self.bus.emit_event(snapshot, "task.done", "workflow complete")
+
+    async def _escalate_task(self, snapshot: TaskSnapshot, reason: str) -> None:
+        snapshot.record("task.failed", reason)
+        await self.bus.put_snapshot(snapshot)
+        await self.bus.emit_event(snapshot, "task.failed", reason)
+        await self.bus.dead_letter(
+            Envelope(
+                task_id=snapshot.task_id,
+                trace_id=snapshot.trace_id,
+                kind="event",
+                node=self.settings.node_name,
+                payload={"reason": reason, "task": snapshot.task},
+            ),
+            reason,
+        )
+
+    async def _park_task(self, snapshot: TaskSnapshot, reason: str, event: Event) -> None:
+        # T3 approval gate: park at CRITIQUE for a human decision.
+        snapshot.needs_human = True
+        snapshot.record("task.parked", reason)
+        await self.bus.put_snapshot(snapshot)
+        verdict = "approved" if event.approved else "rejected"
+        summary = snapshot.critique.summary if snapshot.critique else ""
+        await self.bus.emit_event(
+            snapshot,
+            "task.parked",
+            f"critic {verdict}; {reason} — /approve or /reject {snapshot.task_id} | {summary}",
+        )
+
+    async def _ask_task(self, snapshot: TaskSnapshot, action: Action) -> None:
+        # Agent asked a clarifying question: surface it to the human.
+        snapshot.question = action.reason
+        snapshot.question_role = action.role
+        snapshot.record("task.question", action.reason)
+        await self.bus.put_snapshot(snapshot)
+        await self.bus.emit_event(
+            snapshot,
+            "task.question",
+            f"question: {action.reason} — /answer {snapshot.task_id} <text>",
+        )
 
     async def _select_strategy(self, snapshot: TaskSnapshot, failed_edge: str = "") -> None:
         """14.15.10 selection consumption: pick the strategy edge.
@@ -1375,6 +1463,8 @@ class Orchestrator:
 
     async def _dispatch(self, snapshot: TaskSnapshot, role: Role) -> None:
         timeout_s = self.settings.timeout_for(role)
+        if self.settings.capacity_routing:
+            await self._select_model(snapshot, role)
         # T7: best-effort planner allocation — claim a node for the role
         # model via mesh.alloc.request and stamp it into the command.
         alloc: dict | None = None
@@ -1518,91 +1608,115 @@ class Orchestrator:
     async def _check_fanouts(self) -> None:
         """Aggregate fan-out parents whose subtasks have all gone terminal."""
         for snapshot in await self.bus.list_tasks():
-            if not self._owns(snapshot):
-                continue
-            if snapshot.state in TERMINAL_STATES or not snapshot.subtasks:
-                continue
-            states: list[TaskState] = []
-            for sub_id in snapshot.subtasks:
-                sub = await self.bus.get_snapshot(sub_id)
-                states.append(sub.state if sub is not None else TaskState.FAILED)
-            if not all(s in TERMINAL_STATES for s in states):
-                continue
-            if any(s in (TaskState.FAILED, TaskState.CANCELLED) for s in states):
-                reason = "fanout: a subtask failed or was cancelled"
-                snapshot.state = TaskState.FAILED
-                snapshot.error = reason
-                snapshot.record("task.failed", reason)
-                await self.bus.put_snapshot(snapshot)
-                await self.bus.emit_event(snapshot, "task.failed", reason)
-                await self.bus.dead_letter(
-                    Envelope(
-                        task_id=snapshot.task_id,
-                        trace_id=snapshot.trace_id,
-                        kind=Kind.EVENT,
-                        node=self.settings.node_name,
-                        payload={"reason": reason, "task": snapshot.task},
-                    ),
-                    reason,
-                )
-                log.warning("fanout failed", extra={"task_id": snapshot.task_id})
-            else:
-                snapshot.state = TaskState.DONE
-                snapshot.record("task.done", "fanout complete")
-                await self.bus.put_snapshot(snapshot)
-                await self.bus.emit_event(snapshot, "task.done", "fanout complete")
-                log.info("fanout done", extra={"task_id": snapshot.task_id})
+            try:
+                await self._check_one_fanout(snapshot)
+            except Exception:  # noqa: BLE001 - one parent must not stop the others
+                log.exception("fanout aggregation failed", extra={"task_id": snapshot.task_id})
+
+    async def _check_one_fanout(self, snapshot: TaskSnapshot) -> None:
+        if not self._owns(snapshot):
+            return
+        if snapshot.state in TERMINAL_STATES or not snapshot.subtasks:
+            return
+        states: list[TaskState] = []
+        for sub_id in snapshot.subtasks:
+            sub = await self.bus.get_snapshot(sub_id)
+            states.append(sub.state if sub is not None else TaskState.FAILED)
+        if not all(s in TERMINAL_STATES for s in states):
+            return
+        if any(s in (TaskState.FAILED, TaskState.CANCELLED) for s in states):
+            reason = "fanout: a subtask failed or was cancelled"
+            snapshot.state = TaskState.FAILED
+            snapshot.error = reason
+            snapshot.record("task.failed", reason)
+            await self.bus.put_snapshot(snapshot)
+            await self.bus.emit_event(snapshot, "task.failed", reason)
+            await self.bus.dead_letter(
+                Envelope(
+                    task_id=snapshot.task_id,
+                    trace_id=snapshot.trace_id,
+                    kind=Kind.EVENT,
+                    node=self.settings.node_name,
+                    payload={"reason": reason, "task": snapshot.task},
+                ),
+                reason,
+            )
+            log.warning("fanout failed", extra={"task_id": snapshot.task_id})
+        else:
+            snapshot.state = TaskState.DONE
+            snapshot.record("task.done", "fanout complete")
+            await self.bus.put_snapshot(snapshot)
+            await self.bus.emit_event(snapshot, "task.done", "fanout complete")
+            log.info("fanout done", extra={"task_id": snapshot.task_id})
 
     # -- timers / recovery -------------------------------------------------
     async def _timeout_loop(self) -> None:
         while not self._stop.is_set():
             await asyncio.sleep(5)
-            try:
-                await self._reap_timeouts()
-                await self._reap_stale_claims()
-                await self._check_fanouts()
-                await self._dispatch_claimed()
-            except Exception:  # noqa: BLE001
-                log.exception("timeout reaper failed")
+            # Each pass is isolated: a failure in one must not skip the others.
+            for name, reaper in (
+                ("timeout reaper", self._reap_timeouts),
+                ("stale claim reaper", self._reap_stale_claims),
+                ("fanout aggregation", self._check_fanouts),
+                ("claim dispatch", self._dispatch_claimed),
+                ("clarify sweep", self._sweep_clarify),
+            ):
+                try:
+                    await reaper()
+                except Exception:  # noqa: BLE001
+                    log.exception("%s failed", name)
 
     async def _reap_timeouts(self) -> None:
         snapshots = await self.bus.list_tasks()
         now = time.time()
         for snapshot in snapshots:
-            if not self._owns(snapshot):
-                continue
-            if snapshot.state in TERMINAL_STATES:
-                continue
-            last = snapshot.last_action
-            if not last or "at_epoch" not in last:
-                continue
-            limit = float(last.get("timeout_s", 60)) + self.settings.orchestrator_grace_s
-            at_epoch = float(last["at_epoch"])
-            if now - at_epoch <= limit:
-                continue
-            # A task parked for a human answer is not late: no worker owes a
-            # result, so escalating it would only spam the log and burn CAS.
-            if snapshot.state is TaskState.WAIT_INPUT:
-                continue
-            if self._timeout_notified.get(snapshot.task_id) == at_epoch:
-                continue
-            self._timeout_notified[snapshot.task_id] = at_epoch
-            log.warning(
-                "step timed out",
-                extra={
-                    "task_id": snapshot.task_id,
-                    "role": last.get("role"),
-                    "state": snapshot.state.value,
-                },
-            )
-            await self._apply(
-                snapshot,
-                Event(
-                    "timeout",
-                    ok=False,
-                    reason=f"{last.get('role')} timed out after {int(limit)}s",
-                ),
-            )
+            try:
+                if not self._owns(snapshot):
+                    continue
+                if snapshot.state in TERMINAL_STATES:
+                    continue
+                last = snapshot.last_action
+                if not last or "at_epoch" not in last:
+                    continue
+                # A task parked for a human answer is not late: no worker owes a
+                # result, so escalating it would only spam the log and burn CAS.
+                if snapshot.state is TaskState.WAIT_INPUT:
+                    continue
+                limit = float(last.get("timeout_s", 60)) + self.settings.orchestrator_grace_s
+                at_epoch = float(last["at_epoch"])
+                if now - at_epoch <= limit:
+                    continue
+                if self._timeout_notified.get(snapshot.task_id) == at_epoch:
+                    continue
+                self._timeout_notified[snapshot.task_id] = at_epoch
+                # The list was read at the start of the pass. Re-read before
+                # writing back, so a step that a worker finished meanwhile is
+                # not overwritten with a timeout.
+                current = await self.bus.get_snapshot(snapshot.task_id)
+                if current is None or (
+                    current.state,
+                    current.attempt,
+                    current.last_action,
+                ) != (snapshot.state, snapshot.attempt, snapshot.last_action):
+                    continue
+                log.warning(
+                    "step timed out",
+                    extra={
+                        "task_id": snapshot.task_id,
+                        "role": last.get("role"),
+                        "state": current.state.value,
+                    },
+                )
+                await self._apply(
+                    current,
+                    Event(
+                        "timeout",
+                        ok=False,
+                        reason=f"{last.get('role')} timed out after {int(limit)}s",
+                    ),
+                )
+            except Exception:  # noqa: BLE001 - one bad snapshot must not stop the pass
+                log.exception("timeout reap failed", extra={"task_id": snapshot.task_id})
 
     async def _reap_stale_claims(self) -> None:
         """P5.1 lease by liveness: free CAS claims whose worker is gone.
@@ -1619,66 +1733,72 @@ class Orchestrator:
         """
         now = time.time()
         for snapshot in await self.bus.list_tasks():
-            if not self._owns(snapshot):
-                continue
-            if snapshot.state in TERMINAL_STATES or not snapshot.claimed_by:
-                continue
-            if snapshot.claimed_at_epoch > 0:
-                age = now - snapshot.claimed_at_epoch
-            else:
-                age = now_iso_age_s(snapshot.updated_at, now)
-            silence = self._agent_silence(snapshot.claimed_by, now)
-            dead = silence is not None and silence > self.settings.heartbeat_stale_s
-            if not dead and age <= self.settings.claim_ttl_s:
-                continue
-            reason = (
-                f"{snapshot.claimed_by} silent for {int(silence or 0)}s"
-                if dead
-                else f"claim from {snapshot.claimed_by} older than {int(age)}s"
-            )
-            reaped = await self.bus.release_claim(snapshot.task_id, reason)
-            if reaped is None:
-                continue
-            log.warning(
-                "stale claim reaped",
-                extra={
-                    "task_id": reaped.task_id,
-                    "claimed_by": snapshot.claimed_by,
-                    "age_s": int(age),
-                    "silence_s": None if silence is None else int(silence),
-                    "reaps": reaped.reaps,
-                    "reason": reason,
-                },
-            )
-            # One requeue announcement for anyone tailing the ledger, plus the
-            # event stream entry the FSM-side consumers already read. Both are
-            # notifications: if the stream does not cover the subject (older
-            # deployment, stream not migrated yet) the release must still
-            # stand and the other tasks in this pass must still be reaped.
             try:
-                await self.bus.publish_envelope(
-                    SUBJECT_REQUEUE.format(task_id=reaped.task_id),
-                    Envelope(
-                        task_id=reaped.task_id,
-                        trace_id=reaped.trace_id,
-                        kind=Kind.EVENT,
-                        node=self.settings.node_name,
-                        state=reaped.state,
-                        attempt=reaped.attempt,
-                        payload={
-                            "reason": reason,
-                            "role": reaped.next_role,
-                            "reaps": reaped.reaps,
-                            "reaped_from": snapshot.claimed_by,
-                        },
-                    ),
-                )
-                await self.bus.emit_event(reaped, "claim.reaped", reason)
-            except Exception as exc:  # noqa: BLE001 - notification only
-                log.warning(
-                    "requeue announcement failed",
-                    extra={"task_id": reaped.task_id, "error": str(exc)[:200]},
-                )
+                await self._reap_one_claim(snapshot, now)
+            except Exception:  # noqa: BLE001 - one bad claim must not stop the pass
+                log.exception("stale claim reap failed", extra={"task_id": snapshot.task_id})
+
+    async def _reap_one_claim(self, snapshot: TaskSnapshot, now: float) -> None:
+        if not self._owns(snapshot):
+            return
+        if snapshot.state in TERMINAL_STATES or not snapshot.claimed_by:
+            return
+        if snapshot.claimed_at_epoch > 0:
+            age = now - snapshot.claimed_at_epoch
+        else:
+            age = now_iso_age_s(snapshot.updated_at, now)
+        silence = self._agent_silence(snapshot.claimed_by, now)
+        dead = silence is not None and silence > self.settings.heartbeat_stale_s
+        if not dead and age <= self.settings.claim_ttl_s:
+            return
+        reason = (
+            f"{snapshot.claimed_by} silent for {int(silence or 0)}s"
+            if dead
+            else f"claim from {snapshot.claimed_by} older than {int(age)}s"
+        )
+        reaped = await self.bus.release_claim(snapshot.task_id, reason)
+        if reaped is None:
+            return
+        log.warning(
+            "stale claim reaped",
+            extra={
+                "task_id": reaped.task_id,
+                "claimed_by": snapshot.claimed_by,
+                "age_s": int(age),
+                "silence_s": None if silence is None else int(silence),
+                "reaps": reaped.reaps,
+                "reason": reason,
+            },
+        )
+        # One requeue announcement for anyone tailing the ledger, plus the
+        # event stream entry the FSM-side consumers already read. Both are
+        # notifications: if the stream does not cover the subject (older
+        # deployment, stream not migrated yet) the release must still
+        # stand and the other tasks in this pass must still be reaped.
+        try:
+            await self.bus.publish_envelope(
+                SUBJECT_REQUEUE.format(task_id=reaped.task_id),
+                Envelope(
+                    task_id=reaped.task_id,
+                    trace_id=reaped.trace_id,
+                    kind=Kind.EVENT,
+                    node=self.settings.node_name,
+                    state=reaped.state,
+                    attempt=reaped.attempt,
+                    payload={
+                        "reason": reason,
+                        "role": reaped.next_role,
+                        "reaps": reaped.reaps,
+                        "reaped_from": snapshot.claimed_by,
+                    },
+                ),
+            )
+            await self.bus.emit_event(reaped, "claim.reaped", reason)
+        except Exception as exc:  # noqa: BLE001 - notification only
+            log.warning(
+                "requeue announcement failed",
+                extra={"task_id": reaped.task_id, "error": str(exc)[:200]},
+            )
 
     async def _dispatch_claimed(self) -> None:
         """M11 referee: dispatch claimable tasks that have been CAS-claimed.
@@ -1687,26 +1807,64 @@ class Orchestrator:
         does not assign — it only validates a claim and starts the pipeline.
         """
         for snapshot in await self.bus.list_tasks():
-            if not self._owns(snapshot):
-                continue
-            if (
-                snapshot.state is TaskState.RECEIVED
-                and snapshot.claimable
-                and snapshot.claimed_by
-                and not snapshot.last_action
-                and not snapshot.next_role  # M14: worker-driven, not ours
-            ):
-                log.info(
-                    "claim accepted",
-                    extra={
-                        "task_id": snapshot.task_id,
-                        "claimed_by": snapshot.claimed_by,
-                    },
+            try:
+                if not self._owns(snapshot):
+                    continue
+                if (
+                    snapshot.state is TaskState.RECEIVED
+                    and snapshot.claimable
+                    and snapshot.claimed_by
+                    and not snapshot.last_action
+                    and not snapshot.next_role  # M14: worker-driven, not ours
+                ):
+                    log.info(
+                        "claim accepted",
+                        extra={
+                            "task_id": snapshot.task_id,
+                            "claimed_by": snapshot.claimed_by,
+                        },
+                    )
+                    # M8: attribution is written by bus.try_claim at CAS win.
+                    snapshot.record("task.claimed", snapshot.claimed_by)
+                    await self.bus.put_snapshot(snapshot)
+                    await self._apply(snapshot, Event("start"))
+            except Exception:  # noqa: BLE001 - one bad claim must not stop the pass
+                log.exception("claim dispatch failed", extra={"task_id": snapshot.task_id})
+
+    async def _sweep_clarify(self) -> None:
+        """Finish clarify rounds whose in-process deadline was lost.
+
+        The deadline is a task in memory. A restart while a round is open
+        drops it, and the round would stay open for good. Rounds older than
+        the deadline window are finished here, as the deadline would finish them.
+        """
+        now = time.time()
+        limit = self.settings.clarify_timeout_s + clarify.DEADLINE_GRACE_S
+        for listed in await self.bus.list_tasks():
+            try:
+                if not self._owns(listed) or not listed.clarify_started:
+                    continue
+                # Re-read: the deadline may have finished the round since the list.
+                snapshot = await self.bus.get_snapshot(listed.task_id)
+                if (
+                    snapshot is None
+                    or not snapshot.clarify_started
+                    or snapshot.state is not TaskState.WAIT_INPUT
+                ):
+                    continue
+                if snapshot.clarify_started_at > 0:
+                    age = now - snapshot.clarify_started_at
+                else:
+                    age = now_iso_age_s(snapshot.updated_at, now)
+                if age <= limit:
+                    continue
+                log.warning(
+                    "clarify round expired",
+                    extra={"task_id": snapshot.task_id, "age_s": int(age)},
                 )
-                # M8: attribution is written by bus.try_claim at CAS win.
-                snapshot.record("task.claimed", snapshot.claimed_by)
-                await self.bus.put_snapshot(snapshot)
-                await self._apply(snapshot, Event("start"))
+                await clarify.finish(self.bus, snapshot, apply=None)
+            except Exception:  # noqa: BLE001 - one round must not stop the sweep
+                log.exception("clarify sweep failed", extra={"task_id": listed.task_id})
 
     async def _recover(self) -> None:
         for snapshot in await self.bus.list_tasks():

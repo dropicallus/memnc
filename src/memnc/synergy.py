@@ -80,14 +80,28 @@ def is_infra_error(error: str | None) -> bool:
     return any(marker in low for marker in INFRA_ERROR_MARKERS)
 
 
+def _newest(observations: list[TaskObservation], window: int) -> list[TaskObservation]:
+    """The ``window`` most recent observations; all of them when window <= 0."""
+    if window <= 0:
+        return observations
+    return sorted(observations, key=lambda o: o.observed_at)[-window:]
+
+
+def last_server_seen_at(observations: list[TaskObservation], server: str) -> str | None:
+    """Newest ``observed_at`` among observations whose route includes ``server``."""
+    seen = [o.observed_at for o in observations if server in o.route.values()]
+    return max(seen) if seen else None
+
+
 def compute_server_success(
-    observations: list[TaskObservation], window: int = 20
+    observations: list[TaskObservation], window: int = 0
 ) -> dict[str, dict]:
     """14.13 step 5 (read side): per-server track record.
 
     A "server" is one route value, i.e. "node-role:model" as recorded on
     the snapshot (e.g. "node-a-planner:qwen2.5:7b"). Aggregates total,
-    successes (outcome "done") and the success ratio per server. This is
+    successes (outcome "done") and the success ratio per server, over the
+    newest ``window`` observations (all of them when window <= 0). This is
     the per-executor cut of the same observations the pair-level
     compute_synergy_metrics() aggregates — same KV, different grouping.
 
@@ -95,10 +109,14 @@ def compute_server_success(
     that bound a server benched on old failures could never rebuild a
     track record (no claims -> no new observations), so a bad streak would
     bench it permanently. ``window <= 0`` means "all observations".
+
+    Infra failures (a 5xx from the model server, a dead socket, a timeout)
+    are skipped entirely: they say nothing about the model's own quality,
+    and counting them could bench a good server after its llama-server ran
+    out of KV cache.
     """
-    ordered = sorted(observations, key=lambda o: o.observed_at)
     per_server: dict[str, list[int]] = {}
-    for obs in ordered:
+    for obs in _newest(observations, window):
         if obs.outcome == "done":
             success = 1
         elif is_infra_error(obs.error):
@@ -122,23 +140,13 @@ def compute_server_success(
     return out
 
 
-def last_server_seen_at(
-    observations: list[TaskObservation], server: str
-) -> str | None:
-    """Newest observed_at among observations this server took part in."""
-    stamps = [
-        o.observed_at for o in observations if server in o.route.values()
-    ]
-    return max(stamps) if stamps else None
-
-
 def should_withdraw(
     server_stats: dict[str, dict],
     server: str,
     min_samples: int = 3,
     min_ratio: float = 0.3,
     last_seen_at: str | None = None,
-    cooldown_s: float = 0.0,
+    cooldown_s: int = 0,
     now: datetime | None = None,
 ) -> bool:
     """14.13 step 5 (decide side): should this server withdraw from claiming?
@@ -151,25 +159,26 @@ def should_withdraw(
 
     This is experience-driven routing feedback (human-gated via config:
     the gate is a setting, and withdrawal is visible in the claim logs).
+
+    Cooldown: when ``cooldown_s`` is set and the server's newest evidence
+    (``last_seen_at``, from last_server_seen_at) is older than that, the
+    evidence is stale and the server is not withdrawn. Old failures do not
+    keep a server benched once it has stopped serving. The rule is a design
+    choice; the owner confirms it in the log.
     """
     entry = server_stats.get(server)
     if entry is None:
         return False
     if entry["total"] < min_samples:
         return False
-    if entry["success_ratio"] >= min_ratio:
-        return False
-    # Benched, but benched forever is a deadlock: with no claims there are
-    # no new observations, so the track record can never improve. After a
-    # cooldown the server gets a probe claim; failing that re-benches it.
-    if cooldown_s > 0 and last_seen_at:
-        clock = now or datetime.now(UTC)
+    if cooldown_s > 0 and last_seen_at is not None:
+        current = now or datetime.now(UTC)
         try:
-            seen = datetime.fromisoformat(last_seen_at)
+            seen = datetime.fromisoformat(last_seen_at.replace("Z", "+00:00"))
         except ValueError:
-            return True
-        if seen.tzinfo is None:
-            seen = seen.replace(tzinfo=UTC)
-        if (clock - seen).total_seconds() >= cooldown_s:
+            # Unparseable stamp: treat as stale so a malformed record cannot
+            # keep a server benched forever.
+            return entry["success_ratio"] < min_ratio
+        if (current - seen).total_seconds() > cooldown_s:
             return False
-    return True
+    return entry["success_ratio"] < min_ratio

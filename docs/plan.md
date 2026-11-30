@@ -184,7 +184,8 @@ A lightweight, horizontally scalable multi-agent system where:
 - NATS (Docker) is the only transport: pub/sub for events, request/reply for task submission and health.
 - A state-machine orchestrator assigns roles (`planner`, `coder`, `critic`), tracks each task's state durably, and routes payloads.
 - Each worker node runs local MCP tool servers (filesystem + shell) and talks to a **local inference runtime** (Ollama or any OpenAI-compatible endpoint).
-- No agent framework, no cloud services, no LangChain/CrewAI/etc. Python + NATS + HTTP only.
+- No agent framework, no LangChain/CrewAI/etc. Python + NATS + HTTP only. No cloud service in the default
+  path: cloud is an opt-in last resort for review, used only when no local model can review (§6.4).
 
 ## 2. Non-goals
 
@@ -354,6 +355,31 @@ to the next role (`next_role`) and the claim gate applies at every step.
 
 Both models write the same snapshot and emit the same events, so the console, Telegram and
 the ledger see one history.
+
+### 6.4 Escalation ladder for review
+
+Local first, in this order. A step is taken only when the one before it cannot review the work.
+
+1. **Primary model.** The healthy model the roster picks for the role.
+2. **Larger local model.** A configured bigger model for the role (`escalation_models`, for example the planner's escalation model).
+3. **Discuss round.** A debate among healthy local models (roadmap E2, `harnesses/discuss.py`).
+4. **Cloud model.** Opt-in in config, off by default. Used only when steps 1 to 3 are all unavailable. Each use is recorded as an escalation event. A cloud model never replaces a healthy local critic.
+
+Stuck work (turn, step, or timeout limits) is classified and then routed through the same ladder and the clarify path (§6.1, `ask`). It is not retried silently with the same budget. The retry budget comes from the route's capacity profile (§6.5).
+
+### 6.5 Capacity profiles and probation
+
+Models rotate, so the mesh learns what each model can do from its own work. The roster is not fixed. The logic is pure, with one record per route.
+
+- **Route key.** `node:model`. The same model on two nodes keeps two profiles, because the hardware changes its capacity.
+- **Phases.** `candidate` → `proven` ⇄ `degraded`. A candidate is not in the default roster. Retirement stays human-gated (§18, `ModelReputation.retired`). Evidence alone never retires a model.
+- **Probation.** The first 20 real role tasks on a route (`PROBATION_TRIALS`) are its probation. Probation is counted on raw trials, not on decayed weight.
+- **Evidence.** An attempt is a success when the deterministic gates pass (syntax, verify, acceptance) and the critic does not reject it. A timeout, step limit, empty answer or invalid output is a failure. No LLM judge decides a promotion.
+- **Promotion.** A candidate becomes `proven` when the lower bound of the 95 % Wilson interval for its success rate is at least 0.5 (`PROMOTE_LB`). With these settings, 15 of 20 probation tasks must pass. The bound stops a lucky small sample from promoting a route.
+- **Demotion.** A `proven` route becomes `degraded` when the Wilson lower bound falls below 0.3 (`DEGRADE_LB`), and returns to `proven` when it reaches 0.5 again. The gap between the two bounds stops a route from flapping.
+- **Decay.** Successes and trials are weighted by a half-life (`DEFAULT_HALF_LIFE_S`, seven days, a config default). A new model version does not inherit old results. An idle route loses effective evidence, so its bound falls and it must earn its place again.
+- **Budgets.** The step and timeout budgets for a route come from its own successful runs (high end, roadmap T6.8). The fixed per-role budgets in §7 are only the cold-start prior, used until the route has enough samples.
+- **Selection (T6.8).** Thompson sampling over the success probability of `proven` routes, weighted by cost. Candidates and `degraded` routes still get a small share of traffic (about 5 %), so a model that returns after a rotation is found again.
 
 ## 7. Workers
 

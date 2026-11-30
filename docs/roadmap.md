@@ -18,12 +18,13 @@ Generated from the Part I tables by `scripts/board.py`. Edit the rows, not this 
 - `SUBMITTED` planned · `WORKING` in progress · `COMPLETED` done and verified
 - `CANCELED` dropped · `DEFERRED` kept, not scheduled (no A2A equivalent)
 
-### P0 — now (10)
+### P0 — now (11)
 
 | ID | Task | State |
 |---|---|---|
 | T1.4 | node-c (192.168.8.180) back on the bus and on mesh HEAD | WORKING |
-| T3.8 | Swarm-vs-single benchmark | SUBMITTED |
+| T3.8 | Swarm-vs-single benchmark | WORKING |
+| T3.11 | Benchmark rerun with one judge model for arms B and C, and a task set that is not at ce... | SUBMITTED |
 | T11.1 | Node users cannot write mesh_grants / mesh_revocations or reshape streams (deny list in... | WORKING |
 | T11.2 | Heartbeat grants take the node from the subject; revoked nodes skipped | WORKING |
 | T11.3 | Trust credit on claim only for ids that hold a grant | WORKING |
@@ -33,18 +34,23 @@ Generated from the Part I tables by `scripts/board.py`. Edit the rows, not this 
 | T11.7 | VRAM reservation released when the task is terminal | WORKING |
 | T11.20 | Live verification of #47 on both nodes (T11.1–T11.7) and the history rewrite (owner for... | SUBMITTED |
 
-### P1 — next (16)
+### P1 — next (21)
 
 | ID | Task | State |
 |---|---|---|
+| T1.7 | Complexity hotspots: split the largest functions so each change is testable. Done: fsm.... | WORKING |
 | T2.6 | Foreign-harness tool/approval routing over NATS | SUBMITTED |
 | T4.1 | Lease by liveness: heartbeat-age reap, explicit requeue event, DLQ | SUBMITTED |
 | T4.2 | Mid-turn suspension: AWAITING_HUMAN + continuation cursor | SUBMITTED |
 | T4.3 | Pre-act guard: per-role tool allowlists, destructive-command cards | SUBMITTED |
 | T4.4 | Blinded critic JSON gate, duplicate-diff escalation | SUBMITTED |
 | T4.5 | Confidence-triggered ask (deterministic triggers only in v1) | SUBMITTED |
+| T4.7 | Typed budget failures: turn limit, step limit, timeout and empty answer are distinct fa... | SUBMITTED |
+| T4.8 | Stuck work escalates through the existing ask/consult path and the review ladder (plan ... | SUBMITTED |
+| T6.7 | Capacity profile per node:model: candidate probation (20 tasks), Wilson-bound promotion... | WORKING |
+| T6.8 | Roster and budgets read the profile: Thompson selection over proven routes, 5 % candida... | SUBMITTED |
 | T11.12 | Token-mode branch removed from compose (NATS_CONF:? only) — plan §21.4 item 1 | SUBMITTED |
-| T11.13 | NATS bind address: plan §21.2 says loopback by default, compose publishes 4222 and 6222... | SUBMITTED |
+| T11.13 | NATS bind address: plan §21.2 says loopback by default, compose publishes 4222 and 6222... | WORKING |
 | T11.17 | SSH broker: workers never hold keys; each use needs human approval (Telegram or CLI). A... | SUBMITTED |
 | T11.18 | Zero trust: signed messages checked against roster keys; per-node subject scopes; no sh... | SUBMITTED |
 | T11.19 | Snapshot and backlog compare-and-swap with a defined retry rule; command matching again... | SUBMITTED |
@@ -102,9 +108,9 @@ None.
 | T10.4 | AutoSwarm outlook (heterogeneous harnesses under one roof) | DEFERRED |
 | T11.16 | Per-task subject isolation (NATS accounts) — plan §21.4 item 4 | DEFERRED |
 
-### Completed (37)
+### Completed (38)
 
-T1.1, T1.2, T1.3, T2.1, T2.2, T2.3, T2.4, T2.5, T3.1, T3.2, T3.3, T3.4, T3.5, T3.6, T3.7, T4.6, T7.1, T7.3, T8.1, T8.2, T8.3, T8.4, T8.5, T8.6, T8.7, T8.9, T9.1, T9.2, T9.3, T10.1, T10.3, T10.6, T10.7, T11.8, T11.9, T11.10, T11.11
+T1.1, T1.2, T1.3, T2.1, T2.2, T2.3, T2.4, T2.5, T3.1, T3.2, T3.3, T3.4, T3.5, T3.6, T3.7, T4.6, T7.1, T7.3, T8.1, T8.2, T8.3, T8.4, T8.5, T8.6, T8.7, T8.9, T9.1, T9.2, T9.3, T10.1, T10.3, T10.6, T10.7, T11.8, T11.9, T11.10, T11.11, T11.28
 
 ### Canceled (2)
 
@@ -118,17 +124,17 @@ T7.2, T10.5
 
 | Epic | Title | Tasks | Open |
 |---|---|---|---|
-| [E1](#e1-substrate-and-mesh-core) | Substrate and mesh core | T1.1–T1.6 | 3 |
+| [E1](#e1-substrate-and-mesh-core) | Substrate and mesh core | T1.1–T1.7 | 4 |
 | [E2](#e2-harness-layer) | Harness layer | T2.1–T2.6 | 1 |
-| [E3](#e3-backlog-and-scheduling) | Backlog and scheduling | T3.1–T3.10 | 2 |
-| [E4](#e4-task-safety-and-human-in-the-loop) | Task safety and human-in-the-loop (P5) | T4.1–T4.6 | 5 |
+| [E3](#e3-backlog-and-scheduling) | Backlog and scheduling | T3.1–T3.11 | 3 |
+| [E4](#e4-task-safety-and-human-in-the-loop) | Task safety and human-in-the-loop (P5) | T4.1–T4.8 | 7 |
 | [E5](#e5-elite-evolution) | ELITE evolution (P6) | T5.1–T5.6 | 0 |
-| [E6](#e6-routing-and-learning) | Routing and learning (P7) | T6.1–T6.6 | 1 |
+| [E6](#e6-routing-and-learning) | Routing and learning (P7) | T6.1–T6.8 | 3 |
 | [E7](#e7-model-intelligence) | Model intelligence | T7.1–T7.5 | 0 |
-| [E8](#e8-operator-surfaces) | Operator surfaces | T8.1–T8.8 | 2 |
+| [E8](#e8-operator-surfaces) | Operator surfaces | T8.1–T8.8 | 1 |
 | [E9](#e9-fleet-and-model-serving) | Fleet and model serving | T9.1–T9.11 | 7 |
 | [E10](#e10-distribution-and-docs) | Distribution and docs | T10.1–T10.7 | 1 |
-| [E11](#e11-security-and-trust) | Security and trust, and standards alignment (release review, plan §21) | T11.1–T11.27 | 22 |
+| [E11](#e11-security-and-trust) | Security and trust, and standards alignment (release review, plan §21) | T11.1–T11.28 | 22 |
 
 **Log** — live in `docs/log/roadmap-log.md` (split out 2026-11-28; the plan
 references its section numbers, e.g. `§19.2`, `§14.15.10`). The pre-split
@@ -160,6 +166,7 @@ Bus, FSM, attribution, node membership.
 | T1.4 | node-c (192.168.8.180) back on the bus and on mesh HEAD | 🟡 | **P0** · §15.4.2; mesh task `1a212915d13e…` |
 | T1.5 | Durable tasks instead of one-shot (retry, error-aware) | 🟡 | **P2** · §15.4.3 — slice 1 shipped |
 | T1.6 | VRAM as a schedulable resource on the admission path | ☐ | **P2** · §15.4.6 (design note) |
+| T1.7 | Complexity hotspots: split the largest functions so each change is testable. Done: `fsm.transition`, result intake (`results.py`), `_apply` actions. Open: `agent.run_agent`, worker run path, `orchestrator._on_control` | 🟡 | **P1** · log §24, §25; each step checked by a differential run against HEAD |
 
 ## E2 Harness layer
 
@@ -187,7 +194,8 @@ Plan-level queue, claims, routing by evidence.
 | T3.5 | Daemonized backlog driver | ✅ | §14.15.4 |
 | T3.6 | Wake-on-backlog / WOL | ✅ | §14.15.8 |
 | T3.7 | Cross-task dependency resolution | ✅ | §14.15.12 |
-| T3.8 | Swarm-vs-single benchmark | ☐ | §14.15.9 · **P0**: decides whether E5 and E6 go ahead (§22) |
+| T3.8 | Swarm-vs-single benchmark | 🟡 | §14.15.9 · **P0**: decides whether E5 and E6 go ahead (§22). Partial: arm A hard tier 31/32 over 32 runs, paused; arms B and C not run; judges differ between arms (see T3.11) |
+| T3.11 | Benchmark rerun with one judge model for arms B and C, and a task set that is not at ceiling | ☐ | **P0** · needed before T3.8 can conclude; resume the saved results (same run ids) |
 | T3.9 | Pheromone routing: init, selection, worker honouring, decay | 🟡 | **P2** · §14.15.10 — consolidation open |
 | T3.10 | Swarm-to-human legibility (discussion first) | ⏸ | §14.15.11 · deferred, roadmap §22 |
 
@@ -203,6 +211,8 @@ Phase 1. The safety valve for everything after it (issue #35, #37 Phase 1B).
 | T4.4 | Blinded critic JSON gate, duplicate-diff escalation | ☐ | **P1** · P5.4 (§19.2) |
 | T4.5 | Confidence-triggered ask (deterministic triggers only in v1) | ☐ | **P1** · P5.6 (§19.2) |
 | T4.6 | `WAIT_INPUT` ask/answer, clarify-before-human, `meshctl answer` | ✅ | §19.1 (built, but slot-parking) |
+| T4.7 | Typed budget failures: turn limit, step limit, timeout and empty answer are distinct failure kinds, and a retry gets one bounded budget extension | ☐ | **P1** · extends `failclass.py`; the extension comes from the route profile (T6.7, T6.8) |
+| T4.8 | Stuck work escalates through the existing ask/consult path and the review ladder (plan §6.4), not a silent retry; the critic-coder deadlock streak uses the same path | ☐ | **P1** · reuses `clarify.py` (M16) and `critic_streak`; cloud only at the last step of the ladder |
 
 **Exit criteria:** kill -9 a coder mid-task → exactly one `claim.reaped`, one
 completion, no duplicate DONE; park mid-tool-loop, answer 30 min later, no
@@ -237,6 +247,8 @@ once the ledger holds enough tasks to train on.
 | T6.4 | `MODEL_WORLD` role (`Qwen-AgentWorld-35B-A3B`), surprise signal | ⏸ | P7.3 — only item allowed to add hardware · deferred, roadmap §22 |
 | T6.5 | Probes: `THEORIZE → PROBE → VERIFY`, `<2 s`, no side effects | ⏸ | P7.4 · deferred, roadmap §22 |
 | T6.6 | Role LoRAs: trajectory export, training, Fisher-Merge, pinning | ⏸ | P7.5 · deferred, roadmap §22 |
+| T6.7 | Capacity profile per node:model: candidate probation (20 tasks), Wilson-bound promotion, half-life decay | 🟡 | **P1** · plan §6.5; `capacity.py` and 7 tests; not yet read by the roster (T6.8) |
+| T6.8 | Roster and budgets read the profile: Thompson selection over proven routes, 5 % candidate share, per-route step and timeout budgets; per-role budgets become the prior | ☐ | **P1** · plan §6.5 and §6.4; replaces the unwired `adaptive.py` learner |
 
 ## E7 Model intelligence
 
@@ -316,7 +328,7 @@ covered by CI, **not yet run on the live two-node mesh**.
 | T11.10 | Bounded submission size, depth and revisions; submit failures reported | ✅ | PR #46 merged; unit tests in CI |
 | T11.11 | Harness children get the allow-listed environment (`OPENCODE_ENV_PASS`, `PI_ENV_PASS`) | ✅ | PR #41 merged |
 | T11.12 | Token-mode branch removed from compose (`NATS_CONF:?` only) — plan §21.4 item 1 | ☐ | **P1** · still open: compose keeps the `NATS_TOKEN` branch; needs all nodes on seeds first |
-| T11.13 | NATS bind address: plan §21.2 says loopback by default, compose publishes 4222 and 6222 on all interfaces | ☐ | **P1** · contradiction, owner decision: add a `NATS_BIND` setting, or change the plan to name NATS as the exception |
+| T11.13 | NATS bind address: plan §21.2 says loopback by default, compose publishes 4222 and 6222 on all interfaces | 🟡 | **P1** · `NATS_BIND` defaults to 127.0.0.1 (commit d65aebd); a multi-host hub must set it; live check on the owner's hub open |
 | T11.14 | Image pins by digest (`nats`, `python`) and `pip-audit` / `trivy` in CI — plan §21.4 item 2 | ☐ | **P2** · Actions are SHA-pinned (PR #45); images and audit are not |
 | T11.15 | Container hardening profile as an opt-in override — plan §21.4 item 3 | ☐ | **P2** · base compose stays simple by design |
 | T11.16 | Per-task subject isolation (NATS accounts) — plan §21.4 item 4 | ⏸ | only if untrusted nodes ever join |
@@ -330,6 +342,7 @@ covered by CI, **not yet run on the live two-node mesh**.
 | T11.25 | Workload identity: short-lived, attestable SPIFFE-compatible identities issued at enrollment. NATS credentials stay NKey-based. Replaces the "no CA" rule (plan §21.1 rule 3, D4, D7) | ☐ | **P1**, standard. Enrollment stays one command |
 | T11.26 | Cross-vendor agent handoff through an A2A v1.0 gateway at the edge. A2A is hosted by the Agentic AI Foundation, which AWS, Google, Microsoft, OpenAI and Anthropic belong to. MCP stays the tool surface (plan D6, D7) | ☐ | **P1**, standard; after the P0 live checks |
 | T11.27 | Observability follows the OpenTelemetry GenAI semantic conventions (agent spans, token and cost metrics). Adopted by Google Cloud, AWS, Azure and Datadog. Telemetry is logs and monitoring tools today | ☐ | **P1**, standard (CNCF; plan D7) |
+| T11.28 | Per-role tool scope: planner and critic get read-only tools, coder keeps write and shell. Enforced in the list offered to the model and at dispatch (AGENTS.md: tool scope is per role) | ✅ | **P0** · PR #49 merged (33a1ad9); CI green; tests in `tests/test_tool_scope.py` |
 | T11.23 | Pheromone slug migration: entries keyed before the `_SLUG_BAD` change are orphaned (review F11) | ☐ | **P2** · needs an owner decision: re-key, or drop the old bucket on upgrade |
 
 **Exit criteria:** every 🟡 row above has a live check recorded in
@@ -342,11 +355,11 @@ covered by CI, **not yet run on the live two-node mesh**.
 
 - **P0 — decides the direction:** T3.8 benchmark (single agent vs pipeline on our own tasks);
   T11.20 live checks of PR #47 on two nodes; T1.4 node-c back on the bus.
-- **P1 — next:** E4 (T4.1–T4.5, safety); standards T11.24 (presence) and T11.25 (workload
+- **P1 — next:** E4 (T4.1–T4.8, safety); E6 T6.7–T6.8 (capacity profile and probation, plan §6.5); standards T11.24 (presence) and T11.25 (workload
   identity); T11.17 SSH broker; T11.18 signed messages; T2.6 foreign-agent routing through the standards; T11.26 A2A gateway and T11.27 OpenTelemetry (both raised from P2).
 - **P2 — later:** T8.7 console, T8.8 Hermes through the standards, T9.4–T9.10 fleet work,
   T10.2 distribution, T11.14 digest pins, T11.15 hardening profile.
-- **⏸ deferred (kept, not removed):** E5 (ELITE), E6 except T6.1, T7.4 (LoRA memory),
+- **⏸ deferred (kept, not removed):** E5 (ELITE), E6 except T6.1, T6.7, T6.8, T7.4 (LoRA memory),
   T9.11 (cost model), T3.10 (swarm-to-human legibility). They resume after P0 gives evidence.
 
 The earlier ordering is kept below for reference.
