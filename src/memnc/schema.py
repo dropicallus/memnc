@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import fnmatch
+import re
 import time
 import uuid
 from enum import StrEnum
@@ -106,6 +107,8 @@ MODEL_REQUEST_KEY = "mreq.{request_id}"
 
 # T7: per-model reputation from critic verdicts (hard numbers only).
 REPUTATION_KEY = "model_rep.{model}"
+# T6.8: capacity profile per node:model route (plan §6.5).
+CAPACITY_PREFIX = "capacity."
 
 
 def background_key(task_id: str) -> str:
@@ -117,6 +120,16 @@ def background_key(task_id: str) -> str:
 def reputation_key(model: str) -> str:
     """KV-safe reputation key (KV charset forbids ':' — ollama tags use it)."""
     return REPUTATION_KEY.format(model=model.replace(":", "_"))
+
+
+def capacity_key(route: str) -> str:
+    """KV-safe capacity key for a ``node:model`` route.
+
+    NATS KV keys allow only letters, digits and ``_-=.``; every other
+    character (the ``:`` of a route, ollama ``/`` paths) becomes ``_``. Two
+    routes that differ only in those characters share a key.
+    """
+    return CAPACITY_PREFIX + re.sub(r"[^A-Za-z0-9_=.-]", "_", route)
 
 
 # T2: human intervention over an approved channel (Telegram observer). The
@@ -204,9 +217,8 @@ class NodeInfo(BaseModel):
             vram_gb=self.vram_gb or other.vram_gb,
             # Live VRAM state must not be lost or inflated by the merge:
             # free = min of the two probes, total = max, models = union.
-            vram_free_mb=min(
-                v for v in (self.vram_free_mb, other.vram_free_mb) if v > 0
-            ) if (self.vram_free_mb > 0 and other.vram_free_mb > 0)
+            vram_free_mb=min(v for v in (self.vram_free_mb, other.vram_free_mb) if v > 0)
+            if (self.vram_free_mb > 0 and other.vram_free_mb > 0)
             else max(self.vram_free_mb, other.vram_free_mb),
             vram_total_mb=max(self.vram_total_mb, other.vram_total_mb),
             loaded_models=sorted(set(self.loaded_models) | set(other.loaded_models)),
@@ -769,6 +781,9 @@ class TaskSnapshot(BaseModel):
     # model_override so a rotated coder does not leak into the next planner
     # hop; a human retry intent keeps winning (rotation never overwrites it).
     model_overrides: dict[str, str] = Field(default_factory=dict)
+    # T6.8: roles whose model_overrides entry was chosen by capacity routing
+    # (not by a human or a rotation). A failure on such an entry may rotate it.
+    selected_roles: list[str] = Field(default_factory=list)
     # 14.15.10 selection consumption: strategy edge the orchestrator picked
     # for this task from the pheromone field ("" = default chain head).
     routing_edge: str = ""
@@ -789,6 +804,8 @@ class TaskSnapshot(BaseModel):
     question_role: Role | None = None
     # M16 mesh-clarify: peer consult bookkeeping for the parked question.
     clarify_started: bool = False
+    # Epoch seconds when the open round started (0 = not recorded).
+    clarify_started_at: float = 0.0
     clarify_round: int = 0
     pending_consults: list[str] = Field(default_factory=list)
     peer_answers: dict[str, str] = Field(default_factory=dict)
