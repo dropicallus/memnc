@@ -23,3 +23,6 @@ data/*.lock
 
 # Lokale, nicht publizierbare Artefakte (2026-11-28)
 /local/
+
+# Knowledge graph build (rebuildable artifact, ~14 MB)
+graphify-out/
