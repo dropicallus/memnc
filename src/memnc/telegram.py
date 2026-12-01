@@ -200,12 +200,36 @@ def mreq_buttons(request_id: str) -> dict[str, Any]:
     )
 
 
+# The discrete answers a human can give to a parked clarifying question with
+# a single tap. Mapped 1:1 to a recurring answer list; see ANSWER_OPTIONS.
+# 14.11 P0 goal: a WAIT_INPUT question must be answerable with options, not
+# only retry/cancel (Frank: questions arrive without answer buttons).
+def answer_buttons(task_id: str, options: list[str] | None = None) -> dict[str, Any]:
+    """Tappable answer options for a WAIT_INPUT question card.
+
+    One row per option; each button resolves to ``aq:<task_id>:<n>`` where n
+    is the option's index in the card's option list. The fixed verb table in
+    parse_callback maps it back to the answer text, which is published as
+    ``task.answer`` (orchestrator feeds it to the asking agent).
+    """
+    opts = options or ANSWER_OPTIONS
+    rows = [[(label, f"aq:{task_id}:{i}") for i, label in enumerate(opts)]]
+    return inline_keyboard(rows)
+
+
+# Default discrete answers offered on a WAIT_INPUT question card when the
+# asker did not provide explicit options. In sync with the callback indices in
+# answer_buttons() — options[0] -> aq:<id>:0, parsed back via this list.
+ANSWER_OPTIONS: list[str] = ["Ja", "Nein"]
+
+
 def parse_callback(data: str) -> tuple[str, str, str] | None:
     """Parse callback_data into (kind, id, action).
 
     Kinds: tk = task (retry/cancel), mr = model request (approve/reject),
-    nd = node (pause/resume). Anything malformed or with an unknown action
-    returns None — callback_data is untrusted input.
+    nd = node (pause/resume), aq = clarify answer (Ja/Nein/…). Anything
+    malformed or with an unknown action returns None — callback_data is
+    untrusted input; the aq:<id>:<idx> index is bounds-checked below.
     """
     parts = data.split(":")
     if len(parts) != 3:
@@ -220,6 +244,10 @@ def parse_callback(data: str) -> tuple[str, str, str] | None:
         return "mreq", ident, action
     if kind == "nd" and action in ("pause", "resume"):
         return "node", ident, action
+    if kind == "aq":
+        if action.isdigit() and 0 <= int(action) < len(ANSWER_OPTIONS):
+            return "answer", ident, str(int(action))
+        return None
     return None
 
 
@@ -595,6 +623,24 @@ class TelegramObserver:
                             card += f"\n{suggestion}"
                     card += f"\nretry: /retry {task_id}"
                     await self.broadcast(card, markup=task_buttons(task_id))
+                elif state == "WAIT_INPUT" and task_id:
+                    # 14.11 P0: a parked clarifying question must be answerable
+                    # with tappable options, not only retry/cancel. Snapshot the
+                    # question text and attach the answer buttons; the fallback
+                    # (no snapshot) still answers an aq: button later.
+                    snapshot = await self.bus.get_snapshot(task_id)
+                    if snapshot is not None:
+                        card = f"Question #{task_id[:12]}\n"
+                        title = (snapshot.task or "").strip().splitlines()[0][:70]
+                        if title:
+                            card += f"{title}\n"
+                        question = (snapshot.question or "").strip()
+                        if question:
+                            card += f"❓ {question}\n"
+                        card += "Choose an answer:"
+                        await self.broadcast(card, markup=answer_buttons(task_id))
+                    else:
+                        await self.broadcast(line)
                 elif state == "DONE" and task_id:
                     # P1 item 5: deliver the result, not just the ledger state.
                     snapshot = await self.bus.get_snapshot(task_id)
@@ -905,6 +951,11 @@ class TelegramObserver:
                 await self._decide(chat, action, ident)
             elif kind == "node":
                 await self._control(chat, f"{action}_node", ident)
+            elif kind == "answer":
+                # aq button: action is the ANSWER_OPTIONS index; publish the
+                # chosen answer text via the same task.answer write path.
+                answer_text = ANSWER_OPTIONS[int(action)]
+                await self._answer_question(chat, ident, answer_text)
         finally:
             # Best-effort stamp on the card so the decision stays visible.
             if message_id is not None:
@@ -960,6 +1011,32 @@ class TelegramObserver:
             await self.bot.send_message(chat, f"denied: {exc}")
         except Exception as exc:  # noqa: BLE001
             await self.bot.send_message(chat, f"control failed: {exc}")
+
+    async def _answer_question(self, chat: str, task_id: str, answer_text: str) -> None:
+        """Publish a chosen answer button to the parked clarifying question.
+
+        Rides the same mesh.api request-reply as every other write; the
+        orchestrator grant-checks the identity and feeds the text to the
+        asking agent (orchestrator's task.answer handler). A RUNTIME error is
+        the only reply — answers never silently vanish into the void.
+        """
+        from .api import api_request
+
+        verb = "task.answer"
+        args = {
+            "agent_id": f"telegram-{chat}",
+            "task_id": task_id.lstrip("#"),
+            "text": answer_text,
+        }
+        try:
+            await api_request(self.bus, verb, timeout=20, **args)
+            await self.bot.send_message(
+                chat, f"answered #{task_id.lstrip('#')[:12]}: {answer_text}"
+            )
+        except RuntimeError as exc:
+            await self.bot.send_message(chat, f"denied: {exc}")
+        except Exception as exc:  # noqa: BLE001
+            await self.bot.send_message(chat, f"answer failed: {exc}")
 
     # -- T7.5: minimal model-request write path -----------------------------
     async def _decide(self, chat: str, action: str, request_id: str) -> None:

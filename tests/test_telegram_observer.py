@@ -301,6 +301,101 @@ async def test_on_event_failed_broadcasts_card_with_retry_hint():
 
 
 
+async def test_on_event_wait_input_broadcasts_card_with_answer_buttons():
+    """14.11 P0: a parked clarifying question is answerable with options.
+
+    A WAIT_INPUT event must arrive as a card carrying [Ja][Nein] inline
+    buttons (aq:<id>:<idx> callbacks), not plain text with no keyboard.
+    """
+
+    obs = _observer()
+    sent = []
+
+    async def fake_broadcast(text, markup=None):
+        sent.append((text, markup))
+
+    async def fake_snapshot(task_id):
+        class S:
+            task = "P6.2 not in roadmap"
+            question = "P6.2 not in roadmap - create a new section?"
+
+            def model_dump(self):
+                return {"task": self.task, "question": self.question}
+
+        return S()
+
+    obs.broadcast = fake_broadcast
+    obs._seen_tasks = set()
+    obs.bus = type("B", (), {"get_snapshot": staticmethod(fake_snapshot)})()
+    env = envelope(
+        payload={
+            "event": "task.question",
+            "detail": "question: peers could not answer",
+            "state": "WAIT_INPUT",
+            "revisions": 1,
+        }
+    )
+    msg = type("M", (), {"data": __import__("json").dumps(env).encode()})()
+    await obs.on_event(msg)
+    card, markup = sent[-1]
+    assert "Question #1a1ad82fd5e" in card
+    assert "❓ P6.2 not in roadmap - create a new section?" in card
+    assert "Choose an answer" in card
+    # 14.11 P0: answer buttons, not just retry/cancel
+    from memnc.telegram import answer_buttons
+
+    assert markup == answer_buttons("1a1ad82fd5e07764bfe0756")
+    labels = [b["text"] for row in markup["inline_keyboard"] for b in row]
+    assert labels == ["Ja", "Nein"]
+    callbacks = [b["callback_data"] for row in markup["inline_keyboard"] for b in row]
+    assert all(cb.startswith("aq:") for cb in callbacks)
+
+
+def test_answer_buttons_and_parse_callback_roundtrip():
+    """aq:<id>:<idx> parses to ('answer', id, idx) and back to the label."""
+    from memnc.telegram import ANSWER_OPTIONS, answer_buttons, parse_callback
+
+    tid = "1a1ad82fd5e07764bfe0756"
+    kb = answer_buttons(tid)
+    callbacks = [b["callback_data"] for row in kb["inline_keyboard"] for b in row]
+    assert callbacks == [f"aq:{tid}:{i}" for i in range(len(ANSWER_OPTIONS))]
+    for idx in range(len(ANSWER_OPTIONS)):
+        kind, ident, action = parse_callback(f"aq:{tid}:{idx}")
+        assert (kind, ident) == ("answer", tid)
+        assert ANSWER_OPTIONS[int(action)] == ANSWER_OPTIONS[idx]
+    # untrusted / malformed inputs
+    assert parse_callback(f"aq:{tid}:999") is None  # out of range
+    assert parse_callback(f"aq:{tid}:x") is None  # not an int
+    assert parse_callback("aq::0") is None  # empty id
+    assert parse_callback("zz:1:retry") is None  # unknown kind
+
+
+async def test_handle_callback_answer_publishes_chosen_option():
+    """aq button routes through task.answer write path with the chosen text."""
+    from memnc.api import api_request as _real_api_request
+
+    obs = TelegramObserver.__new__(TelegramObserver)
+    calls = {}
+
+    async def fake_api(bus, verb, timeout=10, **args):
+        calls["answer"] = (verb, args["task_id"], args["text"])
+
+    import memnc.api
+
+    orig = memnc.api.api_request
+    memnc.api.api_request = fake_api
+    try:
+        obs.bot = _RecordingBot()
+        obs.chats = {"111"}
+        obs.bus = type("B", (), {})()  # _answer_question passes this to api_request
+        await obs.handle_callback("111", None, "aq:1a1ad82fd5e07764bfe0756:1")
+    finally:
+        memnc.api.api_request = orig
+    assert _real_api_request is not None
+    assert calls["answer"] == ("task.answer", "1a1ad82fd5e07764bfe0756", "Nein")
+    assert any("answered" in t for _, t in obs.bot.sent)
+
+
 # -- roster updates gated behind telegram_roster_updates --------
 
 
