@@ -9,8 +9,8 @@ x-mesh-env: &mesh-env
   # closed if the file is missing. Example: /secrets/node-b.nk
   NATS_NKEYS_SEED: ${NATS_NKEYS_SEED:-}
   WORKSPACE_ROOT: /workspace
-  INFERENCE_PROVIDER: ${INFERENCE_PROVIDER:-ollama}
-  INFERENCE_BASE_URL: ${INFERENCE_BASE_URL:-http://host.docker.internal:11434}
+  INFERENCE_PROVIDER: ${INFERENCE_PROVIDER:-openai}
+  INFERENCE_BASE_URL: ${INFERENCE_BASE_URL:-http://host.docker.internal:8095}
   INFERENCE_API_KEY: ${INFERENCE_API_KEY:-}
   INFERENCE_TIMEOUT_S: ${INFERENCE_TIMEOUT_S:-180}
   INFERENCE_MAX_RETRIES: ${INFERENCE_MAX_RETRIES:-3}
@@ -236,7 +236,7 @@ services:
     cpus: 4.0
     pids_limit: 512
 
-  # --- node-b lane: second GPU on this host (card1, ollama_gpu1 :11435) -----
+  # --- node-b lane: second GPU on this host (card1, llauncher qwen36 :8095) -
   worker-planner-b:
     <<: *mesh-service
     command: ["python", "-m", "memnc.worker"]
@@ -246,9 +246,9 @@ services:
       NODE_NAME: node-b-planner
       NATS_NKEYS_SEED: /secrets/node-b-planner.nk
       INFERENCE_PROVIDER: openai
-      INFERENCE_BASE_URL: http://host.docker.internal:11435
-      PLANNER_INFERENCE_BASE_URL: http://host.docker.internal:11435
-      MODEL_PLANNER: qwen36-a3b-32k
+      INFERENCE_BASE_URL: http://host.docker.internal:8095
+      PLANNER_INFERENCE_BASE_URL: http://host.docker.internal:8095
+      MODEL_PLANNER: qwen36-a3b-coderx
     volumes:
       - /home/frank/memnc-work/node-b:/workspace
       - ./data:/app/data
@@ -271,8 +271,8 @@ services:
       ROLE: coder
       NODE_NAME: node-b-coder
       NATS_NKEYS_SEED: /secrets/node-b-coder.nk
-      INFERENCE_BASE_URL: http://host.docker.internal:11435
-      MODEL_CODER: qwen36-a3b-32k
+      INFERENCE_BASE_URL: http://host.docker.internal:8095
+      MODEL_CODER: qwen36-a3b-coderx
       HARNESS_CODER: inproc
     volumes:
       - /home/frank/memnc-work/node-b:/workspace
@@ -296,9 +296,9 @@ services:
       ROLE: critic
       NODE_NAME: node-b-critic
       NATS_NKEYS_SEED: /secrets/node-b-critic.nk
-      INFERENCE_BASE_URL: http://host.docker.internal:11435
-      CRITIC_INFERENCE_BASE_URL: http://host.docker.internal:11435
-      MODEL_CRITIC: qwen36-a3b-32k
+      INFERENCE_BASE_URL: http://host.docker.internal:8095
+      CRITIC_INFERENCE_BASE_URL: http://host.docker.internal:8095
+      MODEL_CRITIC: qwen36-a3b-coderx
     volumes:
       - /home/frank/memnc-work/node-b:/workspace
       - ./data:/app/data

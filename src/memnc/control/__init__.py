@@ -38,8 +38,9 @@ def controls(settings=None) -> list[BackendControl]:
     """Instantiate adapters for this host.
 
     Order matters: earlier adapters own process control, later ones may only
-    enrich the same row (e.g. ollama contributes its model list to the
-    llauncher-managed ollama service instead of creating a duplicate).
+    enrich the same row (e.g. a native llama-server process fills the gap of a
+    llauncher/docker row instead of creating a duplicate). Ollama is not served
+    on this fleet anymore (see below), so it is intentionally not instantiated.
     """
     llauncher_bin = getattr(settings, "llauncher_bin", "llauncher")
     llauncher = LlauncherControl(binary=llauncher_bin)
@@ -64,13 +65,10 @@ def controls(settings=None) -> list[BackendControl]:
         )
     )
 
-    adapter_list.append(
-        OllamaControl(
-            base_url=getattr(settings, "ollama_url", "http://127.0.0.1:11434"),
-            unit=getattr(settings, "ollama_unit", "ollama.service"),
-            delegates=list(adapter_list),
-        )
-    )
+    # Ollama adapter intentionally NOT instantiated: Ollama-in-Docker was the
+    # serving-layer whose /v1/models probe reported a wedged lane as healthy
+    # (issue #112). Serving on this hosted fleet is per-node llauncher/llama-server
+    # only. The OllamaControl class stays importable for other hosts/forward use.
     return adapter_list
 
 

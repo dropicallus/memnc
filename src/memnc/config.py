@@ -17,10 +17,11 @@ from .schema import Role
 def host_reachable_url(url: str, *, in_container: bool) -> str:
     """Map the compose-only hostname onto loopback for host-side tools.
 
-    ``.env`` says ``http://host.docker.internal:11434`` because the workers run in
-    containers. The same file is read by ``meshctl doctor`` on the host, where
-    that name does not resolve: the inference probe failed with
-    ``Name or service not known`` even though both backends were up.
+    ``.env`` says ``http://host.docker.internal:8095`` (llauncher llama-server)
+    because the workers run in containers. The same file is read by
+    ``meshctl doctor`` on the host, where that name does not resolve: the
+    inference probe fails with ``Name or service not known`` even when the
+    backend is up.
     """
     if in_container:
         return url
@@ -342,13 +343,16 @@ class Settings(BaseSettings):
     pheromone_select: bool = True
     pheromone_weak_planner: bool = True
 
-    # inference (external runtime)
-    inference_provider: Literal["ollama", "openai"] = "ollama"
-    inference_base_url: str = "http://localhost:11434"
+    # inference (external runtime) — served by per-node llauncher/llama-server.
+    # Ollama was removed as serving layer (issue #112); default is the OpenAI-
+    # compatible lane on :8095 (qwen36-a3b-coderx). Provider stays a literal of
+    # both values to keep the client support for forward use on other hosts.
+    inference_provider: Literal["ollama", "openai"] = "openai"
+    inference_base_url: str = "http://localhost:8095"
     inference_api_key: str | None = None
     inference_timeout_s: float = 180.0
     inference_max_retries: int = 3
-    # Fallback inference (e.g. a peer node's local ollama) used when the
+    # Fallback inference (e.g. a peer node's local runtime) used when the
     # primary is unreachable. Empty provider disables the fallback.
     inference_fallback_provider: Literal["ollama", "openai"] | None = None
     inference_fallback_base_url: str = ""

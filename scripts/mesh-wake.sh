@@ -11,12 +11,10 @@ export NATS_URL="nats://127.0.0.1:4222"
 export NATS_NKEYS_SEED="$PWD/secrets/operator.nk"
 unset NATS_TOKEN
 
-echo "1/6 inference backends"
-docker start ollama_power ollama_gpu1 >/dev/null 2>&1 || true
-for _ in $(seq 1 30); do
-    if curl -fsS http://127.0.0.1:11434/v1/models >/dev/null 2>&1 &&
-       curl -fsS http://127.0.0.1:11435/v1/models >/dev/null 2>&1; then
-        echo "   both ollama endpoints up"
+echo "1/6 inference backend (llauncher llama-server :8095)"
+for _ in $(seq 1 60); do
+    if curl -fsS http://127.0.0.1:8095/v1/models >/dev/null 2>&1; then
+        echo "   :8095 serving"
         break
     fi
     sleep 2

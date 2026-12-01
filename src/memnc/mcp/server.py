@@ -60,7 +60,7 @@ def create_server(
 
     @server.tool()
     def inference_status() -> dict:
-        """Both inference lanes: ollama :11434 and llama-server :8098."""
+        """Inference lane: llauncher llama-server :8095 (qwen36)."""
         return _inference_status()
 
     @server.tool()

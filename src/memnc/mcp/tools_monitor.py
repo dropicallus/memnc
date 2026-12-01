@@ -218,16 +218,16 @@ def _expected_throughput(weights_gb: float, bandwidths: list[float]) -> float | 
 
 
 def inference_status() -> dict[str, object]:
-    """Both inference lanes: ollama (:11434) and llama-server (:8098).
+    """Inference lane served by per-node llauncher/llama-server (:8095, qwen36).
 
     llama_server carries a throughput verdict: cumulative tok/s from the
     server's own metrics (tokens_predicted / tokens_predicted_seconds).
     Warning below 30 tok/s — a lane that decodes slower is unsuited for
-    rollout work (user-set threshold).
+    rollout work (user-set threshold). Ollama is no longer a serving layer
+    (issue #112); its adapter backends return no real models and are unreachable.
     """
-    ollama_models = _http_json("http://127.0.0.1:11434/api/ps")
-    llama = _http_json("http://127.0.0.1:8098/health")
-    llama_models = _http_json("http://127.0.0.1:8098/v1/models")
+    llama = _http_json("http://127.0.0.1:8095/health")
+    llama_models = _http_json("http://127.0.0.1:8095/v1/models")
     metrics = _llama_metrics()
     pred = metrics.get("llamacpp:tokens_predicted_total")
     secs = metrics.get("llamacpp:tokens_predicted_seconds_total")
@@ -272,7 +272,6 @@ def inference_status() -> dict[str, object]:
             )
 
     return {
-        "ollama": {"up": ollama_models is not None, "models": ollama_models},
         "llama_server": {
             "up": llama == {"status": "ok"},
             "health": llama,
