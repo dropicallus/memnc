@@ -14,8 +14,14 @@ back here on completion.
 
 from __future__ import annotations
 
+import json
+import logging
+import os
 from dataclasses import dataclass
 from enum import StrEnum
+from pathlib import Path
+
+log = logging.getLogger(__name__)
 
 
 class Outcome(StrEnum):
@@ -46,6 +52,10 @@ MAX_TIMEOUT_S = 3600
 # How strongly one observation moves the budget.
 STEPS_DELTA = 1
 TIMEOUT_DELTA_S = 30
+
+# Where the learned budgets persist (host state, like ~/.memnc/models).
+DEFAULT_STATE_DIR = Path.home() / ".memnc"
+BUDGET_FILE = "learned-budgets.json"
 
 
 def apply_outcome(
@@ -88,3 +98,101 @@ def initial_budget_for(role: str) -> StepBudget:
     if role == "planner":
         return StepBudget(steps=3, timeout_s=180)
     return StepBudget(steps=12, timeout_s=600)
+
+
+class BudgetStore:
+    """Small JSON-persisted map of per-role learned budgets.
+
+    Written atomically via a temp file + rename so concurrent workers never
+    read a half-written file. Missing entries fall back to
+    ``initial_budget_for``. A corrupt file is ignored (the store restarts
+    from the initial budget) rather than crashing the worker.
+
+    State lives under the host state dir (``~/.memnc``) so every node with a
+    writable home shares one learning curve; pass ``state_dir`` to override
+    (used by tests).
+    """
+
+    def __init__(self, state_dir: Path | str | None = None) -> None:
+        root = Path(state_dir) if state_dir else DEFAULT_STATE_DIR
+        self.path = root / BUDGET_FILE
+
+    def load(self) -> dict[str, StepBudget]:
+        try:
+            raw = json.loads(self.path.read_text(encoding="utf-8"))
+        except FileNotFoundError:
+            return {}
+        except Exception as exc:  # noqa: BLE001 - corrupt state must not kill a worker
+            log.warning("ignoring corrupt budget file %s: %s", self.path, exc)
+            return {}
+        out: dict[str, StepBudget] = {}
+        for role, item in raw.items():
+            if isinstance(item, dict) and "steps" in item and "timeout_s" in item:
+                out[role] = StepBudget(
+                    steps=int(item["steps"]), timeout_s=int(item["timeout_s"])
+                )
+        return out
+
+    @staticmethod
+    def _serialize(budgets: dict[str, StepBudget]) -> dict[str, dict[str, int]]:
+        return {
+            role: {"steps": b.steps, "timeout_s": b.timeout_s}
+            for role, b in budgets.items()
+        }
+
+    def get(self, role: str, seed: StepBudget | None = None) -> StepBudget:
+        """Stored budget for ``role``; the running config's ``seed`` wins
+        before the built-in defaults so operator-tuned budgets are not
+        clobbered on first use."""
+        known = self.load().get(role)
+        if known is not None:
+            return known
+        return seed if seed is not None else initial_budget_for(role)
+
+    def save(self, role: str, budget: StepBudget) -> None:
+        budgets = self.load()
+        budgets[role] = budget
+        self._write(self._serialize(budgets))
+
+    def _write(self, payload: dict) -> None:
+        self.path.parent.mkdir(parents=True, exist_ok=True)
+        # atomic write path shared with the repo helpers
+        import tempfile
+
+        fd, tmp = tempfile.mkstemp(dir=str(self.path.parent), prefix=".memnc-")
+        try:
+            with os.fdopen(fd, "w", encoding="utf-8") as handle:
+                json.dump(payload, handle, sort_keys=True, indent=2)
+            os.replace(tmp, self.path)
+        except BaseException:
+            try:
+                os.unlink(tmp)
+            except OSError:
+                pass
+            raise
+
+    def record(
+        self, role: str, outcome: Outcome, seed: StepBudget | None = None
+    ) -> StepBudget:
+        """Apply one observed outcome to the stored budget and persist it.
+
+        Clamp limits stay consistent with the operator's configured ``seed``:
+        a repeated-timeout signal must never drag the *ceiling* below the
+        configured start value (which would collapse a role's budget even
+        though timeouts mean "needs more room"). When ``seed`` is given the
+        effective step ceiling is ``max(MAX_STEPS, seed.steps)``.
+        """
+        current = self.get(role, seed=seed)
+        max_steps = MAX_STEPS
+        max_timeout_s = MAX_TIMEOUT_S
+        if seed:
+            max_steps = max(MAX_STEPS, seed.steps)
+            max_timeout_s = max(MAX_TIMEOUT_S, seed.timeout_s)
+        next_budget = apply_outcome(
+            current,
+            outcome,
+            max_steps=max_steps,
+            max_timeout_s=max_timeout_s,
+        )
+        self.save(role, next_budget)
+        return next_budget

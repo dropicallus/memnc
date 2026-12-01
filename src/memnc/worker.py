@@ -13,7 +13,7 @@ from pathlib import Path
 
 from pydantic import ValidationError
 
-from . import clarify, journal
+from . import adaptive, clarify, journal
 from .acceptance import acceptance_from_steps
 from .agent import extract_json, parse_role_output, run_agent
 from .backends import make_backend
@@ -82,6 +82,7 @@ from .synergy import (
 )
 from .version import code_version, is_stale
 from .vram_probe import fetch_loaded_models
+from .worktree import WorktreeTask, commit_reachable
 
 log = logging.getLogger(__name__)
 
@@ -330,12 +331,26 @@ def merge_written_files(output: CoderOutput, written: dict[str, str]) -> dict[st
     return merged
 
 
-def max_tool_steps_for(role: Role | str, settings: Settings) -> int:
-    """Per-role tool budget: the planner gets a hard, small cap."""
+def max_tool_steps_for(
+    role: Role | str, settings: Settings, budgets: adaptive.BudgetStore | None = None
+) -> int:
+    """Per-role tool budget, learned (adaptive) when enabled.
+
+    The adaptive store refines the step ceiling from observed completions;
+    the config's value (planner_max_tool_steps / max_tool_steps) is the
+    *initial* seed so operator-tuned budgets are not clobbered on first use.
+    When adaptive budgets are disabled, the static config value is returned.
+    """
     name = role.value if isinstance(role, Role) else str(role)
-    if name == Role.PLANNER.value:
-        return settings.planner_max_tool_steps
-    return settings.max_tool_steps
+    seed = (
+        settings.planner_max_tool_steps
+        if name == Role.PLANNER.value
+        else settings.max_tool_steps
+    )
+    if not settings.adaptive_budgets:
+        return seed
+    store = budgets or adaptive.BudgetStore()
+    return store.get(name, seed=adaptive.StepBudget(steps=seed, timeout_s=0)).steps
 
 
 class Worker:
@@ -352,6 +367,7 @@ class Worker:
         self.backend = backend
         self.tools = tools
         self._stop = asyncio.Event()
+        self._budgets = adaptive.BudgetStore()
         self._busy = False
         self._current_task: str | None = None
         self._subscription = None
@@ -793,7 +809,7 @@ class Worker:
             timeout_s = (
                 envelope.timeout_ms / 1000
                 if envelope.timeout_ms
-                else float(self.settings.timeout_for(self.role))
+                else self._timeout_for_role(envelope.role or self.role)
             )
             log.info(
                 "command received",
@@ -813,6 +829,8 @@ class Worker:
             except Exception as exc:  # noqa: BLE001
                 log.exception("agent run failed", extra={"task_id": envelope.task_id})
                 result = ResultPayload(ok=False, error=f"{type(exc).__name__}: {exc}")
+
+            self._record_budget_outcome(envelope, result)
 
             result_envelope = Envelope(
                 task_id=envelope.task_id,
@@ -901,6 +919,63 @@ class Worker:
             prompt_version=PROMPT_VERSION,
         )
 
+    # --- adaptive budget wiring ------------------------------------------
+    def _budget_for(self, role: Role | str) -> adaptive.StepBudget:
+        """Per-role budget: config value seeds the store, learned store wins."""
+        name = role.value if isinstance(role, Role) else str(role)
+        if name == Role.PLANNER.value:
+            seed = adaptive.StepBudget(
+                steps=self.settings.planner_max_tool_steps,
+                timeout_s=self.settings.planner_timeout_s,
+            )
+        else:
+            seed = adaptive.StepBudget(
+                steps=self.settings.max_tool_steps,
+                timeout_s=self.settings.timeout_for(role),
+            )
+        if not self.settings.adaptive_budgets:
+            return seed
+        return self._budgets.get(name, seed=seed)
+
+    def _timeout_for_role(self, role: Role) -> float:
+        """Learned (or config) timeout for one role, in seconds."""
+        return float(self._budget_for(role).timeout_s)
+
+    def _record_budget_outcome(
+        self, envelope: Envelope, result: ResultPayload
+    ) -> None:
+        """Feed one observed run outcome back into the learned budget.
+
+        Only enables when adaptive budgets are on; consult runs are skipped
+        (they are not the role's own tool budget). A worker timeout raises the
+        budget; a clean success lowers it; a step-ceiling hit keeps the
+        timeout but widens the step budget.
+        """
+        if not self.settings.adaptive_budgets:
+            return
+        role = envelope.role or self.role
+        if (envelope.payload or {}).get("consult"):
+            return
+        if result.ok:
+            outcome = adaptive.Outcome.SUCCESS
+        elif result.error and "worker timed out" in result.error:
+            outcome = adaptive.Outcome.TIMEOUT
+        else:
+            outcome = adaptive.Outcome.STEP_LIMIT
+        try:
+            learned = self._budgets.record(role.value, outcome, seed=self._budget_for(role))
+            log.info(
+                "budget learned",
+                extra={
+                    "role": role.value,
+                    "outcome": outcome.value,
+                    "steps": learned.steps,
+                    "timeout_s": learned.timeout_s,
+                },
+            )
+        except Exception:  # noqa: BLE001 - learning must never break a run
+            log.exception("budget record failed", extra={"role": role.value})
+
     async def _run_impl(self, envelope: Envelope, snapshot: TaskSnapshot) -> ResultPayload:
         role = envelope.role or self.role
         # Retry-with-intent: an explicit model override on the snapshot wins
@@ -988,6 +1063,8 @@ class Worker:
                     error="python syntax error: " + "; ".join(errors),
                     tool_steps=run.tool_steps,
                 )
+            if self.settings.worktree_sandbox:
+                return await self._run_in_worktree(output, run.tool_steps)
             try:
                 apply_artifacts(
                     Path(self.settings.workspace_root),
@@ -1008,6 +1085,52 @@ class Worker:
             artifact_lines=artifact_line_counts(
                 Path(self.settings.workspace_root), getattr(output, "files", [])
             ),
+        )
+
+    async def _run_in_worktree(self, output, tool_steps: int) -> ResultPayload:
+        """T5.2: write coder artifacts into a git worktree, commit, merge back.
+
+        The interface is unchanged (a CoderOutput comes back), but the files
+        land in a real git checkout created from WORKTREE_REPO_ROOT instead of
+        the (possibly gitignored, non-repo) workspace_root. The task commit is
+        merged --no-ff into the repo's current branch and DONE is only reported
+        once that commit is reachable from HEAD.
+        """
+        repo = self.settings.worktree_repo_root
+        if repo is None:
+            return ResultPayload(
+                ok=False,
+                error="worktree_sandbox requires worktree_repo_root",
+                tool_steps=tool_steps,
+            )
+        task = WorktreeTask(Path(repo))
+        try:
+            wt, _branch = await task.open()
+            apply_artifacts(wt, getattr(output, "files", []), self.settings.max_artifact_bytes)
+            commit = await task.commit("memnc task artifacts")
+            await task.merge_back("merge memnc task artifacts")
+        except Exception as exc:  # noqa: BLE001 - surface any git/worktree failure
+            return ResultPayload(
+                ok=False,
+                error=f"worktree sandbox failed: {exc}",
+                tool_steps=tool_steps,
+            )
+        finally:
+            await task.close()
+        # DONE gate: the task commit must actually be reachable from HEAD.
+        if not await commit_reachable(Path(repo), commit):
+            return ResultPayload(
+                ok=False,
+                error=f"task commit {commit} not reachable from {Path(repo)} HEAD",
+                tool_steps=tool_steps,
+            )
+        return ResultPayload(
+            ok=True,
+            output=output.model_dump(),
+            prompt_version=PROMPT_VERSION,
+            tool_steps=tool_steps,
+            artifact_sizes=verify_artifacts(Path(repo), getattr(output, "files", [])),
+            artifact_lines=artifact_line_counts(Path(repo), getattr(output, "files", [])),
         )
 
     async def _run_harness(

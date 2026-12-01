@@ -193,6 +193,15 @@ class Settings(BaseSettings):
 
     # workspace / tools
     workspace_root: Path = Path("/workspace")
+    # T5.2 worktree sandbox: when on, the in-proc coder writes its artifacts
+    # into a fresh git worktree (a real checkout from WORKTREE_REPO_ROOT),
+    # commits them on a per-task branch and merges --no-ff back into the
+    # repo's current branch. DONE is only reported once the task commit is
+    # actually reachable from HEAD. Requires WORKTREE_REPO_ROOT to point at a
+    # valid git repository. Off by default so an unready deploy keeps the
+    # legacy direct-write behaviour.
+    worktree_sandbox: bool = False
+    worktree_repo_root: Path | None = None
     mcp_enabled: bool = True
     allow_shell: bool = True
     shell_timeout_s: int = 120
@@ -291,8 +300,8 @@ class Settings(BaseSettings):
     model_rotate_ensure_on_stall: bool = True
     # Ship-gate V2 (docs/roadmap.md): mechanical deliverable
     # checks, opt-in like done_requires_activity. 0 = check off.
-    verify_min_lines: int = 0
-    verify_min_files: int = 0
+    verify_min_lines: int = 1
+    verify_min_files: int = 1
     # Model management twin: staleness kills a node in the
     # allocation matrix; the model_manager announces health on this interval.
     twin_stale_s: int = 30
