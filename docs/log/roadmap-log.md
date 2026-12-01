@@ -3436,3 +3436,17 @@ per-route step and timeout budgets, is not built. No live two-node run has been 
 - **Verifikation:** pytest 1188 passed, 7 skipped (Baseline 1184+7 → +4); ruff check src tests: clean. Commits `35c376b` (docs) + `43f84ac` (feat), gepusht `fe4a3b3..43f84ac`.
 
 **Nächster Schritt:** Slice C — `pick_model_for_role` auf Instanzen generalisieren (harness-Dimension + Reputation/Thompson aus T6.7/T6.8), Winner-Auswahl unter Bewerbern (D2/D3). Dafür fehlt noch die Instanz-Registrierung (mehrere Instanzen je Host im Roster, nicht nur eine NodeInfo-Zeile).
+
+## 2026-11-30 — Instance-Pool-Fallback: Slice-C-Prep + Graphify-Befund
+
+**Umgesetzt (Slice-C-Voraussetzung, Commit `c6ddb6d`):**
+- `schema.py`: `INSTANCE_KEY = "instance.{instance_id}"` (gleicher ROSTER_BUCKET → gleiche TTL-Lifecycle) + Klasse `InstanceInfo` (instance_id, node_id, role, model, harness, busy, task_id, version, updated_at).
+- `bus.py`: `advertise_instance` (Revoke-Gate: Instanz von revoked Node wird abgewiesen), `get_instance`, `list_instances` (Key-Prefix-Filter).
+- `worker.py`: Heartbeat advertise jetzt doppelt — `advertise_node` + `advertise_instance` mit live busy/task_id.
+- **Test:** `test_instance_roster_roundtrip_and_listing` (SilentBus + FakeKV; Roundtrip busy/task_id; Sibling-IDs in `list_instances`); Heartbeat-Test prüft jetzt auch den Instanz-Eintrag. 23 passed gezielt, ruff clean. Gesamt: 1192 passed / 7 skipped.
+
+**Graphify-Befund (Steuerungs-Entscheidung für Slice C):**
+- `graphify query/explain` über `graphify-out/` (code-only, 5.421 Knoten): `roster.pick_model_for_role` (roster.py:48) hat **keinen einzigen Produktions-Aufrufer** — nur `tests/test_pick_model.py` ruft ihn. Der tote Code wurde bislang als „der Selektionskern" behandelt.
+- Der **lebende Selektionspfad** ist T6.8 `_select_model` (orchestrator.py:1190, aufgerufen aus `_dispatch`:1467) → `_capacity_model(proven_only)` (capacity.py, Serving-Twin-Gate orchestrator.py:181), stempelt `model_overrides[role]` + `selected_roles` + `model.select`-Record.
+- Die M14-Self-Pipeline umgeht BEIDE: `_command_model` (worker.py:801) liefert hart `model_override or settings.model_for(role)`.
+- **Konsequenz:** Slice C muss beide Selektoren instanzenfähig machen (oder vereinheitlichen): Capacity-Pfad für Orchestrator-dispatchte Tasks, der Roster-Selektor für M14-Re-claims — `_model_fault_recycle` (worker.py:1417) ist der natürliche Haken für den Rotations-Fallback + die reaps-Obergrenze (bisher offene Frage aus §5).

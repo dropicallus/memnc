@@ -1,7 +1,7 @@
 # Instance Pool + Fallback-by-Rotation (roadmap: Fallback)
 
-**Status.** Slices A + B implemented (2026-11-30); design + decision log
-`docs/log/roadmap-log.md`. Slices C + D pending.
+**Status.** Slices A + B + C-prep implemented (2026-11-30); design +
+decision log `docs/log/roadmap-log.md`. Slice C selection + D pending.
 **Related.** plan §0 §14.2–14.7, `roster.py`, `pick_model_for_role`, M14 self-pipeline,
 roadmap T6.7/T6.8 (capacity profile, Thompson selection).
 **Problem it closes.** A dead or degraded model fails the task instead of rotating
@@ -121,9 +121,30 @@ Ordered so each slice is independently shippable and testable.
   instance id, sibling-instance CAS conflict, harness in heartbeat + roster.
 
 ### Slice C — bid/apply selection over the pool
-- Generalise roster selection (`pick_model_for_role` → instances, add harness
-  dimension; reuse reputation + Thompson / capacity profile from T6.7/T6.8).
-- Winner chosen among applying instances (best fit, reputation-weighted).
+**Prep implemented 2026-11-30** (`c6ddb6d`): per-instance roster entries —
+every worker advertises `InstanceInfo` (`instance.{instance_id}` in the same
+KV bucket, 60 s TTL), `bus.advertise_instance/get_instance/list_instances`
+added, revoked nodes' instances refused (M7 gate). The pool can now
+enumerate instances, not just nodes.
+
+**Graphify finding 2026-11-30** (query/explain over `graphify-out/`, code-only
+graph, 5,421 nodes): `roster.pick_model_for_role` (roster.py:48) has **zero
+production callers** — only `tests/test_pick_model.py` reaches it. The real
+selection path is the orchestrator's T6.8 `_select_model` (orchestrator.py:1190,
+called from `_dispatch`:1467) → `_capacity_model(role, proven_only=True)`
+(capacity.py, serving-twin gate orchestrator.py:181), which stamps
+`model_overrides[role]` + `selected_roles` + a `model.select` record. The
+worker-driven M14 self-pipeline bypasses both and uses a hard
+`settings.model_for(role)` (worker.py:801 `_command_model`).
+
+Consequence for the remaining work:
+1. Generalise **both** selectors over instances — or unify: the capacity
+   path (proven_only) is the live one on orchestrator-dispatched tasks; the
+   roster selector is the rotated-fallback one for M14 re-claims
+   (`_model_fault_recycle` is the natural hook, worker.py:1417).
+2. Harness joins the selection dimensions (D3); a bid is an `InstanceInfo`.
+3. A `reaps` cap still belongs here (open Q §5): a permanently dead pool
+   member bounces forever without one.
 
 ### Slice D — qualitative rotation wiring
 - Feed reputation/acceptance drift into the pool so degraded instances
