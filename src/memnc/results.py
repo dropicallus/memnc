@@ -38,6 +38,17 @@ def artifact_gate(payload: ResultPayload, min_lines: int, min_files: int) -> Res
     """
     sizes = payload.artifact_sizes or {}
     lines = payload.artifact_lines or {}
+    # Ship-gate fix (#116): a coder that claims no artifacts at all must fail
+    # mechanically instead of passing vacuously. A coding step that produced
+    # nothing is not a deliverable even if min_files is 0.
+    if not sizes:
+        return ResultPayload(
+            ok=False,
+            error="coder reported no artifacts (ship-gate #116): a coding step must "
+            "leave at least one artifact in the workspace",
+            tool_steps=payload.tool_steps,
+            model=payload.model,
+        )
     missing = [path for path, size in sizes.items() if size < 0]
     thin = [
         f"{path} ({lines.get(path, 0)} lines < {min_lines})"
@@ -54,4 +65,6 @@ def artifact_gate(payload: ResultPayload, min_lines: int, min_files: int) -> Res
         reasons.append("deliverables below verify_min_lines: " + ", ".join(thin))
     if too_few:
         reasons.append(f"only {len(sizes)} artifacts claimed, verify_min_files={min_files}")
-    return ResultPayload(ok=False, error="; ".join(reasons), tool_steps=payload.tool_steps)
+    return ResultPayload(
+        ok=False, error="; ".join(reasons), tool_steps=payload.tool_steps, model=payload.model
+    )

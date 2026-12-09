@@ -48,6 +48,7 @@ from .schema import (
     ModelIntentOp,
     NodeHealth,
     PlannerOutput,
+    PlanStep,
     ResultPayload,
     Role,
     TaskSnapshot,
@@ -1553,47 +1554,34 @@ class Orchestrator:
 
     # -- M10: fan-out (hive run_worker shape) -------------------------------
     async def _fanout(self, snapshot: TaskSnapshot) -> None:
-        """Emit each plan step as an independent subtask on mesh.task.submit.
+        """Emit plan steps as independent subtasks on mesh.task.submit.
 
-        Returns immediately after emission: subtasks run their own full
-        pipeline (planner->coder->critic) on whichever node's workers claim
-        them; the parent aggregates in ``_check_fanouts``.
+        Where a step declares ``depends_on`` (step ids that must finish
+        first), only the steps whose dependencies are already satisfied are
+        emitted here; the rest are emitted by ``_check_one_fanout`` as their
+        dependencies reach DONE. This dependency gate fixes the
+        fanout-before-code race: a test/gate step no longer starts before the
+        coder step that produces its artefact, so it cannot ask for paths the
+        producing step has not created yet.
         """
         assert self.bus.nc is not None
         assert snapshot.plan is not None  # caller guarantees this
-        for step in snapshot.plan.plan:
-            submission = TaskSubmission(
-                task=step.description or f"step {step.id}",
-                context=f"fanout parent={snapshot.task_id} step={step.id}: {snapshot.task[:120]}",
-                depth=snapshot.depth + 1,
-                claimable=snapshot.claimable,
-            )
-            try:
-                response = await self.bus.nc.request(
-                    SUBJECT_SUBMIT_NODE.format(
-                        node=snapshot.origin_node or self.settings.node_name
-                    ),
-                    submission.model_dump_json().encode(),
-                    timeout=10,
-                )
-                sub_id = (json.loads(response.data) or {}).get("task_id")
-            except Exception:  # noqa: BLE001 - skip this step, keep fanning out
-                log.exception("fanout submit failed for step %s", step.id)
-                continue
-            if not sub_id:
-                continue
-            snapshot.subtasks[sub_id] = step.id
-            sub = await self.bus.get_snapshot(sub_id)
-            if sub is not None:
-                sub.parent_task_id = snapshot.task_id
-                await self.bus.put_snapshot(sub)
-        if not snapshot.subtasks:
-            # nothing was fanned out — continue the normal single pipeline
+        if not await self._plan_is_valid_dag(snapshot, snapshot.plan.plan):
+            return  # parent already failed by _plan_is_valid_dag
+        await self._fanout_emit_ready(snapshot)
+        if not snapshot.plan.plan:
+            # empty plan defensive fallback (validator normally rejects this)
             await self._apply(snapshot, Event("result", ok=True))
             return
+        await self._park_fanout(snapshot)
+
+    async def _park_fanout(self, snapshot: TaskSnapshot) -> None:
+        """Park a fanout parent; later waves are emitted by _check_one_fanout.
+
+        No ``at_epoch`` key: the timeout reaper skips fanout-wait parents; the
+        aggregation and remaining-wave emission run in _check_fanouts instead.
+        """
         snapshot.self_assign = True  # parent parks in CODING, waits for subtasks
-        # No at_epoch key: the timeout reaper skips fanout-wait parents; the
-        # aggregation runs in _check_fanouts instead.
         snapshot.last_action = {"role": "fanout-wait"}
         snapshot.record("task.fanout", f"{len(snapshot.subtasks)} subtasks")
         await self.bus.put_snapshot(snapshot)
@@ -1604,6 +1592,133 @@ class Orchestrator:
             "fanout",
             extra={"task_id": snapshot.task_id, "subtasks": len(snapshot.subtasks)},
         )
+
+    async def _fanout_emit_ready(self, snapshot: TaskSnapshot) -> list[str]:
+        """Emit every plan step whose depends_on are all satisfied (idempotent).
+
+        A step is ready only when every id in its ``depends_on`` has already
+        been emitted AND reached DONE. Steps that wait on in-flight/prerequisite
+        steps are skipped; a prerequisite that terminal'd as FAILED/CANCELLED
+        fails the whole parent instead of letting it hang forever. Returns the
+        newly emitted subtask ids.
+        """
+        assert self.bus.nc is not None
+        plan = snapshot.plan
+        if plan is None:
+            return []
+        emitted: list[str] = []
+        emitted_step_ids = {sid for sid in snapshot.subtasks.values()}
+        for step in plan.plan:
+            if step.id in emitted_step_ids:
+                continue  # already emitted (previous wave)
+            verdict = await self._dep_verdict(snapshot, step)
+            if verdict == "failed":
+                await self._fail_depend(
+                    snapshot, f"step {step.id}: an earlier prerequisite failed"
+                )
+                return []
+            if verdict != "ready":
+                continue  # wait for prerequisites
+            sub_id = await self._emit_step(snapshot, step)
+            if sub_id:
+                emitted.append(sub_id)
+                emitted_step_ids.add(step.id)
+        return emitted
+
+    async def _dep_verdict(self, snapshot: TaskSnapshot, step: PlanStep) -> str:
+        """ready | wait | failed — whether step's depends_on are all met."""
+        for dep in step.depends_on:
+            dep_subs = [sid for sid, sid_step in snapshot.subtasks.items() if sid_step == dep]
+            if not dep_subs:
+                return "wait"  # dependency not emitted yet
+            dep_states: list[TaskState] = []
+            for sid in dep_subs:
+                sub = await self.bus.get_snapshot(sid)
+                dep_states.append(sub.state if sub is not None else TaskState.FAILED)
+            if any(s not in TERMINAL_STATES for s in dep_states):
+                return "wait"  # dependency still running
+            if any(s is not TaskState.DONE for s in dep_states):
+                return "failed"  # prerequisite terminal as FAILED/CANCELLED
+        return "ready"
+
+    async def _emit_step(self, snapshot: TaskSnapshot, step: PlanStep) -> str | None:
+        """Submit one plan step and link its subtask back to the parent."""
+        assert self.bus.nc is not None
+        submission = TaskSubmission(
+            task=step.description or f"step {step.id}",
+            context=f"fanout parent={snapshot.task_id} step={step.id}: {snapshot.task[:120]}",
+            depth=snapshot.depth + 1,
+            claimable=snapshot.claimable,
+        )
+        try:
+            response = await self.bus.nc.request(
+                SUBJECT_SUBMIT_NODE.format(
+                    node=snapshot.origin_node or self.settings.node_name
+                ),
+                submission.model_dump_json().encode(),
+                timeout=10,
+            )
+            sub_id = (json.loads(response.data) or {}).get("task_id")
+        except Exception:  # noqa: BLE001 - skip this step, keep fanning out
+            log.exception("fanout submit failed for step %s", step.id)
+            return None
+        if not sub_id:
+            return None
+        snapshot.subtasks[sub_id] = step.id
+        sub = await self.bus.get_snapshot(sub_id)
+        if sub is not None:
+            sub.parent_task_id = snapshot.task_id
+            await self.bus.put_snapshot(sub)
+        return sub_id
+
+    async def _plan_is_valid_dag(self, snapshot: TaskSnapshot, steps: list[PlanStep]) -> bool:
+        """Validate fanout plan DAG: depends_on refs exist and no cycles."""
+        ids = {s.id for s in steps}
+        for s in steps:
+            for d in s.depends_on:
+                if d not in ids:
+                    await self._fail_depend(
+                        snapshot, f"step {s.id} depends_on unknown step {d!r}"
+                    )
+                    return False
+        indeg = {s.id: 0 for s in steps}
+        adj: dict[str, list[str]] = {s.id: [] for s in steps}
+        for s in steps:
+            for d in s.depends_on:
+                adj[d].append(s.id)
+                indeg[s.id] += 1
+        queue = [sid for sid, deg in indeg.items() if deg == 0]
+        seen = 0
+        while queue:
+            sid = queue.pop()
+            seen += 1
+            for nxt in adj[sid]:
+                indeg[nxt] -= 1
+                if indeg[nxt] == 0:
+                    queue.append(nxt)
+        if seen != len(ids):
+            await self._fail_depend(snapshot, "plan dependency cycle detected in fanout steps")
+            return False
+        return True
+
+    async def _fail_depend(self, snapshot: TaskSnapshot, reason: str) -> None:
+        """Fail a fanout parent whose plan/gate cannot proceed (no subtasks yet)."""
+        snapshot.state = TaskState.FAILED
+        snapshot.error = reason
+        snapshot.record("task.failed", reason)
+        await self.bus.put_snapshot(snapshot)
+        await self.bus.emit_event(snapshot, "task.failed", reason)
+        await self.bus.dead_letter(
+            Envelope(
+                task_id=snapshot.task_id,
+                trace_id=snapshot.trace_id,
+                kind=Kind.EVENT,
+                node=self.settings.node_name,
+                payload={"reason": reason, "task": snapshot.task},
+            ),
+            reason,
+        )
+        log.warning("fanout dependency gate failed", extra={"task_id": snapshot.task_id})
 
     async def _check_fanouts(self) -> None:
         """Aggregate fan-out parents whose subtasks have all gone terminal."""
@@ -1618,6 +1733,16 @@ class Orchestrator:
             return
         if snapshot.state in TERMINAL_STATES or not snapshot.subtasks:
             return
+        # Emit any plan steps whose depends_on became satisfied since the last
+        # sweep (fanout-before-code gate): a gated step starts only once its
+        # prerequisite coder step reached DONE.
+        await self._fanout_emit_ready(snapshot)
+        # Only conclude when every plan step has been emitted.
+        if snapshot.plan is not None:
+            emitted = {step_id for step_id in snapshot.subtasks.values()}
+            planned = {step.id for step in snapshot.plan.plan}
+            if emitted != planned:
+                return
         states: list[TaskState] = []
         for sub_id in snapshot.subtasks:
             sub = await self.bus.get_snapshot(sub_id)

@@ -251,6 +251,23 @@ def parse_callback(data: str) -> tuple[str, str, str] | None:
     return None
 
 
+def _clip(text: str, limit: int) -> str:
+    """Cut ``text`` at a word boundary not beyond ``limit`` chars.
+
+    A hard ``[:limit]`` slice slices in the middle of a word, which mangles
+    a question the operator must read. Clip to the longest whole-word prefix
+    that still fits, and signal a cut with an ellipsis.
+    """
+    text = (text or "").strip()
+    if len(text) <= limit:
+        return text
+    cut = text[:limit]
+    space = cut.rfind(" ")
+    if space > limit * 0.5:
+        cut = cut[:space]
+    return cut.rstrip(" ,.;:-") + "…"
+
+
 def format_event(envelope: dict[str, Any]) -> str | None:
     """One compact line per ledger event, or None for uninteresting ones."""
     payload = envelope.get("payload") or {}
@@ -631,12 +648,22 @@ class TelegramObserver:
                     snapshot = await self.bus.get_snapshot(task_id)
                     if snapshot is not None:
                         card = f"Question #{task_id[:12]}\n"
-                        title = (snapshot.task or "").strip().splitlines()[0][:70]
+                        title = (snapshot.task or "").strip().splitlines()[0]
                         if title:
-                            card += f"{title}\n"
+                            card += f"{_clip(title, 160)}\n"
+                        # The clarifying question lives in snapshot.question when
+                        # the role asked explicitly; otherwise the first line(s)
+                        # of the task text are the question. Surface both so the
+                        # operator never straps a 70-char fragment.
                         question = (snapshot.question or "").strip()
                         if question:
-                            card += f"❓ {question}\n"
+                            card += f"❓ {_clip(question, 4096)}\n"
+                        else:
+                            body = "\n".join(
+                                (snapshot.task or "").strip().splitlines()[1:]
+                            ).strip()
+                            if body:
+                                card += f"❓ {_clip(body, 4096)}\n"
                         card += "Choose an answer:"
                         await self.broadcast(card, markup=answer_buttons(task_id))
                     else:

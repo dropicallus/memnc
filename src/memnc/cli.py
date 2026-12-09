@@ -1315,12 +1315,57 @@ async def _release_claim(store, backlog_id: str) -> None:
     await kv.put(task.id, task.model_dump_json().encode())
 
 
+_TASK_MARKER = re.compile(r"\[(T[\d.]+)\]")
+
+
+def _roadmap_claim_block(title: str, roadmap_text: str) -> str | None:
+    """Return a reason when title's roadmap row is no longer actionable.
+
+    Backlog entries copied from the roadmap carry a ``[T<id>]`` marker in their
+    title (``RoadmapTask.marker``). The roadmap-sync importer is add-only: a row
+    that flips from ``☐`` to ``⏸`` (DEFERRED) or ``✅``/``🗑`` stays in the
+    backlog as ``planned`` forever, and the driver would keep submitting it.
+    This is the deterministic gate at the claim boundary — the host still has
+    the ROADMAP document and the backlog store here, so no spawn of subtasks
+    against work the roadmap no longer wants. Returns None to let the claim
+    through; a reason string blocks it.
+    """
+    match = _TASK_MARKER.search(title)
+    if not match:
+        return None
+    from .board import get_task
+
+    try:
+        task = get_task(roadmap_text, match.group(1))
+    except KeyError:
+        # Not in Part I anymore: treat as gone, do not block on it.
+        return None
+    state = task["state"]
+    if state in ("SUBMITTED", "WORKING"):
+        return None
+    return f"roadmap {state}"
+
+
 async def _driver_cycle(client, settings: Settings, driver: str) -> bool:
     """One claim->submit->watch->mark cycle. Returns True when work was done."""
     store = await _backlog_store(client)
     claimed = await store.next_claimable(driver, dep_checker=_mesh_dep_checker(settings))
     if claimed is None:
         return False
+    from .board import ROADMAP
+
+    try:
+        roadmap_text = ROADMAP.read_text(encoding="utf-8")
+    except OSError:
+        roadmap_text = ""
+    block = _roadmap_claim_block(claimed.title, roadmap_text)
+    if block is not None:
+        print(
+            f"{driver}: {claimed.id} BLOCKED by {block}; marking done (not submitted)",
+            flush=True,
+        )
+        await store.mark(claimed.id, "done")
+        return True
     print(f"{driver}: claimed {claimed.id} ({claimed.title})", flush=True)
     try:
         mesh_task_id = await _backlog_submit(

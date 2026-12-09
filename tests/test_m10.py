@@ -182,6 +182,127 @@ def test_reaper_skips_fanout_wait_parent():
     assert "at_epoch" not in snapshot.last_action
 
 
+def _dependent_snapshot(task_id="p-dep") -> TaskSnapshot:
+    """Two-step plan where s2 (a test) depends on s1 (produces the code)."""
+    snapshot = TaskSnapshot(
+        task_id=task_id,
+        trace_id="trace-1",
+        task="build module + its test",
+        state=TaskState.PLANNING,
+        fanout=True,
+    )
+    snapshot.plan = PlannerOutput(
+        plan=[
+            {"step": 1, "id": "s1", "description": "write src/model.py", "files": ["src/model.py"]},
+            {
+                "step": 2,
+                "id": "s2",
+                "description": "write tests/test_model.py",
+                "files": ["tests/test_model.py"],
+                "depends_on": ["s1"],
+            },
+        ]
+    )
+    return snapshot
+
+
+def test_fanout_gates_dependent_step_until_prereq_done():
+    """A step with depends_on must NOT start before its prerequisite is DONE."""
+    orchestrator = Orchestrator(Settings())
+    orchestrator.bus = FakeBus()  # type: ignore[assignment]
+    snapshot = _dependent_snapshot()
+    orchestrator.bus.snapshots[snapshot.task_id] = snapshot
+
+    asyncio.run(orchestrator._fanout(snapshot))
+
+    # only s1 is emitted on the first wave; s2 waits for it
+    assert len(orchestrator.bus.nc.submitted) == 1
+    assert snapshot.subtasks  # one subtask
+    sub_id_s1 = next(iter(snapshot.subtasks))
+    assert snapshot.subtasks[sub_id_s1] == "s1"
+    assert snapshot.self_assign is True
+    assert snapshot.last_action == {"role": "fanout-wait"}
+
+    # s1 still running -> _check_one_fanout must not emit s2, must not conclude
+    orchestrator.bus.snapshots[sub_id_s1].state = TaskState.RECEIVED
+    asyncio.run(orchestrator._check_one_fanout(snapshot))
+    assert len(orchestrator.bus.nc.submitted) == 1
+    assert orchestrator.bus.snapshots[snapshot.task_id].state is TaskState.PLANNING
+
+    # s1 DONE -> next sweep emits s2, still parked (s2 not terminal)
+    orchestrator.bus.snapshots[sub_id_s1].state = TaskState.DONE
+    asyncio.run(orchestrator._check_one_fanout(snapshot))
+    assert len(orchestrator.bus.nc.submitted) == 2
+    sub_id_s2 = next(sid for sid, step in snapshot.subtasks.items() if step == "s2")
+    orchestrator.bus.snapshots[sub_id_s2].state = TaskState.RECEIVED
+    assert orchestrator.bus.snapshots[snapshot.task_id].state is TaskState.PLANNING
+
+
+def test_fanout_concludes_only_after_all_deps_emitted_and_done():
+    orchestrator = Orchestrator(Settings())
+    orchestrator.bus = FakeBus()  # type: ignore[assignment]
+    snapshot = _dependent_snapshot(task_id="p-comp")
+    orchestrator.bus.snapshots[snapshot.task_id] = snapshot
+    asyncio.run(orchestrator._fanout(snapshot))
+    sub_id_s1 = next(iter(snapshot.subtasks))
+    # s1 DONE, then sweep emits s2, then both DONE -> parent DONE
+    orchestrator.bus.snapshots[sub_id_s1].state = TaskState.DONE
+    asyncio.run(orchestrator._check_one_fanout(snapshot))
+    sub_id_s2 = next(sid for sid, step in snapshot.subtasks.items() if step == "s2")
+    orchestrator.bus.snapshots[sub_id_s2].state = TaskState.DONE
+    asyncio.run(orchestrator._check_one_fanout(snapshot))
+    assert orchestrator.bus.snapshots["p-comp"].state is TaskState.DONE
+
+
+def test_fanout_fails_when_prereq_failed() -> None:
+    """A FAILED prerequisite must fail the parent, not leave it gated forever."""
+    orchestrator = Orchestrator(Settings())
+    orchestrator.bus = FakeBus()  # type: ignore[assignment]
+    snapshot = _dependent_snapshot(task_id="p-prereq-fail")
+    orchestrator.bus.snapshots[snapshot.task_id] = snapshot
+    asyncio.run(orchestrator._fanout(snapshot))
+    sub_id_s1 = next(iter(snapshot.subtasks))
+    orchestrator.bus.snapshots[sub_id_s1].state = TaskState.FAILED
+    asyncio.run(orchestrator._check_one_fanout(snapshot))
+    assert orchestrator.bus.snapshots["p-prereq-fail"].state is TaskState.FAILED
+    assert "prerequisite failed" in orchestrator.bus.snapshots["p-prereq-fail"].error
+
+
+def test_fanout_rejects_cyclic_dep() -> None:
+    """A depends_on cycle must fail the parent during validation, not deadlock."""
+    orchestrator = Orchestrator(Settings())
+    orchestrator.bus = FakeBus()  # type: ignore[assignment]
+    snapshot = TaskSnapshot(
+        task_id="p-cycle",
+        trace_id="trace-1",
+        task="cyclic plan",
+        state=TaskState.PLANNING,
+        fanout=True,
+    )
+    snapshot.plan = PlannerOutput(
+        plan=[
+            {"step": 1, "id": "s1", "description": "a", "depends_on": ["s2"]},
+            {"step": 2, "id": "s2", "description": "b", "depends_on": ["s1"]},
+        ]
+    )
+    orchestrator.bus.snapshots["p-cycle"] = snapshot
+    asyncio.run(orchestrator._fanout(snapshot))
+    assert orchestrator.bus.snapshots["p-cycle"].state is TaskState.FAILED
+    assert "cycle" in orchestrator.bus.snapshots["p-cycle"].error
+
+
+def test_fanout_rejects_unknown_dep() -> None:
+    """A depends_on referencing a non-existent step must fail validation."""
+    orchestrator = Orchestrator(Settings())
+    orchestrator.bus = FakeBus()  # type: ignore[assignment]
+    snapshot = _dependent_snapshot(task_id="p-unk")
+    orchestrator.bus.snapshots["p-unk"] = snapshot
+    snapshot.plan.plan[1].depends_on = ["s99"]
+    asyncio.run(orchestrator._fanout(snapshot))
+    assert orchestrator.bus.snapshots["p-unk"].state is TaskState.FAILED
+    assert "unknown step" in orchestrator.bus.snapshots["p-unk"].error
+
+
 def test_single_step_plan_skips_fanout_gate():
     """_handle_result's fan-out gate requires >= 2 plan steps."""
     snapshot = _planner_snapshot(n_steps=1)

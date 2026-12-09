@@ -39,6 +39,13 @@ SYSTEM_PROMPTS: dict[Role, str] = {
         "never absolute. "
         "Use them only when the deliverable is mechanically checkable; prose-only "
         "acceptance text is ignored by the checker. "
+        "ORDERING: when one step reads or tests files that an earlier step must "
+        "create, set `depends_on` to the id(s) of the producing step(s), e.g. "
+        '{"step": 2, "id": "s2", "depends_on": ["s1"], "description": "...", "files": ["tests/test_x.py"]}. '
+        "A gated step is started only after every `depends_on` step reached DONE, "
+        "so it never runs before the code/artefact it needs exists. Steps without "
+        "`depends_on` may run in parallel. Give each step a stable `id` (s1, s2, ...) "
+        "so dependencies can reference it. "
         "Reply with ONLY a JSON object of the form:\n"
         '{"plan": [{"step": 1, "description": "...", "files": ["path"]}], "notes": "..."}\n'
         'or {"question": "..."} to ask back. No prose, no markdown fences.'

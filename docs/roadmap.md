@@ -86,13 +86,12 @@ Generated from the Part I tables by `scripts/board.py`. Edit the rows, not this 
 
 None.
 
-### Deferred (17)
+### Deferred (16)
 
 | ID | Task | State |
 |---|---|---|
 | T3.10 | Swarm-to-human legibility (discussion first) | DEFERRED |
 | T5.1 | meshctl evolve + evolution ledger (m_t) | DEFERRED |
-| T5.2 | Worktree sandboxing, one tree per hypothesis | DEFERRED |
 | T5.3 | Deterministic gates G_exp / G_acc (zero LLM calls) | DEFERRED |
 | T5.4 | Synthesis prompt: classify children, reimplement Δ_int | DEFERRED |
 | T5.5 | Per-generation observability, /approve_promote before hot-reload | DEFERRED |
@@ -108,9 +107,9 @@ None.
 | T10.4 | AutoSwarm outlook (heterogeneous harnesses under one roof) | DEFERRED |
 | T11.16 | Per-task subject isolation (NATS accounts) — plan §21.4 item 4 | DEFERRED |
 
-### Completed (38)
+### Completed (39)
 
-T1.1, T1.2, T1.3, T2.1, T2.2, T2.3, T2.4, T2.5, T3.1, T3.2, T3.3, T3.4, T3.5, T3.6, T3.7, T4.6, T7.1, T7.3, T8.1, T8.2, T8.3, T8.4, T8.5, T8.6, T8.7, T8.9, T9.1, T9.2, T9.3, T10.1, T10.3, T10.6, T10.7, T11.8, T11.9, T11.10, T11.11, T11.28
+T1.1, T1.2, T1.3, T2.1, T2.2, T2.3, T2.4, T2.5, T3.1, T3.2, T3.3, T3.4, T3.5, T3.6, T3.7, T4.6, T5.2, T7.1, T7.3, T8.1, T8.2, T8.3, T8.4, T8.5, T8.6, T8.7, T8.9, T9.1, T9.2, T9.3, T10.1, T10.3, T10.6, T10.7, T11.8, T11.9, T11.10, T11.11, T11.28
 
 ### Canceled (2)
 
@@ -153,7 +152,6 @@ mesh. Deterministic checks run before model judgement everywhere.
 ---
 
 ## Plan (Epics E1–E11)
-
 ## E1 Substrate and mesh core
 
 Bus, FSM, attribution, node membership.
@@ -228,7 +226,7 @@ Issue #36, on the existing planner→coder→critic pools. No new roles.
 | ID | Task | Status | Evidence / log |
 |---|---|---|---|
 | T5.1 | `meshctl evolve` + evolution ledger (`m_t`) | ⏸ | P6.1 (§19.3) · deferred, roadmap §22 |
-| T5.2 | Worktree sandboxing, one tree per hypothesis | ⏸ | P6.2 · deferred, roadmap §22 |
+| T5.2 | Worktree sandboxing, one tree per hypothesis | ✅ | P6.2 · deferred, roadmap §22 |
 | T5.3 | Deterministic gates `G_exp` / `G_acc` (zero LLM calls) | ⏸ | P6.3 · deferred, roadmap §22 |
 | T5.4 | Synthesis prompt: classify children, reimplement `Δ_int` | ⏸ | P6.4 · deferred, roadmap §22 |
 | T5.5 | Per-generation observability, `/approve_promote` before hot-reload | ⏸ | P6.5 · deferred, roadmap §22 |
