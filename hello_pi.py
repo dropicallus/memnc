@@ -1,4 +1,4 @@
-"""Small hello module with an addition helper."""
+"""Small hello_pi module."""
 
 
 def add(a, b):
