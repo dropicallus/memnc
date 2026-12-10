@@ -1751,6 +1751,20 @@ class Orchestrator:
             return
         if snapshot.state in TERMINAL_STATES or not snapshot.subtasks:
             return
+        action = snapshot.last_action or {}
+        if (
+            action.get("role") == "fanout-wait"
+            and "at_epoch" not in action
+            and not snapshot.claimable
+        ):
+            # Legacy park from before fanout_wait_s: stamp a deadline now so the
+            # timeout reaper can fail it instead of waiting forever.
+            snapshot.last_action = {
+                **action,
+                "at_epoch": time.time(),
+                "timeout_s": float(self.settings.fanout_wait_s),
+            }
+            await self.bus.put_snapshot(snapshot)
         # Emit any plan steps whose depends_on became satisfied since the last
         # sweep (fanout-before-code gate): a gated step starts only once its
         # prerequisite coder step reached DONE.
