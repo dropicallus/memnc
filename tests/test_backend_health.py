@@ -61,6 +61,16 @@ def test_probe_falls_back_to_ollama_when_openai_path_is_missing():
         server.shutdown()
 
 
+def test_probe_tolerates_a_base_url_that_already_has_v1() -> None:
+    # node-a is configured as http://host:8084/v1; probing "/v1/v1/models"
+    # answered 404 and a healthy node was flagged dead after the upgrade.
+    base, server = _serve({"/v1/models": (200, {"data": [{"id": "m"}]})})
+    try:
+        assert asyncio.run(probe_backend(base + "/v1", timeout=2)) == (True, "")
+    finally:
+        server.shutdown()
+
+
 def test_probe_reports_unready_on_server_error():
     base, server = _serve({"/v1/models": (503, {"error": "loading"})})
     try:

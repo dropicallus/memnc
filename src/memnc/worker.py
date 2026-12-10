@@ -163,21 +163,27 @@ async def probe_backend(
 
     Returns ``(ok, error)``; the error string never contains the api key.
     """
-    import json as _json
     import urllib.error
     import urllib.request
 
     def _probe() -> tuple[bool, str]:
         last = "unreachable"
+        # Base URLs are configured either as a root (http://host:8095) or with
+        # the OpenAI suffix already attached (http://host:8084/v1, node-a).
+        # Probing "…/v1/v1/models" answers 404 and a healthy node would look
+        # dead, so the suffix is stripped once.
+        root = base_url.rstrip("/")
+        if root.endswith("/v1"):
+            root = root[: -len("/v1")]
         for path in ("/v1/models", "/api/tags", "/health"):
-            request = urllib.request.Request(f"{base_url.rstrip('/')}{path}")
+            request = urllib.request.Request(f"{root}{path}")
             if api_key:
                 request.add_header("Authorization", f"Bearer {api_key}")
             try:
                 with urllib.request.urlopen(  # noqa: S310 - configured internal URL
                     request, timeout=timeout
                 ) as resp:
-                    _json.loads(resp.read() or b"{}")
+                    resp.read()
                     return True, ""
             except urllib.error.HTTPError as exc:
                 last = f"HTTP {exc.code} on {path}"
