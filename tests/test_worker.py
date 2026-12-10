@@ -336,3 +336,44 @@ def test_command_for_finished_task_is_acked_without_running():
     worker._run = _run  # type: ignore[method-assign]
     asyncio.run(worker._handle(_Msg()))
     assert acked == [True]
+
+
+def test_revoked_node_naks_instead_of_running():
+    """M7: a revoked node must not execute broadcast commands any more."""
+    import asyncio
+    from types import SimpleNamespace
+
+    from memnc.revocation import RevocationRecord
+    from memnc.schema import Envelope
+    from memnc.worker import Worker
+
+    class _Bus:
+        async def get_snapshot(self, task_id):
+            raise AssertionError("revoked node must not even read the task")
+
+        async def revocation_of(self, node_id):
+            return RevocationRecord(node_id=node_id, reason="pi harness missing", by="hermes")
+
+        async def dead_letter(self, *args, **kwargs):
+            raise AssertionError("unexpected dead letter")
+
+    naked: list[float | None] = []
+
+    class _Msg:
+        data = Envelope(id="cmd1", task_id="t1", trace_id="tr", kind="command").model_dump_json()
+
+        async def ack(self):
+            raise AssertionError("revoked node acked a command it must decline")
+
+        async def nak(self, delay=None):
+            naked.append(delay)
+
+    async def _run(*args, **kwargs):
+        raise AssertionError("revoked node executed a command")
+
+    worker = Worker.__new__(Worker)
+    worker.bus = _Bus()
+    worker.settings = SimpleNamespace(prefer_node="", node_name="node-b-coder", enforce_node_version=False)
+    worker._run = _run  # type: ignore[method-assign]
+    asyncio.run(worker._handle(_Msg()))
+    assert naked == [2.0]

@@ -921,6 +921,33 @@ class Worker:
                 message, envelope, f"prefer_node {prefer} is another host"
             )
             return
+        # Revocation is not a scheduler hint: commands are broadcast, so a
+        # worker whose node was revoked would still execute them even though
+        # the roster no longer lists it. Refuse before any side effect and
+        # nak, so a live node takes the command instead (M7 roster cut).
+        revocation_of = getattr(self.bus, "revocation_of", None)
+        if revocation_of is not None:
+            try:
+                record = await revocation_of(self.settings.node_name)
+            except Exception as exc:  # noqa: BLE001 - fail open, log loudly
+                record = None
+                log.warning(
+                    "revocation check failed",
+                    extra={"node": self.settings.node_name, "error": str(exc)},
+                )
+            if record is not None:
+                log.warning(
+                    "node is revoked, refusing command",
+                    extra={
+                        "node": self.settings.node_name,
+                        "task_id": envelope.task_id,
+                        "reason": getattr(record, "reason", ""),
+                    },
+                )
+                await self._retry_or_dead_letter(
+                    message, envelope, f"node {self.settings.node_name} is revoked"
+                )
+                return
         # P4 slice 2: refuse commands from a mesh running different code.
         # The orchestrator stamps mesh_version into every dispatch; a stale
         # worker naks (like prefer_node) so the command stays available for

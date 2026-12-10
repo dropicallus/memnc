@@ -52,6 +52,25 @@ measures a coder harness without the mesh — in detail.
 | `meshctl backup` / `meshctl restore` | cold-standby backup/restore of durable KV buckets |
 | `meshctl harness-smoke` | measure a coder harness in isolation (see below) |
 
+## `meshctl revoke-node` / `reinstate`
+
+`revoke-node` cuts a node out of the mesh in three places: it writes a
+revocation tombstone (`REVOCATIONS_BUCKET`, history 10), withdraws every
+capability the node holds, and deletes its roster entry. From that moment
+`advertise_node`/`advertise_instance` refuse its heartbeats, so it cannot
+rejoin by simply restarting.
+
+Revocation is **not** a scheduler hint alone. Commands are broadcast on
+`mesh.agent.<role>.cmd` and every worker filters for itself, so a revoked
+node's container would keep executing work the roster no longer assigns to
+it. A worker therefore checks its own tombstone before touching a task and
+naks a revoked node's command, leaving it for a live node; if no live node
+picks it up the command dead-letters with `node <id> is revoked` as the
+reason. Stopping the container stays the belt-and-braces move: the gate
+prevents execution, stopping the process also frees the GPU.
+
+`reinstate` deletes the tombstone; the node rejoins on its next heartbeat.
+
 ## `meshctl harness-smoke`
 
 Measures a coder harness **in isolation**: it runs one fixed smoke prompt

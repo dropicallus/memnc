@@ -16,6 +16,28 @@ Now every node owns a branch and a worktree:
 `data/` stays shared (one backlog/KV mirror) and `~/ai_models` is still mounted
 read-only over `/workspace/ai_models`.
 
+## How code crosses nodes
+
+Nothing is rsynced and no worktree is shipped. Each host has its own clone plus
+one worktree per lane, so git refs never leave the machine. What travels is the
+**changed file content** of a task revision:
+
+1. After a coder harvests, it publishes `{task_id, rev, files, meta}` as
+   `task/<task_id>/rev-<nnnn>.json` into the NATS object store
+   (`publish_artifacts`, capped at 8 MB per revision). `meta` carries the node
+   name and the first 12 chars of the local commit — informational only.
+2. Before any role reads the workspace, the worker calls `import_artifacts`:
+   it fetches the newest revision and writes each file atomically into its own
+   checkout at the same relative path (identical bytes are skipped, unsafe
+   paths are rejected). Re-importing is idempotent.
+3. The commit itself stays local. It exists on that node's branch, and only
+   the hash is visible to the rest of the mesh; merging into `main` remains a
+   manual step on whichever host holds the branch.
+
+So: not worktrees, not commits — file contents over NATS, one revision at a
+time. The practical consequence is that git history is per-host and the object
+store is the only shared truth about *what the code looked like* for a task.
+
 ## Day-to-day
 
 ```bash
