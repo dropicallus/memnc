@@ -26,6 +26,7 @@ import subprocess
 import sys
 from pathlib import Path
 
+
 # (class, regex). All anchored with word/lookaround where possible to keep
 # false positives low. Keep each pattern one line, documented by the class.
 # Machine-specific rules (hostnames, usernames, hardware, LAN IPs, local

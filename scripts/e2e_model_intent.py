@@ -12,7 +12,7 @@ sys.path.insert(0, "/home/frank/memnc/src")
 from memnc.bus import Bus
 from memnc.config import Settings
 from memnc.model_manager import IntentListener
-from memnc.schema import ModelIntent, ModelIntentOp, SUBJECT_MODEL_INTENT
+from memnc.schema import SUBJECT_MODEL_INTENT, ModelIntent, ModelIntentOp
 
 
 class RecordingManager:
