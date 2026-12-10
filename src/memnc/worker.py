@@ -39,6 +39,7 @@ from .roles import (
     SYSTEM_PROMPTS,
     build_consult_user_prompt,
     build_user_prompt,
+    repo_layout_note,
     tool_allowed,
 )
 from .scheduling import fit, placement_for, rest_split
@@ -351,6 +352,11 @@ def max_tool_steps_for(
         return seed
     store = budgets or adaptive.BudgetStore()
     return store.get(name, seed=adaptive.StepBudget(steps=seed, timeout_s=0)).steps
+
+
+def with_layout_note(prompt: str, workspace_root: str) -> str:
+    """Append the repo-layout note that keeps models out of the stale /app copy."""
+    return f"{prompt}\n\n{repo_layout_note(workspace_root)}"
 
 
 class Worker:
@@ -1024,6 +1030,7 @@ class Worker:
         user_prompt = build_user_prompt(
             role, envelope.payload or {}, self._message_tuple(envelope)
         )
+        user_prompt = with_layout_note(user_prompt, str(self.settings.workspace_root))
         # SIM self-improvement loop (arXiv 2611.18856): feed the measured
         # outcome of past edit-groups so failures are not repeated. The planner
         # plans change and must avoid repeating failures; the critic judges
@@ -1113,6 +1120,10 @@ class Worker:
             ),
         )
 
+    def _with_layout_note(self, prompt: str) -> str:
+        """T11: tell the model that workspace_root *is* the repo checkout."""
+        return with_layout_note(prompt, str(self.settings.workspace_root))
+
     async def _run_in_worktree(self, output, tool_steps: int) -> ResultPayload:
         """T5.2: write coder artifacts into a git worktree, commit, merge back.
 
@@ -1175,6 +1186,7 @@ class Worker:
                 error=f"harness {harness_name!r} runs the coder role only",
             )
         prompt = build_user_prompt(role, envelope.payload or {}, self._message_tuple(envelope))
+        prompt = with_layout_note(prompt, str(self.settings.workspace_root))
         if harness_name == "discuss":
             # DiscussHarness (14.14 item 4): debate the plan among models,
             # then execute the winner through the same in-proc tool loop.

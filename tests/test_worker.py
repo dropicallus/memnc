@@ -76,6 +76,15 @@ def test_workspace_fault_clears_when_repo_checkout_exists(tmp_path):
     assert worker._workspace_fault() == ""
 
 
+def test_layout_note_is_appended_to_model_prompts(tmp_path):
+    """T11: models must be told that workspace_root *is* the repo checkout."""
+    worker = make_worker(tmp_path, None)
+    prompt = worker._with_layout_note("BASE PROMPT")
+    assert prompt.startswith("BASE PROMPT")
+    assert str(tmp_path) in prompt
+    assert "There is no" in prompt
+
+
 def test_tool_key_is_stable_and_sensitive():
     assert tool_key("c1", "read", {"a": 1}) == tool_key("c1", "read", {"a": 1})
     assert tool_key("c1", "read", {"a": 1}) != tool_key("c2", "read", {"a": 1})

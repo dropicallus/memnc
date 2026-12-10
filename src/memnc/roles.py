@@ -321,3 +321,26 @@ def tool_allowed(role: Role | None, name: str) -> bool:
         return True
     allowed = READ_ONLY_TOOLS if role is None else ROLE_TOOLS.get(role, READ_ONLY_TOOLS)
     return name in allowed
+
+
+def repo_layout_note(root: str) -> str:
+    """Tell the model where the repo actually lives (T11 path-mapping bug).
+
+    Tasks are written with repository-relative paths that still carry the
+    ``memnc/`` prefix (``memnc/src/memnc/cli.py``). Workers mount the repo
+    itself at ``workspace_root``, so that path does not exist and the model
+    used to fall back to the read-only image copy under ``/app`` — then asked
+    the human for permission to edit a file it could have written all along.
+    """
+    return (
+        "REPOSITORY LAYOUT (authoritative):\n"
+        f"- {root} is the memnc repository root: a writable git checkout. "
+        f"There is no {root}/memnc.\n"
+        "- Task paths that start with 'memnc/' are repository-relative: strip the "
+        f"prefix, so memnc/src/memnc/cli.py means {root}/src/memnc/cli.py.\n"
+        "- /app is the copy installed into the image at build time. It is "
+        "read-only and never the source of truth: do not edit it or copy from it.\n"
+        f"- A missing '{root}/memnc' directory does not mean the repository is "
+        f"absent; check {root}/src and `git -C {root} status -sb` before asking "
+        "the human anything about repository access."
+    )
