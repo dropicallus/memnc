@@ -81,3 +81,17 @@ $ python -m pytest test_hello_pi.py -q
 ```
 
 Exit status: 0. Confirmed present via `ls`: hello_pi.py, test_hello_pi.py, report.md.
+
+## Verification run (repository root /tmp/mtree-mtgqgsuc/mem-a9fe1c0faa, revision 3)
+
+Files confirmed present via `ls` in the repository root before this run.
+
+```
+$ cd /tmp/mtree-mtgqgsuc/mem-a9fe1c0faa && python -m pytest test_hello_pi.py -q
+.....                                                                    [100%]
+5 passed in 0.01s
+```
+
+Exit status: 0. `python -m py_compile hello_pi.py test_hello_pi.py` clean.
+Tests: test_add_positives, test_add_with_zero, test_add_negatives,
+test_add_mixed_signs, test_add_floats (5 passed).
