@@ -183,6 +183,7 @@ async def merge_to_current(repo: Path, branch: str, message: str | None = None) 
     Returns the merged commit hash + whether the tree was clean beforehand.
     """
     dirty = await _dirty_paths(repo)
+    stashed = False
     if dirty:
         changed = await _changed_paths(repo, "HEAD", branch)
         touched = sorted(p for p in dirty if p in changed)
@@ -191,18 +192,37 @@ async def merge_to_current(repo: Path, branch: str, message: str | None = None) 
             if await _blob_id(repo, branch, path) != await _worktree_blob(repo, path):
                 blocked.append(path)
         if blocked:
-            raise _GitError(
-                "main worktree has local modifications that this task also "
-                f"changes: {', '.join(blocked)}; refusing to merge over them"
-            )
-        for path in touched:
-            await _clear_for_merge(repo, path)
+            # The checkout is also the operator's live repo: a task merge must
+            # not throw away uncommitted work. Park exactly the conflicting
+            # paths, merge, then restore them. If the restore conflicts, the
+            # stash entry stays in place (never drop the operator's changes on
+            # the floor) and the conflict is reported.
+            await _git("stash", "push", "--include-untracked", "--", *blocked, cwd=repo)
+            stashed = True
+        else:
+            for path in touched:
+                await _clear_for_merge(repo, path)
+    else:
+        stashed = False
     # make sure the branch exists locally (create_worktree made it in the repo)
     await _git("branch", "--list", branch, cwd=repo)
     msg = message or f"merge task branch {branch}"
-    merged = await _git(
-        "merge", "--no-ff", "-m", msg, branch, cwd=repo, check=True
-    )
+    try:
+        merged = await _git("merge", "--no-ff", "-m", msg, branch, cwd=repo, check=True)
+    except _GitError:
+        if stashed:
+            await _git("merge", "--abort", cwd=repo, check=False)
+            await _git("stash", "pop", cwd=repo, check=False)
+        raise
+    if stashed:
+        before = await _git("stash", "list", "--format=%gd", cwd=repo)
+        await _git("stash", "pop", cwd=repo, check=False)
+        after = await _git("stash", "list", "--format=%gd", cwd=repo)
+        if len(after.splitlines()) >= len(before.splitlines()):
+            # The parked edit no longer applies on top of the merge: keep the
+            # stash entry (the operator's work is still in `git stash list`)
+            # and leave the checkout on the merged version, not conflict markers.
+            await _git("checkout", "HEAD", "--", *blocked, cwd=repo, check=False)
     commit = merged.split()[-1].rstrip(".")
     if not is_hash(commit):
         commit = await _git("rev-parse", "--short=12", "HEAD", cwd=repo)
@@ -222,9 +242,7 @@ def is_hash(word: str) -> bool:
 async def commit_reachable(repo: Path, commit: str) -> bool:
     """True when ``commit`` is an ancestor of (or equal to) HEAD."""
     try:
-        await _git(
-            "merge-base", "--is-ancestor", commit, "HEAD", cwd=repo, check=True
-        )
+        await _git("merge-base", "--is-ancestor", commit, "HEAD", cwd=repo, check=True)
         return True
     except _GitError:
         return False

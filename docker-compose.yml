@@ -226,10 +226,17 @@ services:
       # actually serves. node-a's served model is ollama qwen36-a3b-32k; the
       # previous default was loaded on no backend anywhere.
       MODEL_PLANNER: ${MODEL_PLANNER:-qwen36-a3b-32k}
+      # pi harness needs its models.json template + an explicit baseUrl; without
+      # these it falls back to the baked-in host config and dials 127.0.0.1
+      # inside the container ("All connection attempts failed").
+      PI_MODELS_FILE: /opt/pi/models.json
+      PI_BASE_URL: ${PLANNER_INFERENCE_BASE_URL:-http://host.docker.internal:8092}
+      PI_ENV_PASS: PI_MODELS_FILE,PI_BASE_URL
     volumes:
       - ${MEMNC_REPO_ROOT:-/home/frank/memnc}:/workspace
       - ./data:/app/data
       - ${HOME:-/root}/.config/opencode:/opt/opencode-config:ro
+      - ${HOME:-/root}/.pi/agent/models.json:/opt/pi/models.json:ro
       - ${HOME:-/root}/.ssh:/tmp/.ssh:ro
       - ${HOME:-/root}/ai_models:/workspace/ai_models:ro
       - ./secrets/${NODE_NAME:-node-a}-planner.nk:/secrets/${NODE_NAME:-node-a}-planner.nk:ro
@@ -283,10 +290,14 @@ services:
       INFERENCE_BASE_URL: http://host.docker.internal:8095
       PLANNER_INFERENCE_BASE_URL: http://host.docker.internal:8095
       MODEL_PLANNER: qwen36-a3b-coderx
+      PI_MODELS_FILE: /opt/pi/models.json
+      PI_BASE_URL: http://host.docker.internal:8095
+      PI_ENV_PASS: PI_MODELS_FILE,PI_BASE_URL
     volumes:
       - ${MEMNC_REPO_ROOT:-/home/frank/memnc}:/workspace
       - ./data:/app/data
       - ${HOME:-/root}/.config/opencode:/opt/opencode-config:ro
+      - ${HOME:-/root}/.pi/agent/models.json:/opt/pi/models.json:ro
       - ${HOME:-/root}/.ssh:/tmp/.ssh:ro
       - ${HOME:-/root}/ai_models:/workspace/ai_models:ro
       - ./secrets/node-b-planner.nk:/secrets/node-b-planner.nk:ro
@@ -312,10 +323,14 @@ services:
       INFERENCE_BASE_URL: http://host.docker.internal:8095
       MODEL_CODER: qwen36-a3b-coderx
       HARNESS_CODER: inproc
+      PI_MODELS_FILE: /opt/pi/models.json
+      PI_BASE_URL: http://host.docker.internal:8095
+      PI_ENV_PASS: PI_MODELS_FILE,PI_BASE_URL
     volumes:
       - ${MEMNC_REPO_ROOT:-/home/frank/memnc}:/workspace
       - ./data:/app/data
       - ${HOME:-/root}/.config/opencode:/opt/opencode-config:ro
+      - ${HOME:-/root}/.pi/agent/models.json:/opt/pi/models.json:ro
       - ${HOME:-/root}/.ssh:/tmp/.ssh:ro
       - ${HOME:-/root}/ai_models:/workspace/ai_models:ro
       - ./secrets/node-b-coder.nk:/secrets/node-b-coder.nk:ro
@@ -337,10 +352,14 @@ services:
       INFERENCE_BASE_URL: http://host.docker.internal:8095
       CRITIC_INFERENCE_BASE_URL: http://host.docker.internal:8095
       MODEL_CRITIC: qwen36-a3b-coderx
+      PI_MODELS_FILE: /opt/pi/models.json
+      PI_BASE_URL: http://host.docker.internal:8095
+      PI_ENV_PASS: PI_MODELS_FILE,PI_BASE_URL
     volumes:
       - ${MEMNC_REPO_ROOT:-/home/frank/memnc}:/workspace
       - ./data:/app/data
       - ${HOME:-/root}/.config/opencode:/opt/opencode-config:ro
+      - ${HOME:-/root}/.pi/agent/models.json:/opt/pi/models.json:ro
       - ${HOME:-/root}/.ssh:/tmp/.ssh:ro
       - ${HOME:-/root}/ai_models:/workspace/ai_models:ro
       - ./secrets/node-b-critic.nk:/secrets/node-b-critic.nk:ro
@@ -397,10 +416,14 @@ services:
       INFERENCE_PROVIDER: ${CRITIC_INFERENCE_PROVIDER:-openai}
       INFERENCE_BASE_URL: ${CRITIC_INFERENCE_BASE_URL:-http://host.docker.internal:8098}
       MODEL_CRITIC: ${CRITIC_MODEL:-gemma4-31b}
+      PI_MODELS_FILE: /opt/pi/models.json
+      PI_BASE_URL: ${CRITIC_INFERENCE_BASE_URL:-http://host.docker.internal:8098}
+      PI_ENV_PASS: PI_MODELS_FILE,PI_BASE_URL
     volumes:
       - ${MEMNC_REPO_ROOT:-/home/frank/memnc}:/workspace
       - ./data:/app/data
       - ${HOME:-/root}/.config/opencode:/opt/opencode-config:ro
+      - ${HOME:-/root}/.pi/agent/models.json:/opt/pi/models.json:ro
       - ${HOME:-/root}/.ssh:/tmp/.ssh:ro
       - ${HOME:-/root}/ai_models:/workspace/ai_models:ro
       - ./secrets/${NODE_NAME:-node-a}-critic.nk:/secrets/${NODE_NAME:-node-a}-critic.nk:ro

@@ -116,18 +116,24 @@ async def test_identical_dirty_copy_is_absorbed(repo):
 
 
 @pytest.mark.asyncio
-async def test_conflicting_local_edit_still_refuses(repo):
-    """A real difference on a file the task changes must still stop the merge."""
+async def test_conflicting_local_edit_is_merged_and_parked(repo):
+    """A real difference on a task file must not abort the task's merge.
+
+    The checkout is the operator's live repo, so the edit is parked in the
+    stash first and the merged version wins; nothing is silently dropped.
+    """
     task = WorktreeTask(repo)
     wt, branch = await task.open()
     (wt / "base.txt").write_text("task version")
     await task.commit("feat")
     (repo / "base.txt").write_text("my own edit")
 
-    with pytest.raises(RuntimeError) as err:
-        await task.merge_back()
-    assert "base.txt" in str(err.value)
-    # the failed merge must not destroy the only copy of the work
-    await task.close(discard=False)
-    assert git(repo, "branch", "--list", branch).stdout.count(branch) == 1
-    git(repo, "branch", "-D", branch)
+    res = await task.merge_back()
+    assert res.merged
+    assert (repo / "base.txt").read_text() == "task version"
+    # the operator's edit survives in the stash for a manual re-apply
+    stashes = git(repo, "stash", "list").stdout
+    assert stashes.strip() != ""
+    git(repo, "stash", "drop")
+    await task.close()
+    assert git(repo, "branch", "--list", branch).stdout.count(branch) == 0
