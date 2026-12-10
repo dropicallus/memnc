@@ -48,6 +48,21 @@ def test_safe_path_strips_redundant_workspace_prefix(tmp_path):
     assert safe_path(root, "src/a.py") == (root / "src/a.py").resolve()
 
 
+def test_safe_path_strips_repo_name_prefix_when_shorter_path_exists(tmp_path):
+    # Plan steps and task text carry the checkout name ("memnc/tests/x.py");
+    # writing that literally created a shadow tree outside every worktree diff,
+    # so the coder looped forever with "no changes to commit".
+    root = tmp_path / "workspace"
+    (root / "tests").mkdir(parents=True)
+    (root / "tests" / "x.py").write_text("x = 1\n")
+    assert safe_path(root, "memnc/tests/x.py") == (root / "tests/x.py").resolve()
+    assert safe_path(root, f"{root}/memnc/tests/x.py") == (root / "tests/x.py").resolve()
+    # A genuine first-level directory is kept when the prefixed path exists.
+    (root / "memnc" / "tests").mkdir(parents=True)
+    (root / "memnc" / "tests" / "y.py").write_text("y = 1\n")
+    assert safe_path(root, "memnc/tests/y.py") == (root / "memnc/tests/y.py").resolve()
+
+
 def test_read_text_limited(tmp_path):
     target = tmp_path / "big.txt"
     target.write_text("abcdef")

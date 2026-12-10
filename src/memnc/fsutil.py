@@ -29,6 +29,21 @@ def safe_path(root: Path, relative: str) -> Path:
         candidate = Path(*candidate.parts[1:])
     if candidate.is_absolute():
         resolved = candidate.resolve()
+        if resolved != root and resolved.is_relative_to(root):
+            # In-root absolute paths ("/workspace/memnc/src/a.py") behave like
+            # relative ones, so the alias rule below applies to them too.
+            candidate = resolved.relative_to(root)
+    # Models also prefix paths with the *checkout* name ("memnc/src/a.py",
+    # taken from the host path /home/frank/memnc). Such a write lands in a
+    # shadow tree that no worktree diff ever sees, so the task loops forever
+    # with "no changes to commit". When the prefixed path is absent but the
+    # shorter one exists, the shorter one is what the task means.
+    if not candidate.is_absolute() and len(candidate.parts) >= 3:
+        short = Path(*candidate.parts[1:])
+        if not (root / candidate).exists() and (root / short).exists():
+            candidate = short
+    if candidate.is_absolute():
+        resolved = candidate.resolve()
     else:
         resolved = (root / candidate).resolve()
     if resolved != root and not resolved.is_relative_to(root):
