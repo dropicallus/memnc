@@ -176,7 +176,11 @@ services:
       interval: 5s
       timeout: 3s
       retries: 10
-    mem_limit: 512m
+    # JetStream defaults to 75% of the cgroup limit for its memory store; at
+    # 512m the server sat at 511 MiB and every CONSUMER.CREATE took seconds
+    # (readloop stalls, client timeouts, watchdog restarts). 2g leaves room
+    # for the store plus the Go heap.
+    mem_limit: 2g
 
   orchestrator:
     <<: *mesh-service
@@ -288,6 +292,10 @@ services:
 
   worker-coder-b:
     <<: *mesh-service
+    # Second-host lane: points at :8095 (not served on this host) and runs the
+    # inproc harness, so it only ever claimed tasks it had to fail. Off by
+    # default; `docker compose --profile node-b up -d` brings it back.
+    profiles: ["node-b"]
     command: ["python", "-m", "memnc.worker"]
     environment:
       <<: *mesh-env
@@ -339,15 +347,15 @@ services:
   # Second coding lane: one model per GPU card. Both coders share the role
   # subject/durable (mesh.agent.coder.cmd), so tasks load-balance across the
   # two models instead of queueing behind one slow card.
-  worker-coder-swift:
+  worker-coder-2:
     <<: *mesh-service
     command: ["python", "-m", "memnc.worker"]
     environment:
       <<: *mesh-env
       ROLE: coder
-      NODE_NAME: ${NODE_NAME:-node-a}-coder-swift
-      NATS_NKEYS_SEED: /secrets/${NODE_NAME:-node-a}-coder-swift.nk
-      MODEL_CODER: ${MODEL_CODER_SWIFT:-swift/swift-1.5}
+      NODE_NAME: ${NODE_NAME:-node-a}-coder-2
+      NATS_NKEYS_SEED: /secrets/${NODE_NAME:-node-a}-coder-2.nk
+      MODEL_CODER: ${MODEL_CODER_2:-qwen4-35b-a3b-q4km-strata-q4lite}
       HARNESS_CODER: ${HARNESS_CODER:-inproc}
       PI_MODELS_FILE: /opt/pi/models.json
       PI_BASE_URL: ${INFERENCE_BASE_URL}
@@ -359,7 +367,7 @@ services:
       - ${HOME:-/root}/.pi/agent/models.json:/opt/pi/models.json:ro
       - ${HOME:-/root}/.ssh:/tmp/.ssh:ro
       - ${HOME:-/root}/ai_models:/workspace/ai_models:ro
-      - ./secrets/${NODE_NAME:-node-a}-coder-swift.nk:/secrets/${NODE_NAME:-node-a}-coder-swift.nk:ro
+      - ./secrets/${NODE_NAME:-node-a}-coder-2.nk:/secrets/${NODE_NAME:-node-a}-coder-2.nk:ro
     depends_on:
       nats:
         condition: service_healthy

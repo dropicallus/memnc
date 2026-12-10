@@ -1299,13 +1299,46 @@ class Worker:
         # The layout note must name the directory the harness actually runs in.
         # With a worktree sandbox that is the checkout, not workspace_root;
         # pointing the model at workspace_root made it write outside the diff.
+        # The planner also writes absolute paths ("<workspace_root>/x.py") into
+        # steps, and the model follows them; rebind those to the checkout or the
+        # worktree diff stays empty and the ship gate fails every harness run.
+        root = str(self.settings.workspace_root)
+        if str(workspace) != root:
+            prompt = prompt.replace(root, str(workspace))
         prompt = with_layout_note(prompt, str(workspace))
+        # Diagnosis of the "harness ran, wrote nothing" class of failures: the
+        # prompt and the harness verdict are otherwise invisible in the worker
+        # log, so a green harness plus an empty diff cannot be told apart from a
+        # model that never called a tool.
+        log.info(
+            "harness prompt",
+            extra={
+                "harness": harness_name,
+                "workspace": str(workspace),
+                "prompt_chars": len(prompt),
+                "prompt_sha": hashlib.sha256(prompt.encode()).hexdigest()[:12],
+                "prompt_head": prompt[:400],
+            },
+        )
         try:
             result = await harness.run(prompt, workspace, timeout_s=self.settings.coder_timeout_s)
         except Exception as exc:  # noqa: BLE001
             if task is not None:
                 await task.close()
             return ResultPayload(ok=False, error=f"harness error: {exc}")
+        log.info(
+            "harness result",
+            extra={
+                "harness": harness_name,
+                "ok": result.ok,
+                "exit_code": getattr(result, "exit_code", None),
+                "tool_steps": result.tool_events,
+                "error": (result.error or "")[:300],
+                "summary": (result.summary or "")[:300],
+                "files": sorted(getattr(result, "files", None) or {})[:20] or None,
+            },
+        )
+
         if not result.ok:
             if task is not None:
                 await task.close()
@@ -1316,6 +1349,20 @@ class Worker:
             )
         changed = result.files if result.files is not None else await changed_file_contents(
             workspace, max_bytes=self.settings.max_artifact_bytes
+        )
+        try:
+            _status = ", ".join(sorted(p.name for p in Path(workspace).iterdir())[:25])
+        except OSError as exc:
+            _status = f"listdir error: {exc}"
+        log.info(
+            "harness harvest",
+            extra={
+                "workspace": str(workspace),
+                "repo": str(getattr(task, "repo", None)),
+                "diff_chars": len(getattr(result, "diff", "") or ""),
+                "changed": sorted(changed)[:20],
+                "workspace_entries": _status[:600],
+            },
         )
         errors = python_syntax_errors(changed)
         if errors:

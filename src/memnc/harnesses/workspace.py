@@ -18,16 +18,68 @@ def _is_git_repo(workspace: Path) -> bool:
     return (workspace / ".git").exists()
 
 
+def _git_env() -> dict[str, str]:
+    """Environment for git subprocesses: drop the caller's repo context.
+
+    When memnc itself runs from a git hook (``git commit``) the environment
+    carries ``GIT_DIR``/``GIT_INDEX_FILE``/``GIT_WORK_TREE`` pointing at the
+    *outer* repository. Inheriting those makes every ``git`` call in a task
+    workspace inspect the wrong repo and report "nothing changed".
+    """
+    inherited = {
+        "GIT_DIR",
+        "GIT_WORK_TREE",
+        "GIT_INDEX_FILE",
+        "GIT_OBJECT_DIRECTORY",
+        "GIT_ALTERNATE_OBJECT_DIRECTORIES",
+        "GIT_COMMON_DIR",
+        "GIT_PREFIX",
+    }
+    return {k: v for k, v in os.environ.items() if k not in inherited}
+
+
 async def _git(*args: str, cwd: Path) -> str:
     proc = await asyncio.create_subprocess_exec(
         "git",
         *args,
         cwd=str(cwd),
+        env=_git_env(),
         stdout=asyncio.subprocess.PIPE,
         stderr=asyncio.subprocess.DEVNULL,
     )
     stdout, _ = await asyncio.wait_for(proc.communicate(), timeout=_GIT_TIMEOUT_S)
     return stdout.decode(errors="replace")
+
+
+async def _changed_names(workspace: Path) -> list[str]:
+    """Files that differ from HEAD: staged, unstaged and untracked.
+
+    ``git add -N`` makes untracked files visible to ``git diff``. A concurrent
+    ``index.lock`` (git hooks, parallel test runs) can make that fail, so an
+    empty/failed diff falls back to ``git status --porcelain`` instead of
+    reporting "nothing changed" and tripping the artifact gate.
+    """
+    for _attempt in range(2):
+        try:
+            await _git("add", "-N", ".", cwd=workspace)
+            diff = await _git("diff", "--name-only", cwd=workspace)
+        except (TimeoutError, FileNotFoundError, OSError):
+            diff = ""
+        if diff.strip():
+            return [line.strip() for line in diff.splitlines() if line.strip()]
+        try:
+            status = await _git("status", "--porcelain", "-uall", cwd=workspace)
+        except (TimeoutError, FileNotFoundError, OSError):
+            return []
+        found: list[str] = []
+        for line in status.splitlines():
+            entry = line[3:].strip()
+            if " -> " in entry:
+                entry = entry.split(" -> ", 1)[1]
+            if entry:
+                found.append(entry.strip('"'))
+        return found
+    return []
 
 
 async def changed_file_contents(
@@ -42,14 +94,9 @@ async def changed_file_contents(
     """
     if not _is_git_repo(workspace):
         return {}
-    try:
-        await _git("add", "-N", ".", cwd=workspace)
-        names = await _git("diff", "--name-only", cwd=workspace)
-    except (TimeoutError, FileNotFoundError, OSError):
-        return {}
+    names = await _changed_names(workspace)
     changed: dict[str, str] = {}
-    for line in names.splitlines():
-        rel = line.strip()
+    for rel in names:
         if not rel or ".." in rel or rel.startswith("/"):
             continue
         path = workspace / rel
@@ -96,6 +143,73 @@ async def workspace_diff(workspace: Path) -> str:
         return await _git("diff", cwd=workspace)
     except (TimeoutError, FileNotFoundError, OSError):
         return ""
+
+
+async def head_commit(workspace: Path) -> str | None:
+    """Current HEAD of ``workspace`` — the base a harness run must diff against."""
+    if not _is_git_repo(workspace):
+        return None
+    try:
+        out = await _git("rev-parse", "HEAD", cwd=workspace)
+    except (TimeoutError, FileNotFoundError, OSError):
+        return None
+    return out.strip() or None
+
+
+# Generated while a harness runs (pytest, coverage, bytecode); never artifacts.
+_ARTIFACT_NOISE = {
+    ".coverage",
+    ".pytest_cache",
+    "htmlcov",
+    "coverage.xml",
+    ".mypy_cache",
+    ".ruff_cache",
+}
+
+
+def _is_artifact_path(rel: str) -> bool:
+    parts = rel.split("/")
+    if any(part in IGNORED_DIRS or part in _ARTIFACT_NOISE for part in parts):
+        return False
+    return bool(rel.strip()) and ".." not in rel and not rel.startswith("/")
+
+
+async def workspace_changes(
+    workspace: Path, base: str | None, max_bytes: int = 1_000_000
+) -> tuple[str, dict[str, str]]:
+    """Diff and changed-file contents of ``workspace`` relative to ``base``.
+
+    A harness that commits its work (pi does) leaves a clean working tree, so a
+    plain ``git diff`` reports nothing. Diffing against the commit HEAD pointed
+    at before the run covers commits AND uncommitted edits AND untracked files.
+    """
+    if base is None or not _is_git_repo(workspace):
+        return "", {}
+    try:
+        # Stage everything so untracked files show up in the tree diff; the
+        # workspace is ephemeral, so staging costs nothing.
+        await _git("add", "-A", ".", cwd=workspace)
+        diff = await _git("diff", base, cwd=workspace)
+        names = await _git("diff", "--name-only", base, cwd=workspace)
+    except (TimeoutError, FileNotFoundError, OSError):
+        return "", {}
+    rows = [line.strip() for line in names.splitlines() if line.strip()]
+    if not rows:
+        # No commit and no staged edit seen from ``base``: fall back to the
+        # working tree so a plain (non-committing) harness still ships files.
+        rows = await _changed_names(workspace)
+    changed: dict[str, str] = {}
+    for rel in rows:
+        if not _is_artifact_path(rel):
+            continue
+        try:
+            path = workspace / rel
+            if not path.is_file():
+                continue
+            changed[rel] = path.read_bytes()[:max_bytes].decode(errors="replace")
+        except OSError:
+            continue
+    return diff, changed
 
 
 # --- filesystem snapshots -------------------------------------------------

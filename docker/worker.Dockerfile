@@ -10,7 +10,7 @@ WORKDIR /app
 COPY pyproject.toml README.md ./
 COPY src ./src
 
-RUN pip install --no-cache-dir . \
+RUN pip install --no-cache-dir . pytest pytest-asyncio \
     && groupadd -g 10001 mesh \
     && useradd -u 10001 -g 10001 -s /usr/sbin/nologin mesh \
     && mkdir -p /workspace \

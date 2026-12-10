@@ -1,12 +1,13 @@
 # Test report: hello_pi
 
-- Command: `python -m pytest test_hello_pi.py -q` (run from the repository root)
+- Command: `python -m pytest test_hello_pi.py -v` (run from `/workspace`)
 - Exit status: 0
-- Summary: `4 passed, 1 warning in 0.02s`
-
-The warning is an unrelated `PytestConfigWarning: Unknown config option: asyncio_mode`
-from the project's pytest configuration (pytest-asyncio is not installed in this
-environment). All 4 tests in `test_hello_pi.py` passed.
-
-Note: the repository's `.venv` had dangling symlinks (broken interpreter), so pytest
-was installed via `pip install pytest` into the system environment for this run.
+- Result: **4 passed, 1 warning in 0.01s** (pytest 9.2.0, Python 3.12.16)
+  - `test_add_positive_ints` PASSED
+  - `test_add_negative_ints` PASSED
+  - `test_add_zero` PASSED
+  - `test_add_floats` PASSED
+- Artifacts verified with `python -m py_compile hello_pi.py test_hello_pi.py` (both compile cleanly).
+- The single warning is an unrelated `PytestConfigWarning: Unknown config option: asyncio_mode`
+  from the project's pytest configuration (pytest-asyncio is not installed in this
+  environment). It does not affect the tests.

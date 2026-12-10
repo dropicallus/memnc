@@ -54,6 +54,46 @@ class _Harness:
         return SimpleNamespace(ok=True, error="", summary="wrote file", files=None, tool_events=4)
 
 
+def test_plan_absolute_paths_are_rebound_to_worktree(
+    repo: Path, tmp_path: Path, monkeypatch
+) -> None:
+    """Planner steps name "<workspace_root>/x.py"; the harness must be sent the checkout."""
+    seen: list[Path] = []
+    prompts: list[str] = []
+    monkeypatch.setattr(worker_mod, "get_harness", lambda name, model: _Harness(seen, prompts))
+    flat = tmp_path / "flat"
+    flat.mkdir()
+    fake = SimpleNamespace(
+        settings=SimpleNamespace(
+            worktree_sandbox=True,
+            worktree_repo_root=repo,
+            workspace_root=flat,
+            coder_timeout_s=5,
+            max_artifact_bytes=200_000,
+            harness_coder="pi",
+            discuss_models=[],
+            judge_model="",
+        ),
+        backend=None,
+        tools=None,
+        _message_tuple=staticmethod(lambda envelope: None),
+        _role_tools=lambda role: [],
+    )
+    payload = {
+        "task": "Create hello_pi.py",
+        "plan": {"plan": [{"step": 1, "description": f"Create {flat}/hello_pi.py"}]},
+    }
+    env = Envelope(
+        task_id="t2", trace_id="tr2", kind=Kind.COMMAND, role=Role.CODER, payload=payload
+    )
+    res = asyncio.run(Worker._run_harness(fake, env, Role.CODER, "m", "pi"))
+
+    assert res.ok, res.error
+    assert str(flat) not in prompts[0], "plan paths must not point at the shared checkout"
+    assert f"{seen[0]}/hello_pi.py" in prompts[0]
+    assert res.artifact_sizes, "harness artifacts must be stamped like the tool loop"
+
+
 def test_harness_runs_in_worktree(repo: Path, tmp_path: Path, monkeypatch) -> None:
     seen: list[Path] = []
     prompts: list[str] = []
@@ -86,3 +126,26 @@ def test_harness_runs_in_worktree(repo: Path, tmp_path: Path, monkeypatch) -> No
     assert _sh("git", "ls-files", "harness_out.py", cwd=repo) == "harness_out.py"
     assert (flat / "harness_out.py").exists() is False
     assert "mtree-" not in _sh("git", "worktree", "list", cwd=repo)
+
+
+def test_workspace_changes_sees_committed_work(repo: Path) -> None:
+    """A harness that commits (pi does) must still yield its files.
+
+    Regression: the harvest diffed the working tree only, so a clean tree after
+    a commit looked like "no artifacts" and the ship gate rejected real work.
+    """
+    from memnc.harnesses.workspace import head_commit, workspace_changes
+
+    base = asyncio.run(head_commit(repo))
+    assert base
+    (repo / "hello.py").write_text("def add(a, b):\n    return a + b\n")
+    (repo / ".coverage").write_text("noise")
+    _sh("git", "add", "-A", cwd=repo)
+    _sh("git", "commit", "-m", "harness work", cwd=repo)
+
+    diff, files = asyncio.run(workspace_changes(repo, base))
+
+    assert "hello.py" in files
+    assert files["hello.py"].startswith("def add")
+    assert "hello.py" in diff
+    assert ".coverage" not in files, "test/coverage noise is not an artifact"

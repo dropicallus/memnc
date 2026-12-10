@@ -17,11 +17,12 @@ import json
 import os
 import shutil
 import signal
+import tempfile
 from pathlib import Path
 
 from ..mcp.tools_shell import harness_env
 from . import HarnessCaps, HarnessResult, register
-from .workspace import workspace_diff
+from .workspace import head_commit, workspace_changes, workspace_diff
 
 DEFAULT_TIMEOUT_S = 900
 
@@ -163,12 +164,42 @@ class PiHarness:
             return self.model
         return f"{providers[0]}/{self.model}" if len(providers) == 1 else self.model
 
+    def _known_models(self) -> set[str]:
+        """Qualified ids the pi models file declares (empty when unreadable)."""
+        cfg = ensure_models_config()
+        if cfg is None:
+            return set()
+        try:
+            providers = json.loads(cfg.read_text()).get("providers") or {}
+        except (OSError, ValueError):
+            return set()
+        known: set[str] = set()
+        for name, spec in providers.items():
+            for entry in (spec or {}).get("models") or []:
+                model_id = entry.get("id") if isinstance(entry, dict) else None
+                if model_id:
+                    known.add(f"{name}/{model_id}")
+        return known
+
     async def run(
         self, prompt: str, workspace: Path, *, timeout_s: int = DEFAULT_TIMEOUT_S
     ) -> HarnessResult:
         workspace = Path(workspace)
         workspace.mkdir(parents=True, exist_ok=True)
         ensure_models_config()
+        base = await head_commit(workspace)
+        qualified = self._qualified_model()
+        # pi answers an unknown --model with its whole usage text on stderr and
+        # exit 1; checking the models file turns that into one actionable line.
+        known = self._known_models()
+        if known and qualified not in known:
+            return HarnessResult(
+                ok=False,
+                error=(
+                    f"model {qualified!r} is not declared in the pi models file "
+                    f"(available: {', '.join(sorted(known))})"
+                ),
+            )
         cmd = [
             self.pi_bin,
             "-p",
@@ -178,7 +209,7 @@ class PiHarness:
             # saved session would also pollute the workspace diff.
             "--no-session",
             "--model",
-            self._qualified_model(),
+            qualified,
             *self.extra_args,
             prompt,
         ]
@@ -210,7 +241,20 @@ class PiHarness:
         parsed = parse_events(stdout.decode(errors="replace"))
         stderr_tail = stderr.decode(errors="replace").strip().splitlines()
         error = "; ".join(parsed["errors"]) or (stderr_tail[-1] if stderr_tail else None)
-        diff = await self._git_diff(workspace)
+        diff, files = await workspace_changes(workspace, base)
+        if not diff:
+            # No usable base (not a git repo): fall back to the working tree.
+            diff = await self._git_diff(workspace)
+            files = None
+        # Keep the raw event stream of every run: the model's own summary claims
+        # work it may never have done ("created the files, pytest passed"), so
+        # the event stream is the only honest record of which tools ran where.
+        try:
+            Path(tempfile.gettempdir(), "pi-last.jsonl").write_text(
+                stdout.decode(errors="replace")[-400_000:]
+            )
+        except OSError:
+            pass
         ok = proc.returncode == 0 and parsed["settled"] and not parsed["errors"]
         return HarnessResult(
             ok=ok,
@@ -219,6 +263,7 @@ class PiHarness:
             tool_events=parsed["tool_events"],
             exit_code=proc.returncode,
             error=error,
+            files=files,
         )
 
     @staticmethod

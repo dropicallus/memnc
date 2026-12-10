@@ -20,6 +20,8 @@ SYSTEM_PROMPTS: dict[Role, str] = {
         "You are the PLANNER in a multi-agent software engineering mesh. "
         "Decompose the task into a short, ordered, actionable plan. "
         "Name the files that must be created or modified. Do not write code. "
+        "Name every file relative to the repository root and never include an "
+        "absolute path: the coder may run in a separate checkout. "
         "BUDGET: use at most 3 tool calls, then answer with the plan. Read at "
         "most 200 lines per read_file call and never scan the whole repository; "
         "if something is still unclear, state a reasonable assumption in the "

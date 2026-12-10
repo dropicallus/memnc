@@ -38,6 +38,10 @@ def artifact_gate(payload: ResultPayload, min_lines: int, min_files: int) -> Res
     """
     sizes = payload.artifact_sizes or {}
     lines = payload.artifact_lines or {}
+    # A failed step keeps its own reason: overwriting it with #116 hid the real
+    # cause (e.g. "harness 'pi' not configured") from the retry prompt.
+    if not payload.ok:
+        return payload
     # Ship-gate fix (#116): a coder that claims no artifacts at all must fail
     # mechanically instead of passing vacuously. A coding step that produced
     # nothing is not a deliverable even if min_files is 0.
