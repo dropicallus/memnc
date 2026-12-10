@@ -11,3 +11,12 @@
 - The single warning is an unrelated `PytestConfigWarning: Unknown config option: asyncio_mode`
   from the project's pytest configuration (pytest-asyncio is not installed in this
   environment). It does not affect the tests.
+## pytest run: test_hello_pi.py
+
+```
+$ python -m pytest test_hello_pi.py -q
+....                                                                     [100%]
+4 passed in 0.01s
+```
+
+Result: 4 passed, exit status 0.
