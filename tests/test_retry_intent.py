@@ -233,6 +233,7 @@ def test_set_my_commands_posts_payload():
     obs.run_events = noop  # type: ignore[method-assign]
     obs.run_commands = noop  # type: ignore[method-assign]
     obs.run_roster = noop  # type: ignore[method-assign]
+    obs.run_park_alerts = noop  # type: ignore[method-assign]
     asyncio.run(obs.run())  # must not raise
 
 
