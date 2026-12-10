@@ -1,5 +1,7 @@
 """Pytest tests for hello_pi.add."""
 
+import pytest
+
 from hello_pi import add
 
 
@@ -19,5 +21,5 @@ def test_add_zero():
 
 
 def test_add_floats():
-    assert add(0.1, 0.2) == 0.30000000000000004
+    assert add(0.1, 0.2) == pytest.approx(0.3)
     assert add(1.5, 2.5) == 4.0
