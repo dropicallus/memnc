@@ -14,6 +14,11 @@ x-mesh-env: &mesh-env
   # the real tree instead of an empty directory.
   WORKTREE_SANDBOX: ${WORKTREE_SANDBOX:-true}
   WORKTREE_REPO_ROOT: ${WORKTREE_REPO_ROOT:-/workspace}
+  # Cross-node handoff: the merged coder files travel through the NATS object
+  # store, so a critic/repair on another host reads the same bytes. The bucket
+  # name must match the ACL in secrets/nats.conf ($O.>).
+  ARTIFACT_TRANSFER: ${ARTIFACT_TRANSFER:-true}
+  ARTIFACT_BUCKET: ${ARTIFACT_BUCKET:-memnc-artifacts}
   GIT_AUTHOR_NAME: ${GIT_AUTHOR_NAME:-memnc-bot}
   GIT_AUTHOR_EMAIL: ${GIT_AUTHOR_EMAIL:-memnc-bot@localhost}
   GIT_COMMITTER_NAME: ${GIT_COMMITTER_NAME:-memnc-bot}

@@ -72,9 +72,7 @@ def _user_block(pub: str, pubs: list[str], subs: list[str], deny: list[str] = ()
     return (
         "    {\n"
         f"      nkey: {pub!r}\n"
-        "      permissions: {\n"
-        + publish
-        + "        subscribe: [" + sub_list + "\n        ]\n"
+        "      permissions: {\n" + publish + "        subscribe: [" + sub_list + "\n        ]\n"
         "      }\n"
         "    },"
     )
@@ -83,6 +81,7 @@ def _user_block(pub: str, pubs: list[str], subs: list[str], deny: list[str] = ()
 _ORCH_PUB = [
     "mesh.>",  # the orchestrator drives the protocol subjects
     "$JS.>",
+    "$O.>",  # object store chunks: cross-node task artifact transfer
     "$KV.*.>",  # KV puts publish to $KV.<bucket>.<key>
     "$kv.*.>",
     "_INBOX.>",  # request/reply answers go to the caller's inbox
@@ -95,21 +94,22 @@ _OP_PUB = [
     "mesh.control",
     "mesh.ledger",
     "$JS.>",  # KV reads go through the JS API
+    "$O.>",  # object store chunks: cross-node task artifact transfer
     "_INBOX.>",
     "$KV.*.>",
-        "$kv.*.>",
+    "$kv.*.>",
 ]
 _OP_SUB = [
     "mesh.task.*.events",
     "_INBOX.>",
     "$KV.>",
-        "$kv.>",
+    "$kv.>",
 ]
 _ORCH_SUB = [
     "mesh.>",
     "mem.>",
     "$KV.>",
-        "$kv.>",
+    "$kv.>",
     "_INBOX.>",
 ]
 
@@ -162,6 +162,7 @@ def _node_pubs(node: str) -> list[str]:
         "mem.agent.*.work",  # agent inbox replies (agent_id unknown at config time)
         "_INBOX.>",  # request/reply answers go to the caller's inbox
         "$JS.>",  # JetStream API calls
+        "$O.>",  # object chunks: a worker publishes its task artifacts
         "$KV.*.>",
         "$kv.*.>",  # KV publishes go to $KV.<bucket>.<key>, not $JS.API
     ]
@@ -196,9 +197,7 @@ def generate_config(
     entries.append(_user_block(op_pub, _OP_PUB, _OP_SUB))
     for node in nodes:
         _, pub = _generate_user_nkey(secrets_dir, node, rotate)
-        entries.append(
-            _user_block(pub, _node_pubs(node), _node_subs(node), deny=_NODE_DENY)
-        )
+        entries.append(_user_block(pub, _node_pubs(node), _node_subs(node), deny=_NODE_DENY))
     # Trim the trailing comma off the last entry.
     entries[-1] = entries[-1].rstrip(",")
 

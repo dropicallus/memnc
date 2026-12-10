@@ -215,11 +215,7 @@ async def fetch_model_sizes(base_url: str) -> dict[str, int]:
             f"{base_url.rstrip('/')}/api/tags", timeout=5
         ) as resp:
             data = _json.loads(resp.read())
-        return {
-            m["name"]: int(m.get("size", 0))
-            for m in data.get("models", [])
-            if m.get("size")
-        }
+        return {m["name"]: int(m.get("size", 0)) for m in data.get("models", []) if m.get("size")}
 
     try:
         return await asyncio.to_thread(_fetch)
@@ -399,9 +395,7 @@ def max_tool_steps_for(
     """
     name = role.value if isinstance(role, Role) else str(role)
     seed = (
-        settings.planner_max_tool_steps
-        if name == Role.PLANNER.value
-        else settings.max_tool_steps
+        settings.planner_max_tool_steps if name == Role.PLANNER.value else settings.max_tool_steps
     )
     if not settings.adaptive_budgets:
         return seed
@@ -692,10 +686,7 @@ class Worker:
                 return
             from memnc.vram_probe import fetch_loaded_models
 
-            loaded = {
-                e["model"]: e.get("vram_mb", 0.0)
-                for e in fetch_loaded_models(base_url)
-            }
+            loaded = {e["model"]: e.get("vram_mb", 0.0) for e in fetch_loaded_models(base_url)}
             vram_bytes = loaded.get(model, 0.0) * 2**20
             if rest_split(vram_bytes, size):
                 log.warning(
@@ -963,12 +954,24 @@ class Worker:
             )
             await message.ack()
             return
+        # Cross-node artifact transfer: commands may land on a host that never
+        # saw the coder's checkout. Import the newest published revision before
+        # this role reads the workspace, otherwise a critic rejects work that
+        # exists — just not here.
+        if getattr(self.settings, "artifact_transfer", False):
+            try:
+                await self.bus.import_artifacts(
+                    envelope.task_id, Path(self.settings.workspace_root)
+                )
+            except Exception as exc:  # noqa: BLE001 - never block a step on transfer
+                log.warning(
+                    "artifact import failed",
+                    extra={"task_id": envelope.task_id, "error": str(exc)},
+                )
         # T7: planner allocation gate — a command with an alloc claim is for
         # the claimed node only, unless the claimed model is loaded here.
         alloc = envelope.payload.get("alloc") or None
-        if alloc and alloc.get("node") and not self.settings.node_name.startswith(
-            alloc["node"]
-        ):
+        if alloc and alloc.get("node") and not self.settings.node_name.startswith(alloc["node"]):
             model = envelope.payload.get("model_override") or snapshot.needs.model
             if not (model and model in self._loaded_models):
                 await self._retry_or_dead_letter(
@@ -1114,9 +1117,7 @@ class Worker:
         """Learned (or config) timeout for one role, in seconds."""
         return float(self._budget_for(role).timeout_s)
 
-    def _record_budget_outcome(
-        self, envelope: Envelope, result: ResultPayload
-    ) -> None:
+    def _record_budget_outcome(self, envelope: Envelope, result: ResultPayload) -> None:
         """Feed one observed run outcome back into the learned budget.
 
         Only enables when adaptive budgets are on; consult runs are skipped
@@ -1194,9 +1195,7 @@ class Worker:
         # M11: agents as submitters — every role may throw sub-tasks back
         # into the mesh (bounded by max_submit_depth in the orchestrator).
         tools.append(MESH_SUBMIT_TOOL)
-        user_prompt = build_user_prompt(
-            role, envelope.payload or {}, self._message_tuple(envelope)
-        )
+        user_prompt = build_user_prompt(role, envelope.payload or {}, self._message_tuple(envelope))
         user_prompt = with_layout_note(user_prompt, str(self.settings.workspace_root))
         # SIM self-improvement loop (arXiv 2611.18856): feed the measured
         # outcome of past edit-groups so failures are not repeated. The planner
@@ -1450,8 +1449,10 @@ class Worker:
                 error=result.error or f"harness {harness_name} failed",
                 tool_steps=result.tool_events,
             )
-        changed = result.files if result.files is not None else await changed_file_contents(
-            workspace, max_bytes=self.settings.max_artifact_bytes
+        changed = (
+            result.files
+            if result.files is not None
+            else await changed_file_contents(workspace, max_bytes=self.settings.max_artifact_bytes)
         )
         try:
             _status = ", ".join(sorted(p.name for p in Path(workspace).iterdir())[:25])
@@ -1496,6 +1497,25 @@ class Worker:
                     error=f"task commit {commit} not reachable from {root} HEAD",
                     tool_steps=result.tool_events,
                 )
+            # Cross-node handoff: the merged files exist only in this node's
+            # checkout. Publish them through the mesh object store so a critic
+            # or repair step on another host inspects the same bytes.
+            if getattr(self.settings, "artifact_transfer", False):
+                try:
+                    await self.bus.publish_artifacts(
+                        envelope.task_id,
+                        int(getattr(envelope, "attempt", 0) or 0),
+                        changed,
+                        {
+                            "node": self.settings.node_name,
+                            "commit": str(commit or "")[:12],
+                        },
+                    )
+                except Exception as exc:  # noqa: BLE001 - transfer must not fail the task
+                    log.warning(
+                        "artifact publish failed",
+                        extra={"task_id": envelope.task_id, "error": str(exc)},
+                    )
         output = CoderOutput(
             summary=result.summary,
             files=[FileArtifact(path=path, content=content) for path, content in changed.items()],
@@ -1563,7 +1583,10 @@ class Worker:
                 extra={"task_id": envelope.task_id, "tool": name, "role": str(envelope.role)},
             )
             return json.dumps(
-                {"ok": False, "error": f"tool {name!r} is not allowed for role {envelope.role or 'unknown'}"}
+                {
+                    "ok": False,
+                    "error": f"tool {name!r} is not allowed for role {envelope.role or 'unknown'}",
+                }
             )
         # M11: mesh_submit is a built-in (no MCP needed) — intercept first.
         if name == "mesh_submit":
@@ -1904,9 +1927,7 @@ class Worker:
         """
         self._model_fault_until = time.time() + self.settings.model_fault_cooldown_s
         reason = f"model fault: {result.error or 'unknown'}"
-        released = await self.bus.release_claim(
-            snapshot.task_id, reason, role=role
-        )
+        released = await self.bus.release_claim(snapshot.task_id, reason, role=role)
         log.warning(
             "model fault recycles claim",
             extra={
@@ -1951,7 +1972,11 @@ class Worker:
                 question = snapshot.question_output(envelope.role)
                 if question:
                     event = Event("ask", reason=question, role=envelope.role)
-                elif envelope.role is Role.PLANNER and snapshot.plan is not None and snapshot.plan.noop:
+                elif (
+                    envelope.role is Role.PLANNER
+                    and snapshot.plan is not None
+                    and snapshot.plan.noop
+                ):
                     event = Event(
                         "noop",
                         ok=True,
@@ -1982,13 +2007,16 @@ class Worker:
                     )
                     # Coder: propose retirement once its rejection streak
                     # reaches the threshold (T7).
-                    if rejected and should_propose_retirement(coder_rep, self.settings.retire_threshold):
+                    if rejected and should_propose_retirement(
+                        coder_rep, self.settings.retire_threshold
+                    ):
                         await self._propose_retirement(coder_model, coder_rep)
                     # Critic (roadmap #3): a critic whose verdicts keep being
                     # overturned is itself unreliable; separate it once its
                     # streak reaches the threshold.
-                    if critic_rep.critic_streak >= self.settings.retire_threshold and should_separate_critic(
-                        critic_rep, self.settings.retire_threshold
+                    if (
+                        critic_rep.critic_streak >= self.settings.retire_threshold
+                        and should_separate_critic(critic_rep, self.settings.retire_threshold)
                     ):
                         await self._propose_retirement(critic_model, critic_rep)
                 except Exception:  # noqa: BLE001 - reputation is best effort
@@ -2067,9 +2095,7 @@ class Worker:
             return Event("result", ok=False, reason="self-critique stored no verdict")
         # T7: same reputation path as a claimed critic verdict.
         try:
-            rep = await self.bus.record_reputation(
-                self.settings.model_coder, critique.approved
-            )
+            rep = await self.bus.record_reputation(self.settings.model_coder, critique.approved)
             if should_propose_retirement(rep, self.settings.retire_threshold):
                 await self._propose_retirement(self.settings.model_coder, rep)
         except Exception:  # noqa: BLE001 - reputation is best effort
@@ -2253,16 +2279,11 @@ class Worker:
         tail = (joined or "")[-1500:]
         log.info("positive test gate exit=%s for %s", proc.returncode, targets)
         if proc.returncode == 0:
-            critique.summary = (
-                "[test-gate] pytest passed for changed modules.\n"
-                + tail
-            )
+            critique.summary = "[test-gate] pytest passed for changed modules.\n" + tail
             return
         # Real failure overrides the approval, mirroring the verify-gate.
         critique.approved = False
-        critique.summary = (
-            "[test-gate] covering pytest FAILED; approval overridden.\n" + tail
-        )
+        critique.summary = "[test-gate] covering pytest FAILED; approval overridden.\n" + tail
         critique.issues = [
             CriticIssue(
                 severity="blocker",

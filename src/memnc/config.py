@@ -270,6 +270,12 @@ class Settings(BaseSettings):
     max_reaps: int = 6
     apply_artifacts: bool = True
     max_artifact_bytes: int = 200_000
+    # Cross-node artifact transfer: the node that harvested a task publishes
+    # the changed files into a NATS object store; every other node imports the
+    # newest revision before running its step, so a critic never inspects an
+    # empty checkout while the coder's work sits on a different host.
+    artifact_transfer: bool = True
+    artifact_bucket: str = "memnc-artifacts"
 
     # M11: agents as submitters + ledger-based self-claiming
     # max_submit_depth = how deep agent-initiated resubmissions may nest

@@ -3,10 +3,12 @@
 from __future__ import annotations
 
 import asyncio
+import hashlib
 import json
 import logging
 import os
 import time
+from pathlib import Path
 
 import nats
 from nats.aio.client import Client as NATSClient
@@ -17,6 +19,8 @@ from nats.js.api import (
     ConsumerConfig,
     DeliverPolicy,
     KeyValueConfig,
+    ObjectMeta,
+    ObjectStoreConfig,
     RetentionPolicy,
     StreamConfig,
 )
@@ -30,6 +34,7 @@ from nats.js.errors import (
 from . import acl
 from .capacity import Phase, Profile
 from .config import Settings
+from .fsutil import atomic_write, safe_path
 from .observations import OBSERVATIONS_BUCKET, TaskObservation
 from .pheromone import PheromoneStore
 from .revocation import (
@@ -90,6 +95,10 @@ REGISTRY_TTL = 120  # seconds
 
 log = logging.getLogger(__name__)
 
+# Object-store payload cap for one task revision (the artifact set, not one
+# file: individual files are already capped by max_artifact_bytes).
+ARTIFACT_MAX_BYTES = 8_000_000
+
 
 def _profile_to_json(profile: Profile) -> bytes:
     """Capacity profiles cross the bus as JSON; the dataclass stays bus-free."""
@@ -132,6 +141,7 @@ class Bus:
         self._observations = None
         self._pheromones = None
         self._revocations = None
+        self._artifacts = None
 
     # -- lifecycle ---------------------------------------------------------
     async def connect(self, attempts: int = 20) -> None:
@@ -255,6 +265,133 @@ class Bus:
                 )
             )
             log.info("created KV bucket %s", self.settings.kv_bucket)
+
+    # -- cross-node artifact transfer --------------------------------------
+    async def ensure_artifacts(self) -> None:
+        """Ensure the artifact object store exists (idempotent)."""
+        if self._artifacts is not None:
+            return
+        assert self.js is not None
+        bucket = self.settings.artifact_bucket
+        try:
+            self._artifacts = await self.js.object_store(bucket)
+        except NotFoundError:
+            # nats-py overwrites config.bucket with the positional value, so
+            # the bucket must be passed twice or it becomes None.
+            self._artifacts = await self.js.create_object_store(
+                bucket,
+                config=ObjectStoreConfig(
+                    bucket=bucket,
+                    description="memnc task artifacts shared across nodes",
+                    replicas=self.settings.nats_kv_replicas,
+                ),
+            )
+            log.info("created object store %s", bucket)
+
+    async def publish_artifacts(
+        self,
+        task_id: str,
+        rev: int,
+        files: dict[str, str],
+        meta: dict[str, str] | None = None,
+    ) -> str | None:
+        """Publish one task revision's changed files to the mesh object store.
+
+        NATS already carries every command and result; the object store keeps
+        the bytes themselves, so a worker on another host can reconstruct what
+        the harvesting node merged without ssh or a shared filesystem.
+        """
+        if not self.settings.artifact_transfer or not files:
+            return None
+        body = json.dumps(
+            {"task_id": task_id, "rev": rev, "files": files, "meta": meta or {}},
+            ensure_ascii=False,
+            sort_keys=True,
+        ).encode()
+        if len(body) > ARTIFACT_MAX_BYTES:
+            log.warning(
+                "artifact set too large to publish",
+                extra={"task_id": task_id, "rev": rev, "bytes": len(body)},
+            )
+            return None
+        await self.ensure_artifacts()
+        assert self._artifacts is not None
+        name = f"{task_id}/rev-{rev:04d}.json"
+        await self._artifacts.put(
+            name,
+            body,
+            meta=ObjectMeta(
+                name=name,
+                description=f"memnc task {task_id} rev {rev}",
+                headers={
+                    "sha256": hashlib.sha256(body).hexdigest(),
+                    "task": task_id,
+                    "rev": str(rev),
+                    **{str(k): str(v) for k, v in (meta or {}).items()},
+                },
+            ),
+        )
+        log.info(
+            "published task artifacts",
+            extra={"task_id": task_id, "rev": rev, "object": name, "bytes": len(body)},
+        )
+        return name
+
+    async def latest_artifacts(self, task_id: str) -> dict | None:
+        """Return the newest published artifact set for ``task_id``."""
+        if not self.settings.artifact_transfer:
+            return None
+        await self.ensure_artifacts()
+        assert self._artifacts is not None
+        prefix = f"{task_id}/rev-"
+        names = sorted(
+            info.name for info in await self._artifacts.list() if info.name.startswith(prefix)
+        )
+        if not names:
+            return None
+        res = await self._artifacts.get(names[-1])
+        raw = res.data or b""
+        try:
+            data = json.loads(raw)
+        except (ValueError, TypeError):
+            log.warning("artifact object is not json", extra={"object": names[-1]})
+            return None
+        data["object"] = names[-1]
+        return data
+
+    async def import_artifacts(self, task_id: str, root, min_rev: int = -1) -> list[str]:
+        """Write the newest foreign artifacts into ``root`` (idempotent)."""
+        if not self.settings.artifact_transfer:
+            return []
+        data = await self.latest_artifacts(task_id)
+        if not data or int(data.get("rev", -1)) <= min_rev:
+            return []
+        files = data.get("files") or {}
+        written: list[str] = []
+        for path, content in files.items():
+            if not isinstance(path, str) or not isinstance(content, str):
+                continue
+            try:
+                target = safe_path(Path(root), path)
+                # Skip identical bytes: re-importing the same revision on every
+                # command must not churn mtimes or touch files needlessly.
+                if target.is_file():
+                    try:
+                        if target.read_text(encoding="utf-8", errors="replace") == content:
+                            continue
+                    except OSError:
+                        pass
+                atomic_write(target, content)
+            except (OSError, ValueError):
+                log.warning("skipped unsafe artifact path", extra={"path": path})
+                continue
+            written.append(path)
+        if written:
+            log.info(
+                "imported task artifacts",
+                extra={"task_id": task_id, "rev": data.get("rev"), "files": written[:20]},
+            )
+        return written
 
     # -- M7: capability registry -------------------------------------------
     async def ensure_registry(self) -> None:
@@ -527,7 +664,7 @@ class Bus:
         if verdict_rejected:
             coder_rep.rejections += 1
             coder_rep.consecutive_rejections += 1
-            critic_rep.rejections += 1                        # critic penalized too
+            critic_rep.rejections += 1  # critic penalized too
             critic_rep.critic_streak += 1
             critic_rep.unreliable += 1
         else:
@@ -613,9 +750,7 @@ class Bus:
         )
         await self.nc.publish(SUBJECT_MODEL_INTENT, envelope.model_dump_json().encode())
 
-    async def publish_shutdown(
-        self, *, node: str | None = None, reason: str = "control"
-    ) -> None:
+    async def publish_shutdown(self, *, node: str | None = None, reason: str = "control") -> None:
         """Broadcast a graceful-stop signal to workers (Q6).
 
         Published only by the orchestrator after a grant-checked control
@@ -807,8 +942,7 @@ class Bus:
             return 0
         return await self._pheromones.decay(rho)
 
-
-# -- 14.13 step 1: observation deposits (experience graph) --------------
+    # -- 14.13 step 1: observation deposits (experience graph) --------------
 
     async def ensure_observations(self) -> None:
         """Ensure the observation KV bucket exists (history keeps corrections)."""
