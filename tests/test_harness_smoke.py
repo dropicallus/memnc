@@ -24,6 +24,7 @@ import asyncio
 import json
 import subprocess
 import sys
+import tempfile
 from pathlib import Path
 
 from memnc import cli
@@ -84,7 +85,9 @@ class FakeSmokeSlowHarness:
         self.model = model
 
     async def run(self, prompt: str, workspace, *, timeout_s: int = 600) -> HarnessResult:
-        await asyncio.sleep(30)
+        # Sleep far beyond the 1s budget used in the test so the timeout fires
+        # deterministically even on a heavily loaded runner.
+        await asyncio.sleep(60)
         return HarnessResult(ok=True, summary="too late")
 
 
@@ -125,6 +128,36 @@ def test_harness_smoke_success(capsys):
     assert data["tool_steps"] == 2
     assert data["error"] is None
     assert isinstance(data["duration_s"], (int, float)) and data["duration_s"] >= 0
+
+
+def test_harness_smoke_success_workspace_is_temp_and_cleaned(capsys):
+    """The workspace handed to the harness is a throwaway temp dir, cleaned up.
+
+    A single capture harness records the workspace path it sees; after the
+    command returns the directory must be gone (cmd_harness_smoke wraps the
+    run in tempfile.TemporaryDirectory).
+    """
+    seen: list[Path] = []
+
+    class CapturingHarness(FakeHarness):
+        name = "fake-smoke-capture"
+
+        async def run(self, prompt, workspace, *, timeout_s=600):
+            seen.append(Path(str(workspace)))
+            return await super().run(prompt, workspace, timeout_s=timeout_s)
+
+    register(CapturingHarness)
+    try:
+        rc = asyncio.run(cli.cmd_harness_smoke(_ns("fake-smoke-capture"), _FakeSettings()))
+    finally:
+        _REGISTRY.pop("fake-smoke-capture", None)
+
+    assert rc == 0
+    _report(capsys)
+    assert len(seen) == 1
+    workspace = seen[0]
+    assert workspace.is_relative_to(Path(tempfile.gettempdir()))
+    assert not workspace.exists(), f"temp workspace not cleaned up: {workspace}"
 
 
 def test_harness_smoke_failure_exception(capsys):
