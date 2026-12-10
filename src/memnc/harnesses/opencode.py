@@ -52,10 +52,16 @@ def _stderr_error(text: str) -> str | None:
     always come with a non-zero exit code.
     """
     for line in reversed([ln.strip() for ln in text.splitlines() if ln.strip()]):
-        low = line.lower()
-        if low.startswith("error") or "unknown error" in low or '"error"' in low:
+        # Only opencode's own error envelope counts. A tool's own stderr (e.g.
+        # "error: externally-managed-environment" from a failed pip call) is
+        # legitimate agent input the model may recover from.
+        if line.startswith(("Error:", "UnknownError", '{"error"', '{"Error"')):
             return line
     return None
+
+
+def count_tool_events(text: str) -> int:
+    return sum(1 for line in text.splitlines() if _is_tool_line(line))
 
 
 def parse_output(text: str) -> dict:
@@ -259,7 +265,7 @@ class OpenCodeHarness:
             ok=ok,
             summary=parsed["summary"],
             diff=diff,
-            tool_events=parsed["tool_events"],
+            tool_events=parsed["tool_events"] + count_tool_events(stderr_text),
             exit_code=proc.returncode,
             error=error,
             files=files,
