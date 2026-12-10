@@ -47,6 +47,35 @@ def make_worker(tmp_path, bus):
     return Worker(settings, backend=None, tools=FakeTools(), bus=bus)
 
 
+def test_workspace_fault_when_repo_checkout_is_missing(tmp_path):
+    """An unmounted repo must fail the run, never turn into a question."""
+    settings = Settings(
+        role="planner",
+        workspace_root=tmp_path / "ws",
+        worktree_sandbox=True,
+        worktree_repo_root=tmp_path / "not-a-repo",
+        mcp_enabled=False,
+    )
+    worker = Worker(settings, backend=None, tools=FakeTools(), bus=None)
+    fault = worker._workspace_fault()
+    assert "workspace not mounted" in fault
+    assert "not-a-repo" in fault
+
+
+def test_workspace_fault_clears_when_repo_checkout_exists(tmp_path):
+    repo = tmp_path / "repo"
+    (repo / ".git").mkdir(parents=True)
+    settings = Settings(
+        role="planner",
+        workspace_root=repo,
+        worktree_sandbox=True,
+        worktree_repo_root=repo,
+        mcp_enabled=False,
+    )
+    worker = Worker(settings, backend=None, tools=FakeTools(), bus=None)
+    assert worker._workspace_fault() == ""
+
+
 def test_tool_key_is_stable_and_sensitive():
     assert tool_key("c1", "read", {"a": 1}) == tool_key("c1", "read", {"a": 1})
     assert tool_key("c1", "read", {"a": 1}) != tool_key("c2", "read", {"a": 1})

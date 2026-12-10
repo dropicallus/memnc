@@ -976,8 +976,34 @@ class Worker:
         except Exception:  # noqa: BLE001 - learning must never break a run
             log.exception("budget record failed", extra={"role": role.value})
 
+    def _workspace_fault(self) -> str:
+        """Refuse to run when the repo checkout is not actually mounted.
+
+        An empty workspace makes a model ask content-free questions ("the
+        roadmap does not exist, should I create it?") that burn a human round
+        trip and can never be answered from the task text. When the worktree
+        sandbox is on, the repo checkout is required for every role, so a
+        missing one is a wiring fault: fail the task loudly instead of asking.
+        """
+        if not self.settings.worktree_sandbox:
+            return ""
+        root = Path(self.settings.workspace_root)
+        repo = Path(self.settings.worktree_repo_root or root)
+        if not (repo / ".git").exists():
+            return (
+                f"workspace not mounted: {repo} is not a git checkout "
+                "(WORKTREE_REPO_ROOT); refusing to ask questions about a "
+                "repository the worker cannot see"
+            )
+        return ""
+
     async def _run_impl(self, envelope: Envelope, snapshot: TaskSnapshot) -> ResultPayload:
         role = envelope.role or self.role
+        fault = self._workspace_fault()
+        if fault:
+            log.error(fault, extra={"role": role.value, "task_id": snapshot.task_id})
+            return ResultPayload(ok=False, error=fault)
+
         # Retry-with-intent: an explicit model override on the snapshot wins
         # over the worker's role default.
         model = self._command_model(envelope, role)
