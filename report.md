@@ -1,22 +1,22 @@
 # Test report: hello_pi
 
-- Command: `python -m pytest test_hello_pi.py -v` (run from `/workspace`)
-- Exit status: 0
-- Result: **4 passed, 1 warning in 0.01s** (pytest 9.2.0, Python 3.12.16)
-  - `test_add_positive_ints` PASSED
-  - `test_add_negative_ints` PASSED
-  - `test_add_zero` PASSED
-  - `test_add_floats` PASSED
-- Artifacts verified with `python -m py_compile hello_pi.py test_hello_pi.py` (both compile cleanly).
-- The single warning is an unrelated `PytestConfigWarning: Unknown config option: asyncio_mode`
-  from the project's pytest configuration (pytest-asyncio is not installed in this
-  environment). It does not affect the tests.
 ## pytest run: test_hello_pi.py
 
 ```
 $ python -m pytest test_hello_pi.py -q
+/usr/local/lib/python3.12/site-packages/pytest_asyncio/plugin.py:306: PytestDeprecationWarning: The configuration option "asyncio_default_fixture_loop_scope" is unset.
+The event loop scope for asynchronous fixtures will default to the fixture scope. Future versions of pytest-asyncio will default the loop scope for asynchronous fixtures to "function" scope. Set the default fixture loop scope explicitly in order to avoid unexpected behavior in the future. Valid fixture loop scopes are: "function", "class", "module", "package", "session". Set it to "fixture-scope" to keep the current behavior.
+
+  warnings.warn(PytestDeprecationWarning(_DEFAULT_FIXTURE_LOOP_SCOPE_UNSET))
 ....                                                                     [100%]
 4 passed in 0.01s
 ```
 
-Result: 4 passed, exit status 0.
+Result: **4 passed**, exit status 0.
+
+Tests covered: `test_add_positive`, `test_add_negative`, `test_add_zero`, `test_add_floats`
+(in `test_hello_pi.py`, importing `add` from `hello_pi.py`). Both files verified with
+`python -m py_compile hello_pi.py test_hello_pi.py` (clean).
+
+The single warning is an unrelated `PytestDeprecationWarning` from the project's
+pytest-asyncio configuration; it does not affect the tests.
