@@ -16,14 +16,20 @@ RUN pip install --no-cache-dir . \
     && mkdir -p /workspace \
     && chown -R mesh:mesh /workspace
 
-# 15.4.1: ship the opencode coding agent binary so --harness opencode can
-# spawn inside the worker. Installer drops into $HOME/.opencode/bin; HOME is
-# redirected so the fixed path survives the ${UID:-1000} runtime user
-# (rootfs is read_only, /tmp is tmpfs — nothing may live under $HOME then).
+# Coding harnesses are a user choice, not an image default: ship BOTH
+# opencode and pi. Pi is a Node bundle (bin.pi -> dist/bundle/cli.js), so the
+# runtime needs Node >= 22.19. Node goes to /usr/local (rootfs is read_only,
+# /tmp is tmpfs) and npm's global prefix stays there, like opencode above.
+ARG NODE_VERSION=v22.24.0
 RUN apt-get update \
-    && apt-get install -y --no-install-recommends curl ca-certificates openssh-client git \
+    && apt-get install -y --no-install-recommends curl ca-certificates openssh-client git xz-utils \
     && rm -rf /var/lib/apt/lists/* \
-    && HOME=/usr/local sh -c 'curl -fsSL https://opencode.ai/install | bash' \
+    && curl -fsSL https://nodejs.org/dist/${NODE_VERSION}/node-${NODE_VERSION}-linux-x64.tar.xz \
+       | tar -xJ -C /usr/local --strip-components=1 \
+    && HOME=/usr/local npm install -g --no-fund --no-audit @earendil-works/pi-coding-agent \
+    && test -x /usr/local/bin/pi && pi --version
+
+RUN HOME=/usr/local sh -c 'curl -fsSL https://opencode.ai/install | bash' \
     && ln -s /usr/local/.opencode/bin/opencode /usr/local/bin/opencode \
     && chmod -R a+rX /usr/local/.opencode
 

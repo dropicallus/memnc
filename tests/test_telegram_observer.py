@@ -110,10 +110,19 @@ async def test_broadcast_swallows_delivery_errors():
 def _observer():
     observer = TelegramObserver.__new__(TelegramObserver)
     observer.settings = type(
-        "S", (), {"telegram_verbose": False, "telegram_quiet_progress": False}
+        "S",
+        (),
+        {
+            "telegram_verbose": False,
+            "telegram_quiet_progress": False,
+            "telegram_question_cards": True,
+            "telegram_park_alerts": True,
+            "telegram_park_alert_after_s": 600,
+        },
     )()
     observer._last_state = {}
     observer._announced = set()
+    observer._park_notified = set()
     return observer
 
 
@@ -528,3 +537,62 @@ def test_format_pending_request_card():
     text = format_pending_request(_mreq("mr1"))
     assert "mr1" in text and "m8b" in text
     assert "t1" in text and "unmet needs.model" in text
+
+
+async def test_check_parked_escalates_only_after_threshold_once():
+    """Agent-first: an unanswered question reaches the operator once, late."""
+    from datetime import UTC, datetime, timedelta
+
+    obs = _observer()
+    sent = []
+
+    async def fake_broadcast(text, markup=None):
+        sent.append((text, markup))
+
+    class S:
+        task_id = "1a1ad82fd5e4c0ffee"
+        state = "WAIT_INPUT"
+        task = "P6.2 not in roadmap"
+        question = "P6.2 not in roadmap - create a new section?"
+        updated_at = (datetime.now(UTC) - timedelta(seconds=900)).isoformat()
+
+    class B:
+        async def list_tasks(self):
+            return [S()]
+
+    obs.broadcast = fake_broadcast
+    obs.bus = B()
+    await obs._check_parked(600)
+    assert len(sent) == 1
+    card, markup = sent[0]
+    assert "unanswered for 15 min" in card
+    assert "steering agent did not answer" in card
+    assert markup and "inline_keyboard" in markup
+    await obs._check_parked(600)  # same question: no second push
+    assert len(sent) == 1
+
+
+async def test_check_parked_ignores_fresh_questions():
+    from datetime import UTC, datetime
+
+    obs = _observer()
+    sent = []
+
+    async def fake_broadcast(text, markup=None):
+        sent.append((text, markup))
+
+    class S:
+        task_id = "1a1ad82fd5e4c0ffee"
+        state = "WAIT_INPUT"
+        task = "fresh"
+        question = "?"
+        updated_at = datetime.now(UTC).isoformat()
+
+    class B:
+        async def list_tasks(self):
+            return [S()]
+
+    obs.broadcast = fake_broadcast
+    obs.bus = B()
+    await obs._check_parked(600)
+    assert sent == []

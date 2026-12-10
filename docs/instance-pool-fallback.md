@@ -120,6 +120,31 @@ Ordered so each slice is independently shippable and testable.
 - Test: `tests/test_instance_identity.py` — id format/round-trip, claim by
   instance id, sibling-instance CAS conflict, harness in heartbeat + roster.
 
+### Slice B2 — parallel slots per process (`MAX_CONCURRENCY`) — 2026-12-10
+- The serving layer is not the bottleneck any more: strata/llama-server runs
+  `parallel 4`, so one worker process that runs one task at a time idles three
+  slots. `Settings.max_concurrency` (1–16, env `MAX_CONCURRENCY`, default 1)
+  lets one process hold up to N tasks at once.
+- Implementation: `Worker._start(task_id, coro)` wraps every command/self-pipeline
+  run in `asyncio.create_task` bounded by `asyncio.Semaphore(max_concurrency)`.
+  `_active` (tasks) + `_active_ids` (task → id) feed the legacy `_busy` /
+  `_current_task` fields, so roster, heartbeat and status code are unchanged;
+  `_current_task` reports the newest running id.
+- Claim loops poll `_at_capacity()` and stop claiming while full; shutdown
+  cancels in-flight tasks so a redeploy does not leave half-written worktrees.
+- Capacity rule: the SUM of `MAX_CONCURRENCY` over all containers of a role
+  must stay ≤ the backend's `parallel` slots. Either 4×1 (four instances) or
+  1×4 (one instance, four tasks) — both fill strata; mixing them oversubscribes.
+- Test: `tests/test_worker_concurrency.py`.
+
+### Slice B3 — harness choice belongs to the caller — 2026-12-10
+- The image ships `inproc`, `discuss`, `opencode` and `pi` (node 22 + npm global
+  install). `HARNESS_CODER` is only the node default; every submission can
+  override it via `TaskSubmission.harness` (carried into the envelope and read
+  in `Worker._handle`), so users pick their harness per task, not per image.
+- `pi` reads `PI_MODELS_FILE` (template mounted from the host) and rewrites the
+  provider base URL to `PI_BASE_URL`, so one template serves every node.
+
 ### Slice C — bid/apply selection over the pool
 **Prep implemented 2026-11-30** (`c6ddb6d`): per-instance roster entries —
 every worker advertises `InstanceInfo` (`instance.{instance_id}` in the same

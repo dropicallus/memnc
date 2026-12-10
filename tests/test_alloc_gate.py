@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import json
 from types import SimpleNamespace
 
@@ -73,8 +74,9 @@ async def test_gate_passes_matching_node():
     worker._loaded_models = set()
     worker.backend = None
     worker.tools = None
-    worker._busy = False
-    worker._current_task = None
+    worker._active = set()
+    worker._active_ids = {}
+    worker._slots = asyncio.Semaphore(1)
 
     async def get_snapshot(task_id):
         return SimpleNamespace(needs=None, state="CODING")
@@ -97,8 +99,6 @@ async def test_gate_passes_matching_node():
     msg = _Msg(_command("worker-b"))
     # Matching node, model not loaded -> gate passes, _handle proceeds to
     # _run_task (patched). It may raise afterwards; swallow.
-    import asyncio
-
     try:
         await asyncio.wait_for(
             worker._handle(json.loads(_command("worker-b").model_dump_json())),

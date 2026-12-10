@@ -50,6 +50,38 @@ More capacity is one flag: `docker compose up -d --scale worker-coder=3`.
 Two-machine mesh, worker-driven claimable tasks and grant/revoke semantics are
 covered in [`docs/plan.md`](docs/plan.md).
 
+## CLI subcommands
+
+`meshctl` is the single operator CLI. The everyday subcommands:
+
+| Subcommand | Purpose |
+|---|---|
+| `meshctl doctor` | check connectivity and models |
+| `meshctl submit "<task>"` | submit a task to the mesh |
+| `meshctl tail <task-id>` | follow a task's event stream |
+| `meshctl ledger` | dump the durable stage ledger |
+
+### `meshctl harness-smoke`
+
+```bash
+meshctl harness-smoke --harness <name> [--model <tag>] [--timeout <s>]
+```
+
+Measures a coder harness in isolation: it runs one fixed smoke prompt through
+the harness's normal `run` path against a throwaway workspace — no mesh
+submission, no worker involved — so harnesses can be compared on equal terms.
+`--harness` is the registered harness name (required); `--model` optionally
+propagates a model tag to the harness; `--timeout` (seconds, default 300)
+kills the run when it expires. The result is emitted as a single JSON object
+on stdout (`harness`, `model`, `ok`, `tool_steps`, `duration_s`, `error`);
+the exit code is 0 on success and 1 on failure or timeout.
+
+Example:
+
+```bash
+.venv/bin/meshctl harness-smoke --harness discuss --model qwen2.5-coder:7b --timeout 300
+```
+
 ## What's live
 
 | Feature | Status |
@@ -83,6 +115,7 @@ brownfield status): [`docs/plan.md`](docs/plan.md) §19.
 |---|---|
 | [`docs/plan.md`](docs/plan.md) | The specification: architecture, wire protocol, orchestrator, workers, deployment, security |
 | [`docs/roadmap.md`](docs/roadmap.md) | The plan (epics E1–E11, tasks with status) | [`docs/log/roadmap-log.md`](docs/log/roadmap-log.md) | The chronological log (§14–§22) |
+| [`docs/meshctl.md`](docs/meshctl.md) | Full `meshctl` CLI reference: every subcommand, `harness-smoke` flags, smoke prompt, JSON schema |
 
 New documentation is consolidated into these files, not added as new files.
 

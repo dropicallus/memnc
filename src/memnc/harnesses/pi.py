@@ -26,6 +26,46 @@ from .workspace import workspace_diff
 DEFAULT_TIMEOUT_S = 900
 
 
+def ensure_models_config() -> Path | None:
+    """Materialise pi's provider config under $HOME for a confined worker.
+
+    The worker runs with HOME=/tmp and a read-only rootfs, so pi cannot read a
+    host-side config directory by convention and it exports no PI_CONFIG_DIR.
+    ``PI_MODELS_FILE`` names a read-only template (mounted by compose); it is
+    copied to ``$HOME/.pi/agent/models.json`` and, when ``PI_BASE_URL`` is set,
+    every provider's baseUrl is rewritten to it — inside the container the
+    backend is reachable as host.docker.internal, not 127.0.0.1.
+
+    Safe under concurrency: four worker threads call this at once, so the
+    write is atomic (unique temp name + os.replace) and idempotent.
+    """
+    src = os.environ.get("PI_MODELS_FILE")
+    if not src:
+        return None
+    try:
+        data = json.loads(Path(src).read_text())
+    except (OSError, ValueError):
+        return None
+    base_url = os.environ.get("PI_BASE_URL")
+    providers = data.get("providers") or {}
+    if base_url:
+        for provider in providers.values():
+            if isinstance(provider, dict) and provider.get("baseUrl"):
+                provider["baseUrl"] = base_url
+    dst = Path(os.environ.get("HOME", "/tmp")) / ".pi" / "agent" / "models.json"
+    payload = json.dumps(data, indent=2, sort_keys=True)
+    try:
+        dst.parent.mkdir(parents=True, exist_ok=True)
+        if not dst.exists() or dst.read_text() != payload:
+            tmp = dst.with_name(f".models.{os.getpid()}.tmp")
+            tmp.write_text(payload)
+            os.replace(tmp, dst)
+    except OSError:
+        return None
+    return dst
+
+
+
 def _kill_tree(proc: asyncio.subprocess.Process) -> None:
     """SIGKILL the harness process group; fall back to the process itself."""
     try:
@@ -104,18 +144,41 @@ class PiHarness:
     def capabilities(self) -> HarnessCaps:
         return HarnessCaps(native_tools=True, external_process=True)
 
+    def _qualified_model(self) -> str:
+        """pi addresses models as ``provider/model``; workers configure bare ids.
+
+        The worker's MODEL_CODER is the plain OpenAI model name (the inproc and
+        HTTP harnesses need exactly that). When the models template declares a
+        single provider, qualify the bare id with it instead of duplicating the
+        provider name in .env.
+        """
+        if "/" in self.model:
+            return self.model
+        cfg = ensure_models_config()
+        if cfg is None:
+            return self.model
+        try:
+            providers = list(json.loads(cfg.read_text()).get("providers") or {})
+        except (OSError, ValueError):
+            return self.model
+        return f"{providers[0]}/{self.model}" if len(providers) == 1 else self.model
+
     async def run(
         self, prompt: str, workspace: Path, *, timeout_s: int = DEFAULT_TIMEOUT_S
     ) -> HarnessResult:
         workspace = Path(workspace)
         workspace.mkdir(parents=True, exist_ok=True)
+        ensure_models_config()
         cmd = [
             self.pi_bin,
             "-p",
             "--mode",
             "json",
+            # Ephemeral: four concurrent workers may share HOME=/tmp, and a
+            # saved session would also pollute the workspace diff.
+            "--no-session",
             "--model",
-            self.model,
+            self._qualified_model(),
             *self.extra_args,
             prompt,
         ]

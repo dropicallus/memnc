@@ -61,6 +61,10 @@ services:
   # answers work on its pinned inbox. Needs a grant when MESH_GATE=true —
   # granted automatically if NODE_NAME matches MESH_GRANT_NODES on the
   # orchestrator host, otherwise: meshctl grant <agent_id>
+  # Routing-model-mismatch fix: AGENT_MODEL is what this node advertises, so
+  # it MUST be a model the node's own backend serves (here: ollama
+  # qwen36-a3b-32k on :8095). Never point it at a model no backend on this
+  # node loads (e.g. the stale planner default node-c used to advertise).
   agent:
     extends:
       file: docker-compose.yml

@@ -224,10 +224,16 @@ class Settings(BaseSettings):
     planner_timeout_s: int = 180
     coder_timeout_s: int = 600
     # Harness for the coder role: "inproc" (default, the worker's own tool
-    # loop) or "pi" (external pi CLI against the workspace; host-side for
-    # now -- see docs/roadmap.md §14.14). Harnesses share one contract
-    # (memnc.harnesses.Harness), so weak->strong handoff stays routing policy.
+    # loop), "opencode" or "pi" (external CLIs against the workspace). All
+    # harnesses share one contract (memnc.harnesses.Harness), so weak->strong
+    # handoff stays routing policy. A single task may override it via its
+    # "harness" field — the choice belongs to the caller, not the image.
     harness_coder: Literal["discuss", "inproc", "opencode", "pi"] = "inproc"
+    # Claim/command concurrency per worker process. The serving layer exposes
+    # N parallel slots (strata: parallel 4); one task per process cannot fill
+    # them, so a node bundle may run N tasks at once — each in its own git
+    # worktree, one pi/opencode process per slot.
+    max_concurrency: int = Field(default=1, ge=1, le=16)
     # DiscussHarness (14.14 item 4): models that debate the coder prompt as
     # text before one winner is executed by the in-proc tool loop. JSON env
     # list; empty falls back to [model_coder] (single-proposal degenerate case).

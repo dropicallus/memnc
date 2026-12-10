@@ -108,6 +108,8 @@ mechanical ones. Detailed, task-focused versions of these rules live in
 - **Findings and decisions** go into `docs/log/roadmap-log.md` as dated entries. Plan changes go into
   `docs/plan.md` without dates or status.
 - **Keep rows short.** One line per task. Put detail in the log and link to it.
+- **The board beats a new file.** A design idea, decision or finding becomes a plan row plus a
+  dated entry in `docs/log/roadmap-log.md` — never a new standalone document under `docs/`.
 
 ## Docs
 

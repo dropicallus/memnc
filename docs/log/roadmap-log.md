@@ -3450,3 +3450,28 @@ per-route step and timeout budgets, is not built. No live two-node run has been 
 - Der **lebende Selektionspfad** ist T6.8 `_select_model` (orchestrator.py:1190, aufgerufen aus `_dispatch`:1467) → `_capacity_model(proven_only)` (capacity.py, Serving-Twin-Gate orchestrator.py:181), stempelt `model_overrides[role]` + `selected_roles` + `model.select`-Record.
 - Die M14-Self-Pipeline umgeht BEIDE: `_command_model` (worker.py:801) liefert hart `model_override or settings.model_for(role)`.
 - **Konsequenz:** Slice C muss beide Selektoren instanzenfähig machen (oder vereinheitlichen): Capacity-Pfad für Orchestrator-dispatchte Tasks, der Roster-Selektor für M14-Re-claims — `_model_fault_recycle` (worker.py:1417) ist der natürliche Haken für den Rotations-Fallback + die reaps-Obergrenze (bisher offene Frage aus §5).
+
+## 2026-12-10 — T5.7 Consolidation: Design (Board statt neuer Datei)
+
+**Entscheid:** Der Consolidation-Schritt ist ab jetzt Board-Task **T5.7 (P1)**. Design-Details stehen hier im Log, nicht in einer eigenen `docs/consolidation.md` — neue Vorhaben werden als Plan-Zeile + Log-Eintrag geführt (`AGENTS.md`, „Task tracking").
+
+**Problem:** `worktree.py` merged jeden fertigen Task per `merge_to_current()` direkt in den geteilten Checkout (`main`). Folgen: kein Review, ein globaler Index-Lock, Konflikte lassen den Task `FAILED` werden, kombinierter Tree wird nie getestet, und nichts erreicht upstream (10 unreviewed Commits auf lokalem `main`).
+
+**Ziel-Flow:**
+```
+worker: worktree branch -> push refs/heads/mem-<task>   (mergt nie)
+consolidator (single-flight): fetch -> rebase auf origin/main -> Fast-Gate
+  -> kombinierter Diff -> Critic keep/drop/split
+  -> branch consolidate/<YYYYMMDD>-<n> -> gh pr create -> CI -> human merge
+```
+
+1. **Land, don't merge.** `merge_to_current()` wird durch `publish_branch()` ersetzt (`git push <landing-remote> mem-<task>:refs/heads/mem-<task>`). DONE-Gate: Commit erreichbar aus `refs/heads/mem-<task>` plus `verify_artifacts`. Der geteilte Checkout ist für Worker nur noch lesbar.
+2. **Consolidator.** Dedizierter Mirror `.memnc/landing.git` + Wegwerf-Integration-Worktree. Pro Batch (älteste zuerst, Fanout-Subtasks in DAG-Ordnung): Rebase auf Integrations-Head (leerer Patch → `LANDED_UPSTREAM`), bei Konflikt **ein** Coder-Reparaturversuch nur mit den Konflikt-Hunks + beidseitiger Intention, sonst Branch `BLOCKED` parken (andere nicht failen). Nach jedem Branch `ruff`, `ty`, `pytest -x -q` auf dem betroffenen Subset, volle Suite einmal am Batch-Ende; rot → letzte Branch zurücknehmen. Critic über den **kombinierten** Diff: keep/drop/split mit Begründung; Drops werden gemeldet, nie still verworfen. `consolidate_max_branches` Default 8.
+3. **PR.** Ein Branch `consolidate/<YYYYMMDD>-<n>`, ein `gh pr create`; PR-Body: Task-ID, Intention, Dateien, Gate-/Testergebnis, Critic-Verdikt, „dropped"-Sektion. CI ist das zweite Gate. Lokales `main` nur per `git fetch && git merge --ff-only` nach dem Merge. Nächster Batch basiert auf dem offenen Consolidation-Branch (Stacking), sonst auf neuem `origin/main`.
+4. **Trigger/State.** Keine claimbaren Tasks **und** ≥1 gelandeter Branch, oder Batch-Limit, oder `meshctl consolidate`. Single-flight über JetStream-KV-Lock `consolidate.lock` (TTL). Neue States: `LANDED`, `CONSOLIDATING`, `IN_PR`, `LANDED_UPSTREAM`, `BLOCKED`. Eigenes Timeout — **nicht** das adaptive Coder-Budget (beobachtet: 2430 s) erben. Ein Ledger-Record pro Batch.
+
+**Guards:** Worker-Commits laufen mit `--no-verify`; der Consolidator führt `pre-commit run --all-files` auf dem kombinierten Tree aus und schreibt das Ergebnis in den PR. Nie `--force` auf `mem-*` (append-only). PR-Body nur Diff-Zusammenfassung, gitleaks in CI. Rollback = `gh pr close` + Branch löschen; `origin/main` bleibt bis zum menschlichen Merge unberührt.
+
+**Warum kein Lock allein:** Ein Lock behebt Index-Contention, aber nicht Review, Kombinationstests, Konfliktreparatur oder den ungereviewten Stapel auf `main`.
+
+**Offen:** Auto-Merge bei grünem CI + Critic-keep? · Testauswahl pro Branch (Changed-Path-Node-IDs vs. volle Suite ~2 min)? · Ort des Landing-Mirrors bei Multi-Node (node-lokal vs. ein geteiltes Bare-Repo)?

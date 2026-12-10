@@ -34,7 +34,7 @@ Generated from the Part I tables by `scripts/board.py`. Edit the rows, not this 
 | T11.7 | VRAM reservation released when the task is terminal | WORKING |
 | T11.20 | Live verification of #47 on both nodes (T11.1–T11.7) and the history rewrite (owner for... | SUBMITTED |
 
-### P1 — next (21)
+### P1 — next (22)
 
 | ID | Task | State |
 |---|---|---|
@@ -47,6 +47,7 @@ Generated from the Part I tables by `scripts/board.py`. Edit the rows, not this 
 | T4.5 | Confidence-triggered ask (deterministic triggers only in v1) | SUBMITTED |
 | T4.7 | Typed budget failures: turn limit, step limit, timeout and empty answer are distinct fa... | SUBMITTED |
 | T4.8 | Stuck work escalates through the existing ask/consult path and the review ladder (plan ... | SUBMITTED |
+| T5.7 | Consolidation step: finished worktree runs become one reviewed PR on upstream | SUBMITTED |
 | T6.7 | Capacity profile per node:model: candidate probation (20 tasks), Wilson-bound promotion... | WORKING |
 | T6.8 | Roster and budgets read the profile: Thompson selection over proven routes, 5 % candida... | SUBMITTED |
 | T11.12 | Token-mode branch removed from compose (NATS_CONF:? only) — plan §21.4 item 1 | SUBMITTED |
@@ -230,6 +231,7 @@ Issue #36, on the existing planner→coder→critic pools. No new roles.
 | T5.4 | Synthesis prompt: classify children, reimplement `Δ_int` | ⏸ | P6.4 · deferred, roadmap §22 |
 | T5.5 | Per-generation observability, `/approve_promote` before hot-reload | ⏸ | P6.5 · deferred, roadmap §22 |
 | T5.6 | First real run: 10 generations, width 7, idle window | ⏸ | P6.6 · deferred, roadmap §22 |
+| T5.7 | Consolidation step: finished worktree runs become one reviewed PR on upstream | ☐ | **P1** · single-flight rebase onto `origin/main`, one coder conflict repair, `ruff`/`ty`/`pytest`, critic keep/drop/split, one PR per batch; `main` stays branch-protected. Design: log 2026-12-10 |
 
 ## E6 Routing and learning
 

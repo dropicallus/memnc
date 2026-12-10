@@ -342,6 +342,35 @@ stdout outside systemd cannot be captured. `memnc.backend` labels on the real co
 services are still missing (that is why `ollama_power` currently does not appear via the
 Docker adapter, only via llauncher).
 
+## Machine check: `scripts/model-manager.sh check-models`
+
+The advertised-vs-served mismatch (a node advertising a model its backend cannot
+serve) is caught by a machine check instead of relying on review:
+
+```
+scripts/model-manager.sh check-models
+```
+
+What it does, per configured node:
+
+- **Advertised set**: the role models the node advertises — `MODEL_PLANNER`,
+  `MODEL_CODER`, `MODEL_CRITIC` from `.env` (the same per-node config the
+  health/roster publisher reads).
+- **Backend truth**: `GET <base>/api/tags` for remote bases; for local bases
+  (127.0.0.1/localhost) `ollama list` when the binary exists, else the HTTP
+  call. Parsing is awk/grep only (no jq).
+- **Diff**: every advertised model the backend cannot serve is reported as
+
+  ```
+  MISMATCH node=<name> advertised=<model> backend=<base_url>
+  ```
+
+Exit contract: **exit 1** with one `MISMATCH` line per unservable model;
+**exit 0** (and `check-models: OK`) when every advertised model is served.
+Operators and CI can run this standalone; the no-arg invocation still runs the
+daemon unchanged (`ExecStart` compatibility). Covered by
+`tests/test_model_manager_check.py`.
+
 ## Open Questions (for the owner)
 
 Tracked in roadmap E9 (T9.7–T9.11); answers go into the roadmap log.

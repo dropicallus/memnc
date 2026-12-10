@@ -32,6 +32,11 @@ x-mesh-env: &mesh-env
   MAX_REVISIONS: ${MAX_REVISIONS:-3}
   MAX_ATTEMPTS: ${MAX_ATTEMPTS:-3}
   MAX_TOOL_STEPS: ${MAX_TOOL_STEPS:-12}
+  # Tasks a single worker process runs at the same time. Keep the SUM over all
+  # containers <= the backend's parallel slots (strata: 4), otherwise the
+  # extra tasks queue inside llama-server and lose the slot they think they
+  # have. 1 = classic one-task-per-instance behaviour.
+  MAX_CONCURRENCY: ${MAX_CONCURRENCY:-1}
   # 14.13 synergy gate: a worker that fails often stops claiming its role.
   # After an outage every node is below threshold, so the queue deadlocks.
   CLAIM_SYNERGY_GATE: ${CLAIM_SYNERGY_GATE:-true}
@@ -206,7 +211,10 @@ services:
       # long (roadmap/docs + schema), so it must not ride Ollama's CPU fallback.
       INFERENCE_PROVIDER: ${PLANNER_INFERENCE_PROVIDER:-openai}
       INFERENCE_BASE_URL: ${PLANNER_INFERENCE_BASE_URL:-http://host.docker.internal:8092}
-      MODEL_PLANNER: ${MODEL_PLANNER:-bonsai25-27b}
+      # Routing-model-mismatch fix: only advertise a model the node's backend
+      # actually serves. node-a's served model is ollama qwen36-a3b-32k; the
+      # previous default was loaded on no backend anywhere.
+      MODEL_PLANNER: ${MODEL_PLANNER:-qwen36-a3b-32k}
     volumes:
       - ${MEMNC_REPO_ROOT:-/home/frank/memnc}:/workspace
       - ./data:/app/data
@@ -231,10 +239,16 @@ services:
       NATS_NKEYS_SEED: /secrets/${NODE_NAME:-node-a}-coder.nk
       MODEL_CODER: ${MODEL_CODER:-qwen36-a3b-32k}
       HARNESS_CODER: ${HARNESS_CODER:-inproc}
+      # pi reads $HOME/.pi/agent/models.json and has no PI_CONFIG_DIR; the
+      # harness copies this read-only template there and rewrites baseUrl.
+      PI_MODELS_FILE: /opt/pi/models.json
+      PI_BASE_URL: ${INFERENCE_BASE_URL}
+      PI_ENV_PASS: PI_MODELS_FILE,PI_BASE_URL
     volumes:
       - ${MEMNC_REPO_ROOT:-/home/frank/memnc}:/workspace
       - ./data:/app/data
       - ${HOME:-/root}/.config/opencode:/opt/opencode-config:ro
+      - ${HOME:-/root}/.pi/agent/models.json:/opt/pi/models.json:ro
       - ${HOME:-/root}/.ssh:/tmp/.ssh:ro
       - ${HOME:-/root}/ai_models:/workspace/ai_models:ro
       - ./secrets/${NODE_NAME:-node-a}-coder.nk:/secrets/${NODE_NAME:-node-a}-coder.nk:ro
@@ -335,10 +349,14 @@ services:
       NATS_NKEYS_SEED: /secrets/${NODE_NAME:-node-a}-coder-swift.nk
       MODEL_CODER: ${MODEL_CODER_SWIFT:-swift/swift-1.5}
       HARNESS_CODER: ${HARNESS_CODER:-inproc}
+      PI_MODELS_FILE: /opt/pi/models.json
+      PI_BASE_URL: ${INFERENCE_BASE_URL}
+      PI_ENV_PASS: PI_MODELS_FILE,PI_BASE_URL
     volumes:
       - ${MEMNC_REPO_ROOT:-/home/frank/memnc}:/workspace
       - ./data:/app/data
       - ${HOME:-/root}/.config/opencode:/opt/opencode-config:ro
+      - ${HOME:-/root}/.pi/agent/models.json:/opt/pi/models.json:ro
       - ${HOME:-/root}/.ssh:/tmp/.ssh:ro
       - ${HOME:-/root}/ai_models:/workspace/ai_models:ro
       - ./secrets/${NODE_NAME:-node-a}-coder-swift.nk:/secrets/${NODE_NAME:-node-a}-coder-swift.nk:ro

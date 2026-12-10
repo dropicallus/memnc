@@ -574,6 +574,7 @@ class TelegramObserver:
         self._seen_nodes: set[str] = set()
         self._seen_requests: set[str] = set()
         self._pending_submit: set[str] = set()
+        self._park_notified: set[str] = set()
 
     # -- outbound ----------------------------------------------------------
     async def _push_pending_requests(self) -> None:
@@ -641,33 +642,40 @@ class TelegramObserver:
                     card += f"\nretry: /retry {task_id}"
                     await self.broadcast(card, markup=task_buttons(task_id))
                 elif state == "WAIT_INPUT" and task_id:
-                    # 14.11 P0: a parked clarifying question must be answerable
-                    # with tappable options, not only retry/cancel. Snapshot the
-                    # question text and attach the answer buttons; the fallback
-                    # (no snapshot) still answers an aq: button later.
-                    snapshot = await self.bus.get_snapshot(task_id)
-                    if snapshot is not None:
-                        card = f"Question #{task_id[:12]}\n"
-                        title = (snapshot.task or "").strip().splitlines()[0]
-                        if title:
-                            card += f"{_clip(title, 160)}\n"
-                        # The clarifying question lives in snapshot.question when
-                        # the role asked explicitly; otherwise the first line(s)
-                        # of the task text are the question. Surface both so the
-                        # operator never straps a 70-char fragment.
-                        question = (snapshot.question or "").strip()
-                        if question:
-                            card += f"❓ {_clip(question, 4096)}\n"
-                        else:
-                            body = "\n".join(
-                                (snapshot.task or "").strip().splitlines()[1:]
-                            ).strip()
-                            if body:
-                                card += f"❓ {_clip(body, 4096)}\n"
-                        card += "Choose an answer:"
-                        await self.broadcast(card, markup=answer_buttons(task_id))
+                    # Agent-first: the steering agent answers the question.
+                    # The operator only sees the park escalation from
+                    # run_park_alerts() when the question goes unanswered.
+                    if not getattr(self.settings, "telegram_question_cards", False):
+                        self._park_notified.discard(task_id)
+                        log.info("question parked for the steering agent: %s", task_id)
                     else:
-                        await self.broadcast(line)
+                        # 14.11 P0: a parked clarifying question must be answerable
+                        # with tappable options, not only retry/cancel. Snapshot the
+                        # question text and attach the answer buttons; the fallback
+                        # (no snapshot) still answers an aq: button later.
+                        snapshot = await self.bus.get_snapshot(task_id)
+                        if snapshot is not None:
+                            card = f"Question #{task_id[:12]}\n"
+                            title = (snapshot.task or "").strip().splitlines()[0]
+                            if title:
+                                card += f"{_clip(title, 160)}\n"
+                            # The clarifying question lives in snapshot.question when
+                            # the role asked explicitly; otherwise the first line(s)
+                            # of the task text are the question. Surface both so the
+                            # operator never straps a 70-char fragment.
+                            question = (snapshot.question or "").strip()
+                            if question:
+                                card += f"❓ {_clip(question, 4096)}\n"
+                            else:
+                                body = "\n".join(
+                                    (snapshot.task or "").strip().splitlines()[1:]
+                                ).strip()
+                                if body:
+                                    card += f"❓ {_clip(body, 4096)}\n"
+                            card += "Choose an answer:"
+                            await self.broadcast(card, markup=answer_buttons(task_id))
+                        else:
+                            await self.broadcast(line)
                 elif state == "DONE" and task_id:
                     # P1 item 5: deliver the result, not just the ledger state.
                     snapshot = await self.bus.get_snapshot(task_id)
@@ -677,6 +685,57 @@ class TelegramObserver:
                         await self.broadcast(line)
                 else:
                     await self.broadcast(line)
+
+    async def run_park_alerts(self) -> None:
+        """Escalation path for questions the steering agent did not answer.
+
+        Agent-first questions are not pushed to the operator. This watchdog
+        turns a question that stays parked longer than
+        ``telegram_park_alert_after_s`` into the one push the operator cannot
+        afford to miss, with the answer buttons still attached.
+        """
+        if not getattr(self.settings, "telegram_park_alerts", True):
+            return
+        threshold = int(getattr(self.settings, "telegram_park_alert_after_s", 600))
+        while True:
+            await asyncio.sleep(30.0)
+            try:
+                await self._check_parked(threshold)
+            except Exception as exc:  # noqa: BLE001 - observer must never crash
+                log.warning(
+                    "park alert check failed: %s",
+                    _redact(str(exc), getattr(self.bot, "token", "")),
+                )
+
+    async def _check_parked(self, threshold: int) -> None:
+        waiting = set()
+        for snapshot in await self.bus.list_tasks():
+            if snapshot.state != "WAIT_INPUT":
+                continue
+            waiting.add(snapshot.task_id)
+            if snapshot.task_id in self._park_notified:
+                continue
+            try:
+                parked_at = datetime.fromisoformat(snapshot.updated_at)
+            except ValueError:
+                continue
+            if parked_at.tzinfo is None:
+                parked_at = parked_at.replace(tzinfo=UTC)
+            age = (datetime.now(UTC) - parked_at).total_seconds()
+            if age < threshold:
+                continue
+            self._park_notified.add(snapshot.task_id)
+            card = f"⚠️ Question unanswered for {int(age // 60)} min — #{snapshot.task_id[:12]}\n"
+            title = (snapshot.task or "").strip().splitlines()[0]
+            if title:
+                card += f"{_clip(title, 160)}\n"
+            question = (snapshot.question or "").strip()
+            if question:
+                card += f"❓ {_clip(question, 4096)}\n"
+            card += "The steering agent did not answer. Choose an answer:"
+            await self.broadcast(card, markup=answer_buttons(snapshot.task_id))
+        # A task that moved on may park again later; alert on the new question.
+        self._park_notified &= waiting
 
     def _digest_event(self, envelope: dict[str, Any]) -> bool:
         """True when this event is worth announcing: a task STATE TRANSITION
@@ -1176,7 +1235,12 @@ class TelegramObserver:
             await self.bot.set_my_commands(botfather_commands())
         except Exception as exc:  # noqa: BLE001 - registration is best-effort
             log.warning("setMyCommands failed: %s", _redact(str(exc), self.bot.token))
-        await asyncio.gather(self.run_events(), self.run_commands(), self.run_roster())
+        await asyncio.gather(
+            self.run_events(),
+            self.run_commands(),
+            self.run_roster(),
+            self.run_park_alerts(),
+        )
 
 
 class BotAPI:

@@ -9,6 +9,7 @@ import logging
 import os
 import sys
 import time
+from collections.abc import Coroutine
 from pathlib import Path
 
 from pydantic import ValidationError
@@ -382,8 +383,13 @@ class Worker:
         self.tools = tools
         self._stop = asyncio.Event()
         self._budgets = adaptive.BudgetStore()
-        self._busy = False
-        self._current_task: str | None = None
+        # Concurrency: one worker process may run up to max_concurrency tasks
+        # at once (the backend serves N parallel slots). The set holds live
+        # asyncio tasks, the dict maps them to their ledger task id so status
+        # and heartbeat can report what is running.
+        self._active: set[asyncio.Task] = set()
+        self._active_ids: dict[asyncio.Task, str] = {}
+        self._slots = asyncio.Semaphore(self.settings.max_concurrency)
         self._subscription = None
         self._written_files: dict[str, str] = {}
         self._heartbeat_loops = 0
@@ -399,6 +405,49 @@ class Worker:
     @property
     def role(self) -> Role:
         return self.settings.role
+
+    # -- concurrency -------------------------------------------------------
+    @property
+    def _busy(self) -> bool:
+        """True while at least one task runs here (roster/status field)."""
+        return bool(self._active)
+
+    @property
+    def _current_task(self) -> str | None:
+        """Newest task id; the roster keeps the single-task field it always had."""
+        ids = list(self._active_ids.values())
+        return ids[-1] if ids else None
+
+    def _start(self, task_id: str, coro: Coroutine[object, object, object]) -> None:
+        """Run a claimed/commanded task in the background, bounded by slots.
+
+        One process serves several tasks at once when max_concurrency > 1 (a
+        4-slot backend wants 4 in flight); the semaphore keeps at most that
+        many running so each gets a full slot instead of queueing on the
+        server. Never raises into the caller: the loop that spawned must keep
+        polling.
+        """
+        task = asyncio.create_task(self._bounded(coro))
+        self._active.add(task)
+        self._active_ids[task] = task_id
+
+        def _done(finished: asyncio.Task) -> None:
+            self._active.discard(finished)
+            self._active_ids.pop(finished, None)
+            if finished.cancelled():
+                return
+            exc = finished.exception()
+            if exc is not None:
+                log.error("worker task crashed", exc_info=exc, extra={"task_id": task_id})
+
+        task.add_done_callback(_done)
+
+    async def _bounded(self, coro: Coroutine[object, object, object]) -> object:
+        async with self._slots:
+            return await coro
+
+    def _at_capacity(self) -> bool:
+        return len(self._active) >= self.settings.max_concurrency
 
     # -- lifecycle ---------------------------------------------------------
     async def start(self) -> None:
@@ -433,6 +482,13 @@ class Worker:
 
     async def stop(self) -> None:
         self._stop.set()
+        # In-flight tasks would outlive the process; cancel them so a
+        # redeploy does not leave half-finished worktrees behind.
+        pending = [task for task in self._active if not task.done()]
+        for task in pending:
+            task.cancel()
+        if pending:
+            await asyncio.gather(*pending, return_exceptions=True)
 
     async def _paused(self) -> bool:
         """T4: True while this node is human-paused (no claims)."""
@@ -817,62 +873,62 @@ class Worker:
                 )
                 return
 
-        self._busy = True
-        self._current_task = envelope.task_id
+        # Concurrency: hand the run to a free slot and return to the pull
+        # loop. The task acks the message itself when done, so a full
+        # worker leaves backpressure on the NATS side instead of blocking
+        # the consumer (and the other in-flight tasks).
+        self._start(envelope.task_id, self._execute_command(message, envelope, snapshot))
+
+    async def _execute_command(self, message, envelope: Envelope, snapshot: TaskSnapshot) -> None:
+        """Run one command and publish its result (formerly inline in _handle)."""
+        timeout_s = (
+            envelope.timeout_ms / 1000
+            if envelope.timeout_ms
+            else self._timeout_for_role(envelope.role or self.role)
+        )
+        log.info(
+            "command received",
+            extra={
+                "task_id": envelope.task_id,
+                "role": self.role.value,
+                "command_id": envelope.id,
+                "timeout_s": timeout_s,
+            },
+        )
         try:
-            timeout_s = (
-                envelope.timeout_ms / 1000
-                if envelope.timeout_ms
-                else self._timeout_for_role(envelope.role or self.role)
-            )
-            log.info(
-                "command received",
-                extra={
-                    "task_id": envelope.task_id,
-                    "role": self.role.value,
-                    "command_id": envelope.id,
-                    "timeout_s": timeout_s,
-                },
-            )
-            try:
-                result = await asyncio.wait_for(
-                    self._run(envelope, snapshot), timeout=timeout_s + 5
-                )
-            except TimeoutError:
-                result = ResultPayload(ok=False, error="worker timed out")
-            except Exception as exc:  # noqa: BLE001
-                log.exception("agent run failed", extra={"task_id": envelope.task_id})
-                result = ResultPayload(ok=False, error=f"{type(exc).__name__}: {exc}")
+            result = await asyncio.wait_for(self._run(envelope, snapshot), timeout=timeout_s + 5)
+        except TimeoutError:
+            result = ResultPayload(ok=False, error="worker timed out")
+        except Exception as exc:  # noqa: BLE001
+            log.exception("agent run failed", extra={"task_id": envelope.task_id})
+            result = ResultPayload(ok=False, error=f"{type(exc).__name__}: {exc}")
 
-            self._record_budget_outcome(envelope, result)
+        self._record_budget_outcome(envelope, result)
 
-            result_envelope = Envelope(
-                task_id=envelope.task_id,
-                trace_id=envelope.trace_id,
-                correlation_id=envelope.id,
-                kind="result",
-                role=self.role,
-                node=self.settings.node_name,
-                state=snapshot.state,
-                attempt=snapshot.attempt,
-                payload=result.model_dump(),
-            )
-            await self.bus.publish_envelope(
-                SUBJECT_RESULT.format(role=self.role.value), result_envelope
-            )
-            await message.ack()
-            log.info(
-                "result published",
-                extra={
-                    "task_id": envelope.task_id,
-                    "role": self.role.value,
-                    "ok": result.ok,
-                    "tool_steps": result.tool_steps,
-                },
-            )
-        finally:
-            self._busy = False
-            self._current_task = None
+        result_envelope = Envelope(
+            task_id=envelope.task_id,
+            trace_id=envelope.trace_id,
+            correlation_id=envelope.id,
+            kind="result",
+            role=self.role,
+            node=self.settings.node_name,
+            state=snapshot.state,
+            attempt=snapshot.attempt,
+            payload=result.model_dump(),
+        )
+        await self.bus.publish_envelope(
+            SUBJECT_RESULT.format(role=self.role.value), result_envelope
+        )
+        await message.ack()
+        log.info(
+            "result published",
+            extra={
+                "task_id": envelope.task_id,
+                "role": self.role.value,
+                "ok": result.ok,
+                "tool_steps": result.tool_steps,
+            },
+        )
 
     async def _run(self, envelope: Envelope, snapshot: TaskSnapshot) -> ResultPayload:
         """Run one role step; stamp the executed model onto the result (T4)."""
@@ -1535,7 +1591,7 @@ class Worker:
                         continue
                     if not snapshot.claimable or snapshot.claimed_by:
                         continue
-                    if self._busy:
+                    if self._at_capacity():
                         continue
                     # M14: role gate — only the scheduled next role claims.
                     if snapshot.next_role and snapshot.next_role != self.role.value:
@@ -1574,7 +1630,8 @@ class Worker:
                         and self.settings.mesh_claim
                         and claimed.next_role
                     ):
-                        await self._self_pipeline(claimed)
+                        # One task per slot: claim again while capacity is left.
+                        self._start(claimed.task_id, self._self_pipeline(claimed))
             except Exception:  # noqa: BLE001
                 log.exception("claim loop failed")
 
@@ -1586,8 +1643,6 @@ class Worker:
         the orchestrator's command dispatch with a ledger handoff: the next
         role is made claimable and any matching worker may claim it.
         """
-        self._busy = True
-        self._current_task = snapshot.task_id
         try:
             # RECEIVED -> PLANNING without a dispatch action: we ARE the
             # dispatcher now (M14 worker-driven pipeline).
@@ -1675,8 +1730,8 @@ class Worker:
             snapshot = await self.bus.get_snapshot(snapshot.task_id) or snapshot
             await self._advance(snapshot, result_envelope, result)
         finally:
-            self._busy = False
-            self._current_task = None
+            # Busy bookkeeping lives in _start()/_active now; nothing to reset.
+            pass
 
     async def _model_fault_recycle(
         self, snapshot: TaskSnapshot, role: Role, result: ResultPayload
