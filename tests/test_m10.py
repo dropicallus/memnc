@@ -122,7 +122,9 @@ def test_fanout_emits_subtasks_and_parks_parent():
     assert len(orchestrator.bus.nc.submitted) == 2
     assert len(snapshot.subtasks) == 2
     assert snapshot.self_assign is True
-    assert snapshot.last_action == {"role": "fanout-wait"}
+    assert snapshot.last_action["role"] == "fanout-wait"
+    assert snapshot.last_action["at_epoch"] > 0
+    assert snapshot.last_action["timeout_s"] > 0
     assert any(e == "task.fanout" for e, _ in orchestrator.bus.events)
     # subtasks carry the parent link
     sub = asyncio.run(orchestrator.bus.get_snapshot(list(snapshot.subtasks)[0]))
@@ -170,16 +172,18 @@ def test_fanout_waits_while_subtasks_run():
     assert orchestrator.bus.snapshots["p-wait"].state is TaskState.PLANNING
 
 
-def test_reaper_skips_fanout_wait_parent():
-    """A parked fanout parent has no at_epoch in last_action -> reaper skips."""
+def test_fanout_wait_parent_carries_a_deadline():
+    """A parked fanout parent must be visible to the timeout reaper."""
     orchestrator = Orchestrator(Settings())
     orchestrator.bus = FakeBus()  # type: ignore[assignment]
     snapshot = _planner_snapshot(task_id="p-wait")
     orchestrator.bus.snapshots[snapshot.task_id] = snapshot
     asyncio.run(orchestrator._fanout(snapshot))
-    # _reap_timeouts only touches real Bus snapshots; with the FakeBus the
-    # important invariant is the last_action shape the real reaper checks.
-    assert "at_epoch" not in snapshot.last_action
+    # Without at_epoch a parent waiting on a never-ending subtask would hang
+    # forever: the park must advertise the deadline the reaper enforces.
+    assert snapshot.last_action["role"] == "fanout-wait"
+    assert snapshot.last_action["at_epoch"] > 0
+    assert snapshot.last_action["timeout_s"] == orchestrator.settings.fanout_wait_s
 
 
 def _dependent_snapshot(task_id="p-dep") -> TaskSnapshot:
@@ -221,7 +225,9 @@ def test_fanout_gates_dependent_step_until_prereq_done():
     sub_id_s1 = next(iter(snapshot.subtasks))
     assert snapshot.subtasks[sub_id_s1] == "s1"
     assert snapshot.self_assign is True
-    assert snapshot.last_action == {"role": "fanout-wait"}
+    assert snapshot.last_action["role"] == "fanout-wait"
+    assert snapshot.last_action["at_epoch"] > 0
+    assert snapshot.last_action["timeout_s"] > 0
 
     # s1 still running -> _check_one_fanout must not emit s2, must not conclude
     orchestrator.bus.snapshots[sub_id_s1].state = TaskState.RECEIVED

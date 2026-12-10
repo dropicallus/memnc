@@ -1143,6 +1143,52 @@ class Bus:
         log.warning("release_claim gave up after CAS contention", extra={"task_id": task_id})
         return None
 
+    async def requeue_orphan(self, task_id: str, reason: str) -> TaskSnapshot | None:
+        """Requeue a task that no worker can claim anymore.
+
+        A claim reaped while its in-proc worker was still running leaves
+        exactly this shape: state CODING, ``claimed_by`` empty, ``claimable``
+        False. The stale-claim reaper skips it (no owner) and the timeout
+        reaper skips it (no ``at_epoch``), so without this pass the task — and
+        every fan-out parent waiting on it — is stuck forever.
+
+        CAS on the KV revision like ``release_claim``: if a live worker just
+        advanced the snapshot, nothing is written.
+        """
+        assert self.kv is not None
+        from .fsm import ROLE_STATE, role_for_state
+
+        for _attempt in range(3):
+            try:
+                entry = await self.kv.get(f"task.{task_id}")
+            except (KeyError, NotFoundError):
+                return None
+            snapshot = TaskSnapshot.model_validate_json(entry.value or b"")
+            if snapshot.state in TERMINAL_STATES:
+                return None
+            if snapshot.claimed_by or snapshot.claimable:
+                return None
+            target = role_for_state(snapshot.state)
+            snapshot.claimed_by = ""
+            snapshot.claimed_at_epoch = 0.0
+            snapshot.reaps += 1
+            if target is not None:
+                snapshot.state = ROLE_STATE[target]
+                snapshot.next_role = target.value
+            snapshot.claimable = True
+            snapshot.record("claim.reaped", reason)
+            try:
+                await self.kv.update(
+                    f"task.{task_id}",
+                    snapshot.model_dump_json().encode(),
+                    last=entry.revision,
+                )
+            except Exception:  # noqa: BLE001 - CAS conflict, re-read and retry
+                continue
+            return snapshot
+        log.warning("requeue_orphan gave up after CAS contention", extra={"task_id": task_id})
+        return None
+
     async def list_tasks(self) -> list[TaskSnapshot]:
         assert self.kv is not None
         try:

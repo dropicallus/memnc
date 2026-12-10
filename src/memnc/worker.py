@@ -2230,9 +2230,14 @@ class Worker:
         snapshot.self_assign = True  # parent parks in CODING, waits for subtasks
         snapshot.claimable = False
         snapshot.next_role = ""
-        # No at_epoch key: the timeout reaper skips fanout-wait parents; the
-        # aggregation runs in the owner orchestrator's fanout check instead.
-        snapshot.last_action = {"role": "fanout-wait"}
+        # Parked with a deadline: the timeout reaper fails the parent if a
+        # subtask never goes terminal (aggregation runs in the owner
+        # orchestrator's fanout check).
+        snapshot.last_action = {
+            "role": "fanout-wait",
+            "at_epoch": time.time(),
+            "timeout_s": float(self.settings.fanout_wait_s),
+        }
         snapshot.record("task.fanout", f"{len(snapshot.subtasks)} subtasks")
         await self.bus.put_snapshot(snapshot)
         await self.bus.emit_event(

@@ -245,6 +245,14 @@ class Settings(BaseSettings):
     # released immediately instead of waiting for claim_ttl_s. Workers beat
     # every 20 s, so 90 s = three missed beats.
     heartbeat_stale_s: float = 90.0
+    # A fan-out parent parks in CODING until every subtask is terminal. Without
+    # its own deadline one subtask that never finishes pins the parent forever
+    # (and every parent above it). The park carries at_epoch + this timeout so
+    # the timeout reaper can fail it with a reason.
+    fanout_wait_s: float = 3600.0
+    # A dead claim is requeued at most this often. Past the cap the task fails
+    # instead of cycling planner->coder->reap forever.
+    max_reaps: int = 6
     apply_artifacts: bool = True
     max_artifact_bytes: int = 200_000
 
@@ -415,6 +423,12 @@ class Settings(BaseSettings):
     # console_view.PARK_ALERT_AFTER_S (10 min). On by default -- this is the
     # one push the operator cannot afford to miss; deduped per task.
     telegram_park_alerts: bool = True
+    # Agent-first questions: the steering agent answers a parked clarifying
+    # question; the operator only sees the escalation when it stays parked
+    # longer than park_alert_after_s. Set TELEGRAM_QUESTION_CARDS=1 to push
+    # the question card to the operator immediately again.
+    telegram_question_cards: bool = False
+    telegram_park_alert_after_s: int = 600
 
     def model_for(self, role: Role) -> str:
         return {

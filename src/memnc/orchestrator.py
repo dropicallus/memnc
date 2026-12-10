@@ -1591,11 +1591,16 @@ class Orchestrator:
     async def _park_fanout(self, snapshot: TaskSnapshot) -> None:
         """Park a fanout parent; later waves are emitted by _check_one_fanout.
 
-        No ``at_epoch`` key: the timeout reaper skips fanout-wait parents; the
-        aggregation and remaining-wave emission run in _check_fanouts instead.
+        The park carries ``at_epoch`` + ``fanout_wait_s``: aggregation normally
+        concludes it, but a subtask that never finishes must not pin the parent
+        forever, so the timeout reaper fails it with a reason instead.
         """
         snapshot.self_assign = True  # parent parks in CODING, waits for subtasks
-        snapshot.last_action = {"role": "fanout-wait"}
+        snapshot.last_action = {
+            "role": "fanout-wait",
+            "at_epoch": time.time(),
+            "timeout_s": float(self.settings.fanout_wait_s),
+        }
         snapshot.record("task.fanout", f"{len(snapshot.subtasks)} subtasks")
         await self.bus.put_snapshot(snapshot)
         await self.bus.emit_event(
@@ -1795,6 +1800,7 @@ class Orchestrator:
             for name, reaper in (
                 ("timeout reaper", self._reap_timeouts),
                 ("stale claim reaper", self._reap_stale_claims),
+                ("orphan reaper", self._reap_orphans),
                 ("fanout aggregation", self._check_fanouts),
                 ("claim dispatch", self._dispatch_claimed),
                 ("clarify sweep", self._sweep_clarify),
@@ -1897,6 +1903,22 @@ class Orchestrator:
         reaped = await self.bus.release_claim(snapshot.task_id, reason)
         if reaped is None:
             return
+        if reaped.reaps >= self.settings.max_reaps:
+            # Cycling the same role forever is not recovery: fail with a
+            # reason the board can show instead of requeueing a 7th time.
+            await self._apply(
+                reaped,
+                Event(
+                    "timeout",
+                    ok=False,
+                    reason=f"requeued {reaped.reaps} times without progress",
+                ),
+            )
+            log.warning(
+                "stale claim given up",
+                extra={"task_id": reaped.task_id, "reaps": reaped.reaps},
+            )
+            return
         log.warning(
             "stale claim reaped",
             extra={
@@ -1937,6 +1959,79 @@ class Orchestrator:
                 "requeue announcement failed",
                 extra={"task_id": reaped.task_id, "error": str(exc)[:200]},
             )
+
+    async def _reap_orphans(self) -> None:
+        """Requeue tasks no worker can claim: unowned, non-terminal, non-claimable.
+
+        Neither the stale-claim reaper (no ``claimed_by``) nor the timeout
+        reaper (no ``at_epoch``) matches this shape, so a claim that was reaped
+        under a still-running in-proc worker leaves the task stuck for good —
+        and any fan-out parent waiting on it too.
+        """
+        now = time.time()
+        ttl = float(self.settings.claim_ttl_s or 900.0)
+        for listed in await self.bus.list_tasks():
+            try:
+                if not self._owns(listed) or listed.state in TERMINAL_STATES:
+                    continue
+                if listed.claimable or listed.claimed_by or listed.needs_human:
+                    continue
+                # Parked for a human or waiting on subtasks: not orphaned.
+                if listed.state is TaskState.WAIT_INPUT:
+                    continue
+                if (listed.last_action or {}).get("role") == "fanout-wait":
+                    continue
+                if now_iso_age_s(listed.updated_at, now) <= ttl:
+                    continue
+                current = await self.bus.get_snapshot(listed.task_id)
+                if current is None or current.claimable or current.claimed_by:
+                    continue
+                if current.state in TERMINAL_STATES or current.needs_human:
+                    continue
+                if current.reaps >= self.settings.max_reaps:
+                    reason = (
+                        f"requeued {current.reaps} times without progress "
+                        f"(state {current.state.value})"
+                    )
+                    await self._apply(current, Event("timeout", ok=False, reason=reason))
+                    log.warning(
+                        "orphan given up",
+                        extra={"task_id": current.task_id, "reaps": current.reaps},
+                    )
+                    continue
+                reason = "orphan: no owner and not claimable"
+                reaped = await self.bus.requeue_orphan(current.task_id, reason)
+                if reaped is None:
+                    continue
+                log.warning(
+                    "orphan requeued",
+                    extra={"task_id": reaped.task_id, "reaps": reaped.reaps},
+                )
+                try:
+                    await self.bus.publish_envelope(
+                        SUBJECT_REQUEUE.format(task_id=reaped.task_id),
+                        Envelope(
+                            task_id=reaped.task_id,
+                            trace_id=reaped.trace_id,
+                            kind=Kind.EVENT,
+                            node=self.settings.node_name,
+                            state=reaped.state,
+                            attempt=reaped.attempt,
+                            payload={
+                                "reason": reason,
+                                "role": reaped.next_role,
+                                "reaps": reaped.reaps,
+                            },
+                        ),
+                    )
+                    await self.bus.emit_event(reaped, "claim.reaped", reason)
+                except Exception as exc:  # noqa: BLE001 - notification only
+                    log.warning(
+                        "orphan requeue announcement failed",
+                        extra={"task_id": reaped.task_id, "error": str(exc)[:200]},
+                    )
+            except Exception:  # noqa: BLE001 - one bad snapshot must not stop the pass
+                log.exception("orphan reap failed", extra={"task_id": listed.task_id})
 
     async def _dispatch_claimed(self) -> None:
         """M11 referee: dispatch claimable tasks that have been CAS-claimed.
