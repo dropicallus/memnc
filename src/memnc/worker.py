@@ -1266,7 +1266,6 @@ class Worker:
                 error=f"harness {harness_name!r} runs the coder role only",
             )
         prompt = build_user_prompt(role, envelope.payload or {}, self._message_tuple(envelope))
-        prompt = with_layout_note(prompt, str(self.settings.workspace_root))
         if harness_name == "discuss":
             # DiscussHarness (14.14 item 4): debate the plan among models,
             # then execute the winner through the same in-proc tool loop.
@@ -1297,6 +1296,10 @@ class Worker:
                 workspace, _branch = await task.open()
             except Exception as exc:  # noqa: BLE001
                 return ResultPayload(ok=False, error=f"worktree sandbox failed: {exc}")
+        # The layout note must name the directory the harness actually runs in.
+        # With a worktree sandbox that is the checkout, not workspace_root;
+        # pointing the model at workspace_root made it write outside the diff.
+        prompt = with_layout_note(prompt, str(workspace))
         try:
             result = await harness.run(prompt, workspace, timeout_s=self.settings.coder_timeout_s)
         except Exception as exc:  # noqa: BLE001

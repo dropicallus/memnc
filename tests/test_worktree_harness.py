@@ -43,18 +43,21 @@ def repo(tmp_path: Path) -> Path:
 class _Harness:
     """Fake harness: edits the workspace it is handed, like a real CLI agent."""
 
-    def __init__(self, seen: list[Path]) -> None:
+    def __init__(self, seen: list[Path], prompts: list[str] | None = None) -> None:
         self.seen = seen
+        self.prompts = prompts if prompts is not None else []
 
     async def run(self, prompt: str, workspace: Path, timeout_s: int = 0):
         self.seen.append(workspace)
+        self.prompts.append(prompt)
         (workspace / "harness_out.py").write_text("y = 2\n")
         return SimpleNamespace(ok=True, error="", summary="wrote file", files=None, tool_events=4)
 
 
 def test_harness_runs_in_worktree(repo: Path, tmp_path: Path, monkeypatch) -> None:
     seen: list[Path] = []
-    monkeypatch.setattr(worker_mod, "get_harness", lambda name, model: _Harness(seen))
+    prompts: list[str] = []
+    monkeypatch.setattr(worker_mod, "get_harness", lambda name, model: _Harness(seen, prompts))
     flat = tmp_path / "flat"
     flat.mkdir()
     fake = SimpleNamespace(
@@ -78,6 +81,8 @@ def test_harness_runs_in_worktree(repo: Path, tmp_path: Path, monkeypatch) -> No
 
     assert res.ok, res.error
     assert seen and seen[0] != flat, "harness must not run in the shared workspace root"
+    assert str(seen[0]) in prompts[0], "layout note must name the worktree the harness runs in"
+    assert str(flat) not in prompts[0], "layout note must not point at the shared workspace root"
     assert _sh("git", "ls-files", "harness_out.py", cwd=repo) == "harness_out.py"
     assert (flat / "harness_out.py").exists() is False
     assert "mtree-" not in _sh("git", "worktree", "list", cwd=repo)
