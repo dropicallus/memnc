@@ -1,0 +1,83 @@
+"""T5.2: harness runs (opencode/claude-code/...) get a worktree too.
+
+The in-proc coder loop writes artifacts through ``_run_in_worktree``; harness
+runs edit files directly, so without this they would touch the shared repo
+checkout and bypass the DONE gate.
+"""
+
+from __future__ import annotations
+
+import asyncio
+import os
+import subprocess
+from pathlib import Path
+from types import SimpleNamespace
+
+import pytest
+
+from memnc import worker as worker_mod
+from memnc.schema import Envelope, Kind, Role
+from memnc.worker import Worker
+
+
+def _sh(*args: str, cwd: Path) -> str:
+    env = {k: v for k, v in os.environ.items() if not k.startswith("GIT_")}
+    return subprocess.run(
+        list(args), cwd=str(cwd), check=True, capture_output=True, text=True, env=env
+    ).stdout.strip()
+
+
+@pytest.fixture()
+def repo(tmp_path: Path) -> Path:
+    r = tmp_path / "repo"
+    r.mkdir()
+    _sh("git", "init", "-b", "main", cwd=r)
+    _sh("git", "config", "user.email", "t@t", cwd=r)
+    _sh("git", "config", "user.name", "t", cwd=r)
+    (r / "base.txt").write_text("base\n")
+    _sh("git", "add", "-A", cwd=r)
+    _sh("git", "commit", "-m", "base", cwd=r)
+    return r
+
+
+class _Harness:
+    """Fake harness: edits the workspace it is handed, like a real CLI agent."""
+
+    def __init__(self, seen: list[Path]) -> None:
+        self.seen = seen
+
+    async def run(self, prompt: str, workspace: Path, timeout_s: int = 0):
+        self.seen.append(workspace)
+        (workspace / "harness_out.py").write_text("y = 2\n")
+        return SimpleNamespace(ok=True, error="", summary="wrote file", files=None, tool_events=4)
+
+
+def test_harness_runs_in_worktree(repo: Path, tmp_path: Path, monkeypatch) -> None:
+    seen: list[Path] = []
+    monkeypatch.setattr(worker_mod, "get_harness", lambda name, model: _Harness(seen))
+    flat = tmp_path / "flat"
+    flat.mkdir()
+    fake = SimpleNamespace(
+        settings=SimpleNamespace(
+            worktree_sandbox=True,
+            worktree_repo_root=repo,
+            workspace_root=flat,
+            coder_timeout_s=5,
+            max_artifact_bytes=200_000,
+            harness_coder="opencode",
+            discuss_models=[],
+            judge_model="",
+        ),
+        backend=None,
+        tools=None,
+        _message_tuple=staticmethod(lambda envelope: None),
+        _role_tools=lambda role: [],
+    )
+    env = Envelope(task_id="t1", trace_id="tr1", kind=Kind.COMMAND, role=Role.CODER, payload={})
+    res = asyncio.run(Worker._run_harness(fake, env, Role.CODER, "m", "opencode"))
+
+    assert res.ok, res.error
+    assert seen and seen[0] != flat, "harness must not run in the shared workspace root"
+    assert _sh("git", "ls-files", "harness_out.py", cwd=repo) == "harness_out.py"
+    assert (flat / "harness_out.py").exists() is False
+    assert "mtree-" not in _sh("git", "worktree", "list", cwd=repo)

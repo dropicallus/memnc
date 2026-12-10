@@ -1170,11 +1170,24 @@ class Worker:
         else:
             harness = get_harness(harness_name, model=model)
         workspace = Path(self.settings.workspace_root)
+        # T5.2: harness runs edit files directly, so give them a real checkout
+        # too — same rule as the in-proc tool loop, one worktree per run.
+        task: WorktreeTask | None = None
+        if self.settings.worktree_sandbox and self.settings.worktree_repo_root:
+            task = WorktreeTask(Path(self.settings.worktree_repo_root))
+            try:
+                workspace, _branch = await task.open()
+            except Exception as exc:  # noqa: BLE001
+                return ResultPayload(ok=False, error=f"worktree sandbox failed: {exc}")
         try:
             result = await harness.run(prompt, workspace, timeout_s=self.settings.coder_timeout_s)
         except Exception as exc:  # noqa: BLE001
+            if task is not None:
+                await task.close()
             return ResultPayload(ok=False, error=f"harness error: {exc}")
         if not result.ok:
+            if task is not None:
+                await task.close()
             return ResultPayload(
                 ok=False,
                 error=result.error or f"harness {harness_name} failed",
@@ -1185,11 +1198,33 @@ class Worker:
         )
         errors = python_syntax_errors(changed)
         if errors:
+            if task is not None:
+                await task.close()
             return ResultPayload(
                 ok=False,
                 error="python syntax error: " + "; ".join(errors),
                 tool_steps=result.tool_events,
             )
+        root = Path(self.settings.workspace_root)
+        if task is not None:
+            root = task.repo
+            try:
+                commit = await task.commit("memnc harness artifacts")
+                await task.merge_back("merge memnc harness artifacts")
+            except Exception as exc:  # noqa: BLE001
+                return ResultPayload(
+                    ok=False,
+                    error=f"worktree sandbox failed: {exc}",
+                    tool_steps=result.tool_events,
+                )
+            finally:
+                await task.close()
+            if not await commit_reachable(root, commit):
+                return ResultPayload(
+                    ok=False,
+                    error=f"task commit {commit} not reachable from {root} HEAD",
+                    tool_steps=result.tool_events,
+                )
         output = CoderOutput(
             summary=result.summary,
             files=[FileArtifact(path=path, content=content) for path, content in changed.items()],
@@ -1199,8 +1234,8 @@ class Worker:
             output=output.model_dump(),
             prompt_version=PROMPT_VERSION,
             tool_steps=result.tool_events,
-            artifact_sizes=verify_artifacts(workspace, output.files),
-            artifact_lines=artifact_line_counts(workspace, output.files),
+            artifact_sizes=verify_artifacts(root, output.files),
+            artifact_lines=artifact_line_counts(root, output.files),
         )
 
     async def _repair(self, role: Role, model: str, run, error: str):
