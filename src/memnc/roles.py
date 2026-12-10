@@ -10,7 +10,7 @@ from .schema import MessageTuple, Role
 
 # Recorded with every bench result and worker deposit. Bump it when the prompt
 # text changes; records written under an older value keep that value.
-PROMPT_VERSION = "1.2"
+PROMPT_VERSION = "1.3"
 
 MAX_FILE_CHARS = 20_000
 MAX_PROMPT_CHARS = 90_000
@@ -46,9 +46,15 @@ SYSTEM_PROMPTS: dict[Role, str] = {
         "so it never runs before the code/artefact it needs exists. Steps without "
         "`depends_on` may run in parallel. Give each step a stable `id` (s1, s2, ...) "
         "so dependencies can reference it. "
+        "If the task is already implemented in the workspace, or the requested "
+        "change needs no edit at all, do NOT invent work: reply with "
+        '{"noop": true, "notes": "already done: <file:line / evidence>"} and the '
+        "task closes as DONE. Ask a question only when a real decision is "
+        "missing, never just because the workspace looks unfamiliar. "
         "Reply with ONLY a JSON object of the form:\n"
         '{"plan": [{"step": 1, "description": "...", "files": ["path"]}], "notes": "..."}\n'
-        'or {"question": "..."} to ask back. No prose, no markdown fences.'
+        'or {"question": "..."} to ask back, or {"noop": true, "notes": "..."}. '
+        "No prose, no markdown fences."
     ),
     Role.CODER: (
         "You are the CODER in a multi-agent software engineering mesh. "
