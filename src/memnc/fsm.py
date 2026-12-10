@@ -21,6 +21,7 @@ EventType = Literal[
     "human_decision",
     "ask",
     "answer",
+    "noop",
 ]
 ActionType = Literal["dispatch", "finish", "escalate", "cancel", "schedule", "park", "ask"]
 
@@ -143,6 +144,10 @@ def _received(event: Event, lim: _Limits) -> Transition | None:
 
 
 def _planning(event: Event, lim: _Limits) -> Transition | None:
+    if event.type == "noop":
+        # The planner found nothing to change (task already done / out of scope).
+        # Close instead of inventing a step the coder would have to fake.
+        return Transition(TaskState.DONE, (Action("finish"),), attempt_reset=True)
     if event.type == "result" and event.ok:
         if lim.self_assign:
             return Transition(

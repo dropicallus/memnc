@@ -1641,6 +1641,12 @@ class Worker:
                 question = snapshot.question_output(envelope.role)
                 if question:
                     event = Event("ask", reason=question, role=envelope.role)
+                elif envelope.role is Role.PLANNER and snapshot.plan is not None and snapshot.plan.noop:
+                    event = Event(
+                        "noop",
+                        ok=True,
+                        reason=snapshot.plan.notes or "planner reported nothing to do",
+                    )
                 # T5: stream the coder/critic debate as events + history
                 await emit_debate(self.bus, snapshot, envelope.role)
             except Exception as exc:  # noqa: BLE001

@@ -797,6 +797,19 @@ class Orchestrator:
             if event.ok and snapshot.question_output(envelope.role):
                 question = snapshot.question_output(envelope.role)
                 event = Event("ask", reason=question, role=envelope.role)
+            elif (
+                event.ok
+                and envelope.role is Role.PLANNER
+                and snapshot.plan is not None
+                and snapshot.plan.noop
+            ):
+                # Explicit no-op plan: the work is already done / out of scope.
+                # Close the task instead of running an invented coder step.
+                event = Event(
+                    "noop",
+                    ok=True,
+                    reason=snapshot.plan.notes or "planner reported nothing to do",
+                )
             if (
                 envelope.role is Role.CRITIC
                 and snapshot.critique is not None

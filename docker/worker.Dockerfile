@@ -21,7 +21,7 @@ RUN pip install --no-cache-dir . \
 # redirected so the fixed path survives the ${UID:-1000} runtime user
 # (rootfs is read_only, /tmp is tmpfs — nothing may live under $HOME then).
 RUN apt-get update \
-    && apt-get install -y --no-install-recommends curl ca-certificates openssh-client \
+    && apt-get install -y --no-install-recommends curl ca-certificates openssh-client git \
     && rm -rf /var/lib/apt/lists/* \
     && HOME=/usr/local sh -c 'curl -fsSL https://opencode.ai/install | bash' \
     && ln -s /usr/local/.opencode/bin/opencode /usr/local/bin/opencode \

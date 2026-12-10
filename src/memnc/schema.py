@@ -528,13 +528,14 @@ class PlanStep(BaseModel):
 
 class PlannerOutput(BaseModel):
     question: str = ""  # non-empty: the planner asks back instead of planning
+    noop: bool = False  # explicit "already done / nothing to change" — closes as DONE
     plan: list[PlanStep] = Field(default_factory=list)
     notes: str = ""
 
     @field_validator("plan")
     @classmethod
     def _non_empty(cls, value: list[PlanStep], info) -> list[PlanStep]:
-        if not value and not info.data.get("question"):
+        if not value and not (info.data.get("question") or info.data.get("noop")):
             raise ValueError("plan must contain at least one step")
         return value
 

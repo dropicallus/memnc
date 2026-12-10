@@ -10,6 +10,10 @@ dist/
 .env.bak*
 secrets/
 workspace/
+# Per-task git worktrees + model dirs mounted into worker containers live in
+# the repo checkout; they must never dirty `git status` (merges refuse then).
+.worktrees/
+ai_models/
 data/
 *.log
 

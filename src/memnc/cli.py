@@ -183,11 +183,39 @@ async def cmd_tail(args: argparse.Namespace, settings: Settings) -> int:
     return 0
 
 
+async def _resolve_task_id(bus: Bus, raw: str, minimum: int = 6) -> str | None:
+    """Resolve a task id given in full or as a unique prefix.
+
+    Task ids are 22-char hex-ish strings; humans copy the short form shown in
+    ``meshctl tasks`` / Telegram, so every id-taking command accepts a unique
+    prefix of at least ``minimum`` chars. Returns ``None`` when nothing
+    matches; raises ``ValueError`` when the prefix is ambiguous.
+    """
+    tid = (raw or "").strip().lstrip("#")
+    if not tid:
+        return None
+    if await bus.get_snapshot(tid) is not None:
+        return tid
+    if len(tid) < minimum:
+        return None
+    matches = [t.task_id for t in await bus.list_tasks() if t.task_id.startswith(tid)]
+    if len(matches) == 1:
+        return matches[0]
+    if len(matches) > 1:
+        raise ValueError(f"ambiguous task id {tid}: {', '.join(sorted(matches))}")
+    return None
+
+
 async def cmd_state(args: argparse.Namespace, settings: Settings) -> int:
     bus = Bus(settings)
     await bus.connect()
     try:
-        snapshot = await bus.get_snapshot(args.task_id)
+        try:
+            task_id = await _resolve_task_id(bus, args.task_id)
+        except ValueError as exc:
+            print(str(exc), file=sys.stderr)
+            return 1
+        snapshot = await bus.get_snapshot(task_id) if task_id else None
         if snapshot is None:
             print(f"task not found: {args.task_id}", file=sys.stderr)
             return 1
@@ -770,11 +798,24 @@ async def cmd_gate(args: argparse.Namespace, settings: Settings) -> int:
 
 async def cmd_answer(args: argparse.Namespace, settings: Settings) -> int:
     """Reply to a task parked in WAIT_INPUT (an agent asked a question)."""
+    bus = Bus(settings)
+    await bus.connect()
+    try:
+        try:
+            task_id = await _resolve_task_id(bus, args.task_id)
+        except ValueError as exc:
+            print(str(exc), file=sys.stderr)
+            return 1
+    finally:
+        await bus.close()
+    if task_id is None:
+        print(f"unknown task {args.task_id}", file=sys.stderr)
+        return 1
     client = await _connect(settings)
     cmd = ControlCommand(
         action="answer",
         agent_id=args.by,
-        task_id=args.task_id.lstrip("#"),
+        task_id=task_id,
         text=" ".join(args.text),
     )
     try:
