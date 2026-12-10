@@ -50,6 +50,19 @@ def _parse_ts(value: str) -> datetime | None:
 
 _TASK_LINE = re.compile(r"^\s*(?:[-*]|\d+[.)])\s+")
 
+# An entry whose whole title/prompt is an opaque reference ("b-1a2b3c4d",
+# "1a2b3c4d5e6f...") carries no task text. The driver would submit the ID
+# alone and the planner ends up asking what the workspace is supposed to
+# contain. Such entries are expanded at the claim boundary by
+# cli._resolve_backlog_task_text (backlog id -> roadmap row -> task text).
+BARE_REF_RE = re.compile(r"^\[?((?:b-)?[0-9a-f]{8}|[0-9a-f]{12,})\]?$", re.IGNORECASE)
+
+
+def is_bare_ref(text: str) -> bool:
+    """True when ``text`` is nothing but a backlog/mesh id."""
+    return bool(BARE_REF_RE.match((text or "").strip()))
+
+
 def decompose_plan(text: str) -> list[str]:
     """Split a plan document into task prompts.
 
@@ -240,6 +253,22 @@ class BacklogStore:
             else:
                 task.status = "planned"
                 task.claimant = ""
+        await kv.put(backlog_id, task.model_dump_json().encode())
+        return task
+
+    async def retitle(
+        self, backlog_id: str, *, title: str, prompt: str
+    ) -> BacklogTask | None:
+        """Replace a reference-only title/prompt with the resolved task text."""
+        kv = await self._ensure_kv()
+        try:
+            entry = await kv.get(backlog_id)
+        except (KeyError, NotFoundError):
+            return None
+        task = BacklogTask.model_validate_json(entry.value)
+        task.title = title
+        task.prompt = prompt
+        task.updated_at = _now()
         await kv.put(backlog_id, task.model_dump_json().encode())
         return task
 

@@ -19,9 +19,11 @@ import nats
 
 from .backends import make_backend
 from .backlog import (
+    BARE_REF_RE,
     MAX_ATTEMPTS,
     BacklogStore,
     decompose_plan,
+    is_bare_ref,
     make_strong_retry,
     should_strong_retry,
 )
@@ -1254,9 +1256,18 @@ async def cmd_backlog_add(args: argparse.Namespace, settings: Settings) -> int:
     client = await _connect(settings)
     try:
         store = await _backlog_store(client)
+        title = args.title
+        prompt = args.prompt or args.title
+        if is_bare_ref(title) and is_bare_ref(prompt):
+            print(
+                f"refusing to add {title!r}: an id is not a task. Pass a title or "
+                "--prompt with the deliverable, or reference a roadmap row [T<id>].",
+                file=sys.stderr,
+            )
+            return 2
         task = await store.add(
-            title=args.title,
-            prompt=args.prompt or args.title,
+            title=title,
+            prompt=prompt,
             plan_id=args.plan_id or "",
             deps=args.dep or [],
             harness=args.harness or "",
@@ -1390,6 +1401,62 @@ def _roadmap_claim_block(title: str, roadmap_text: str) -> str | None:
     return f"roadmap {state}"
 
 
+async def _resolve_backlog_task_text(
+    store, title: str, prompt: str, roadmap_text: str
+) -> tuple[str, str] | None:
+    """Expand a reference-only entry into real task text.
+
+    A backlog entry that contains nothing but an id (``b-1a2b3c4d``) reaches the
+    planner as the id alone: no section, no deliverable, so it asks what the
+    workspace is supposed to contain and burns a coder run. Follow the
+    reference (at most three hops) to something actionable:
+
+    1. the referenced backlog entry's own title/prompt,
+    2. a ``[T<id>]`` roadmap marker -> the roadmap row's title + evidence.
+
+    Returns ``(title, prompt)`` or None when nothing substantive is found.
+    """
+    from .board import get_task
+
+    current_title = (title or "").strip()
+    current_prompt = (prompt or "").strip()
+    visited: set[str] = set()
+    for _ in range(3):
+        marker = _TASK_MARKER.search(current_title) or _TASK_MARKER.search(current_prompt)
+        if marker:
+            try:
+                row = get_task(roadmap_text, marker.group(1))
+            except KeyError:
+                return None
+            lines = [f"Roadmap {row['id']}: {row['title']}"]
+            if row.get("evidence"):
+                lines.append(f"Context from the roadmap: {row['evidence']}")
+            lines.append(
+                "Read docs/roadmap.md first for this task's section and implement it. "
+                "Change only what this task requires."
+            )
+            return f"[{row['id']}] {row['title']}".strip(), "\n".join(lines)
+        # A substantive prompt is all we need; an id-only title is cosmetic.
+        if current_prompt and not is_bare_ref(current_prompt):
+            return (current_title or current_prompt), current_prompt
+        ref = ""
+        for candidate in (current_title, current_prompt):
+            match = BARE_REF_RE.match(candidate)
+            if match:
+                ref = match.group(1)
+                break
+        if not ref:
+            return None
+        if ref in visited:
+            return None
+        visited.add(ref)
+        entry = await store.get(ref)
+        if entry is None:
+            return None
+        current_title, current_prompt = entry.title.strip(), entry.prompt.strip()
+    return None
+
+
 async def _driver_cycle(client, settings: Settings, driver: str) -> bool:
     """One claim->submit->watch->mark cycle. Returns True when work was done."""
     store = await _backlog_store(client)
@@ -1410,6 +1477,27 @@ async def _driver_cycle(client, settings: Settings, driver: str) -> bool:
         )
         await store.mark(claimed.id, "done")
         return True
+    if is_bare_ref(claimed.title) or is_bare_ref(claimed.prompt):
+        resolved = await _resolve_backlog_task_text(
+            store, claimed.title, claimed.prompt, roadmap_text
+        )
+        if resolved is None:
+            print(
+                f"{driver}: {claimed.id} carries only a reference "
+                f"({claimed.title.strip()!r}) and resolves to nothing; marking failed",
+                file=sys.stderr,
+                flush=True,
+            )
+            await store.mark(claimed.id, "failed")
+            return True
+        new_title, new_prompt = resolved
+        print(
+            f"{driver}: {claimed.id} reference resolved -> {new_title}",
+            flush=True,
+        )
+        updated = await store.retitle(claimed.id, title=new_title, prompt=new_prompt)
+        if updated is not None:
+            claimed = updated
     print(f"{driver}: claimed {claimed.id} ({claimed.title})", flush=True)
     try:
         mesh_task_id = await _backlog_submit(
