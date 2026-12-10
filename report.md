@@ -20,3 +20,7 @@ Tests covered: `test_add_positive`, `test_add_negative`, `test_add_zero`, `test_
 
 The single warning is an unrelated `PytestDeprecationWarning` from the project's
 pytest-asyncio configuration; it does not affect the tests.
+$ python -m pytest test_hello_pi.py -q
+....                                                                     [100%]
+4 passed in 0.01s
+exit=0
