@@ -1,26 +1,34 @@
-# Per-node worktrees (coder isolation)
+# Worktrees: one per task, not one per lane
 
-node-a and node-b run on the same host, so before this change both coder lanes
-wrote into the same `/workspace` (`memnc/workspace`, an untracked copy of the
-tree). Two lanes editing one file is a silent data race: the second writer wins,
-the first lane's task still reports success.
+Every local worker container mounts the **same** host checkout at `/workspace`
+(`${MEMNC_REPO_ROOT:-/home/frank/memnc}:/workspace` in `docker-compose.yml`).
+That is intentional — the mesh transfers *file contents*, not working trees — so
+the old layout with per-node worktrees (`/home/frank/memnc-work/node-a|b`,
+branches `mesh/node-a|b`) was dropped. Those directories were stale copies left
+behind by the abandoned lane design and have been removed; `scripts/mesh-worktree.sh`
+only remains useful on a host that wants its own clone per mesh node.
 
-Now every node owns a branch and a worktree:
+## What happens per claim
 
-| node | worktree | branch | mounted at |
-|---|---|---|---|
-| node-a | `/home/frank/memnc-work/node-a` | `mesh/node-a` | `/workspace` in `worker-{planner,coder,critic}` |
-| node-b | `/home/frank/memnc-work/node-b` | `mesh/node-b` | `/workspace` in `worker-*-b` |
-| node-c (180) | `~/memnc` clone | `mesh/node-c` | its own `./workspace` |
+`WORKTREE_REPO_ROOT=/workspace` plus `WORKTREE_SANDBOX=true` makes the worker
+create a throwaway worktree for the task:
 
-`data/` stays shared (one backlog/KV mirror) and `~/ai_models` is still mounted
-read-only over `/workspace/ai_models`.
+1. `tempfile.mkdtemp(prefix="mtree-")` inside the container, then
+   `git worktree add -b mem-<task8> <tmp>/mem-<task8> HEAD`.
+2. The harness runs with that directory as its repo root.
+3. The worker harvests the changed files, commits on `mem-<task8>`, and removes
+   the worktree — **including the `mtree-*` wrapper**, which is owned by the
+   worker because it created it.
+4. On startup the worker runs `git worktree prune --expire=now`. The `.git`
+   directory is shared through the bind mount, so a container restart that
+   wipes `/tmp` would otherwise leave a dangling record for every in-flight
+   task, and `git worktree list` would accumulate them forever.
 
 ## How code crosses nodes
 
-Nothing is rsynced and no worktree is shipped. Each host has its own clone plus
-one worktree per lane, so git refs never leave the machine. What travels is the
-**changed file content** of a task revision:
+Nothing is rsynced and no worktree is shipped. Each host has its own clone, so
+git refs never leave the machine. What travels is the **changed file content** of
+a task revision:
 
 1. After a coder harvests, it publishes `{task_id, rev, files, meta}` as
    `task/<task_id>/rev-<nnnn>.json` into the NATS object store
@@ -38,20 +46,17 @@ So: not worktrees, not commits — file contents over NATS, one revision at a
 time. The practical consequence is that git history is per-host and the object
 store is the only shared truth about *what the code looked like* for a task.
 
-## Day-to-day
+## Inspecting the current state
 
 ```bash
-scripts/mesh-worktree.sh list      # worktrees + branches
-scripts/mesh-worktree.sh status    # uncommitted work per lane
-scripts/mesh-worktree.sh diff      # diffstat per lane
-scripts/mesh-worktree.sh merge     # merge mesh/node-a and mesh/node-b into main
-scripts/mesh-worktree.sh create node-x
+git worktree list                 # expect only /home/frank/memnc
+git branch --list 'mem-*'         # per-task branches; delete merged ones
+scripts/mesh-worktree.sh list     # legacy lane helper (no-op here today)
 ```
 
-The lanes never merge themselves: a coder writes and (optionally) commits on its
-own branch, the critic reviews that branch's worktree, and merging into `main`
-is an explicit step — conflicts go to the normal resolver, not to a silent
-last-writer-wins.
+Unmerged `mem-<task8>` branches belong to failed or abandoned tasks. They are
+the only copy of that work, so keep them until the task is re-run or its diff
+has been reviewed.
 
 ## Harness sandbox (`WORKTREE_SANDBOX`)
 
@@ -64,7 +69,7 @@ the note after `WorktreeTask.open()`, with the checkout path.
 
 ## Rules
 
-- **One lane per worktree.** Never mount the same worktree into two coder
+- **One worktree per claim.** Never mount the same worktree into two coder
   containers; that reintroduces the race with extra steps.
 - **Worktrees start at `HEAD`.** Uncommitted WIP on `main` is not in them; if a
   task must see WIP, commit it on `main` first (or cherry-pick into the lane).

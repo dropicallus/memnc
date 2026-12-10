@@ -84,7 +84,7 @@ from .synergy import (
 )
 from .version import code_version, is_stale
 from .vram_probe import fetch_loaded_models
-from .worktree import WorktreeTask, commit_reachable
+from .worktree import WorktreeTask, commit_reachable, prune_stale
 
 log = logging.getLogger(__name__)
 
@@ -518,6 +518,15 @@ class Worker:
         # An envelope node targets one worker; None stops every worker.
         assert self.bus.nc is not None
         await self.bus.nc.subscribe(SUBJECT_SHUTDOWN, cb=self._on_shutdown)
+        if self.settings.worktree_sandbox and self.settings.worktree_repo_root:
+            # A previous container may have died between "worktree add" and
+            # "worktree remove", leaving records for directories that are gone.
+            try:
+                dropped = await prune_stale(Path(self.settings.worktree_repo_root))
+                if dropped:
+                    log.info("pruned stale worktrees", extra={"dropped": dropped})
+            except Exception:  # noqa: BLE001 - hygiene must never block startup
+                log.warning("worktree prune failed", exc_info=True)
         log.info(
             "worker ready",
             extra={

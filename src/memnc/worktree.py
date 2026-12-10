@@ -259,8 +259,30 @@ async def remove_worktree(repo: Path, worktree: Path, discard: bool = True) -> N
     except _GitError:
         branch = ""
     await _git("worktree", "remove", "--force", str(worktree), cwd=repo, check=False)
+    # The sandbox parent (``mtree-*``) belongs to us: tempfile.mkdtemp made it,
+    # so drop it as well or every task leaks an empty directory in the container.
+    parent = worktree.parent
+    if parent.name.startswith("mtree-"):
+        try:
+            parent.rmdir()
+        except OSError:
+            pass
     if discard and branch and not branch.startswith("HEAD"):
         await _git("branch", "-D", branch, cwd=repo, check=False)
+
+
+async def prune_stale(repo: Path) -> int:
+    """Drop admin records for worktrees whose directory no longer exists.
+
+    Sandboxes live under a container's ``/tmp``; a container restart deletes the
+    tree while its record stays in the shared ``.git`` (the repo is bind-mounted).
+    Without this the registry grows with every redeploy and ``git worktree list``
+    fills up with prunable entries. Returns the number of records dropped.
+    """
+    out = await _git("worktree", "list", "--porcelain", cwd=repo)
+    await _git("worktree", "prune", "--expire=now", cwd=repo, check=False)
+    after = await _git("worktree", "list", "--porcelain", cwd=repo)
+    return out.count("worktree ") - after.count("worktree ")
 
 
 class WorktreeTask:

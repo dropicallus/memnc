@@ -8,11 +8,14 @@ reproducing exactly what the worker's DONE gate will assert.
 from __future__ import annotations
 
 import os
+import shutil
 import subprocess
+import tempfile
+from pathlib import Path
 
 import pytest
 
-from memnc.worktree import WorktreeTask
+from memnc.worktree import WorktreeTask, prune_stale
 
 
 def git(repo, *args):
@@ -137,3 +140,33 @@ async def test_conflicting_local_edit_is_merged_and_parked(repo):
     git(repo, "stash", "drop")
     await task.close()
     assert git(repo, "branch", "--list", branch).stdout.count(branch) == 0
+
+
+@pytest.mark.asyncio
+async def test_close_removes_sandbox_wrapper_dir(repo):
+    """The mtree-* wrapper must go too: one empty dir leaked per task before."""
+    task = WorktreeTask(repo)
+    wt, _branch = await task.open()
+    wrapper = wt.parent
+    assert wrapper.name.startswith("mtree-")
+
+    await task.close()
+
+    assert not wt.exists()
+    assert not wrapper.exists(), "the mtree-* wrapper directory leaked"
+    assert git(repo, "worktree", "list", "--porcelain").stdout.count("worktree ") == 1
+
+
+@pytest.mark.asyncio
+async def test_prune_stale_drops_records_of_vanished_worktrees(repo):
+    """A container restart deletes /tmp/mtree-* but the .git record survives."""
+    path = Path(tempfile.mkdtemp(prefix="mtree-")) / "mem-ghost"
+    git(repo, "worktree", "add", "-b", "mem-ghost", str(path), "HEAD")
+    shutil.rmtree(path)
+
+    assert "mem-ghost" in git(repo, "worktree", "list").stdout
+
+    dropped = await prune_stale(repo)
+
+    assert dropped >= 1
+    assert "mem-ghost" not in git(repo, "worktree", "list").stdout

@@ -7,7 +7,7 @@ import time
 
 from memnc.config import Settings
 from memnc.orchestrator import Orchestrator
-from memnc.schema import TaskSnapshot, TaskState
+from memnc.schema import Role, TaskSnapshot, TaskState
 
 
 def _snapshot(task_id: str, **fields) -> TaskSnapshot:
@@ -159,6 +159,57 @@ def test_stale_claim_pass_continues_after_a_failing_snapshot():
     asyncio.run(orch._reap_stale_claims())
 
     assert bus.released == ["c1", "c2"]
+
+
+def test_claim_without_dispatch_record_still_times_out():
+    """Aborted dispatch leaves a claim with no ``last_action``.
+
+    Before the fallback such a task was invisible to the timeout reaper and sat
+    in CODING until the claim TTL (hours with large timeouts) expired.
+    """
+    settings = Settings(node_name="orchestrator")
+    deadline = settings.timeout_for(Role.CODER) + settings.orchestrator_grace_s + 5
+    stale = _snapshot(
+        "no-dispatch",
+        state=TaskState.CODING,
+        claimed_by="node-a-coder:coder",
+        claimed_at_epoch=time.time() - deadline,
+    )
+    orch = _orchestrator(ListBus([stale]))
+    applied: list[tuple[str, str]] = []
+
+    async def apply(snapshot, event):
+        applied.append((snapshot.task_id, event.reason))
+
+    orch._apply = apply  # type: ignore[method-assign]
+
+    asyncio.run(orch._reap_timeouts())
+
+    assert [task_id for task_id, _ in applied] == ["no-dispatch"]
+    assert "coder timed out" in applied[0][1]
+
+
+def test_claim_without_dispatch_record_is_left_alone_before_the_deadline():
+    settings = Settings(node_name="orchestrator")
+    limit = settings.timeout_for(Role.CODER) + settings.orchestrator_grace_s
+    # One minute short of the deadline: still owed by the worker.
+    fresh = _snapshot(
+        "just-claimed",
+        state=TaskState.CODING,
+        claimed_by="node-a-coder:coder",
+        claimed_at_epoch=time.time() - (limit - 60),
+    )
+    orch = _orchestrator(ListBus([fresh]))
+    applied: list[str] = []
+
+    async def apply(snapshot, event):
+        applied.append(snapshot.task_id)
+
+    orch._apply = apply  # type: ignore[method-assign]
+
+    asyncio.run(orch._reap_timeouts())
+
+    assert applied == []
 
 
 def test_timeout_loop_runs_every_pass_when_one_fails(monkeypatch):

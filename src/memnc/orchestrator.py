@@ -16,7 +16,7 @@ from .api import ApiServer
 from .bus import Bus
 from .config import Settings, get_settings
 from .failclass import MODEL_LEVEL_KINDS, classify_failure
-from .fsm import Action, Event, done_block_reason, transition
+from .fsm import Action, Event, done_block_reason, role_for_state, transition
 from .fsutil import apply_artifacts
 from .harnesses.workspace import workspace_listing
 from .observations import TaskObservation, observation_from_snapshot
@@ -1834,14 +1834,34 @@ class Orchestrator:
                 if snapshot.state in TERMINAL_STATES:
                     continue
                 last = snapshot.last_action
-                if not last or "at_epoch" not in last:
-                    continue
+                if last and "at_epoch" in last:
+                    limit = (
+                        float(last.get("timeout_s", 60))
+                        + self.settings.orchestrator_grace_s
+                    )
+                    at_epoch = float(last["at_epoch"])
+                    role_name = last.get("role")
+                else:
+                    # A claim without a dispatch record never reaches the check
+                    # below: the task sits in CODING/CRITIQUE until the much
+                    # longer claim TTL expires (hours when timeouts are large).
+                    # The worker's own timeout, measured from the claim, is the
+                    # only deadline we can still bound — use it.
+                    if not snapshot.claimed_by:
+                        continue
+                    role = role_for_state(snapshot.state)
+                    if role is None or not snapshot.claimed_at_epoch:
+                        continue
+                    limit = (
+                        self.settings.timeout_for(role)
+                        + self.settings.orchestrator_grace_s
+                    )
+                    at_epoch = float(snapshot.claimed_at_epoch)
+                    role_name = role.value
                 # A task parked for a human answer is not late: no worker owes a
                 # result, so escalating it would only spam the log and burn CAS.
                 if snapshot.state is TaskState.WAIT_INPUT:
                     continue
-                limit = float(last.get("timeout_s", 60)) + self.settings.orchestrator_grace_s
-                at_epoch = float(last["at_epoch"])
                 if now - at_epoch <= limit:
                     continue
                 if self._timeout_notified.get(snapshot.task_id) == at_epoch:
@@ -1861,7 +1881,7 @@ class Orchestrator:
                     "step timed out",
                     extra={
                         "task_id": snapshot.task_id,
-                        "role": last.get("role"),
+                        "role": role_name,
                         "state": current.state.value,
                     },
                 )
@@ -1870,7 +1890,7 @@ class Orchestrator:
                     Event(
                         "timeout",
                         ok=False,
-                        reason=f"{last.get('role')} timed out after {int(limit)}s",
+                        reason=f"{role_name} timed out after {int(limit)}s",
                     ),
                 )
             except Exception:  # noqa: BLE001 - one bad snapshot must not stop the pass
