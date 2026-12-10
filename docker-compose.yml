@@ -42,6 +42,13 @@ x-mesh-env: &mesh-env
   CLAIM_SYNERGY_GATE: ${CLAIM_SYNERGY_GATE:-true}
   CLAIM_SYNERGY_MIN_SAMPLES: ${CLAIM_SYNERGY_MIN_SAMPLES:-3}
   CLAIM_SYNERGY_MIN_RATIO: ${CLAIM_SYNERGY_MIN_RATIO:-0.3}
+  # 14.14 readiness: every worker probes its own inference endpoint before it
+  # claims or advertises healthy. Liveness alone is not readiness — a node
+  # with a dead backend used to win work it could only fail. Set to false only
+  # for workers that legitimately have no model backend.
+  BACKEND_PROBE_ENABLED: ${BACKEND_PROBE_ENABLED:-true}
+  BACKEND_PROBE_TTL_S: ${BACKEND_PROBE_TTL_S:-15}
+  BACKEND_PROBE_TIMEOUT_S: ${BACKEND_PROBE_TIMEOUT_S:-4}
   PLANNER_TIMEOUT_S: ${PLANNER_TIMEOUT_S:-180}
   CODER_TIMEOUT_S: ${CODER_TIMEOUT_S:-600}
   CRITIC_TIMEOUT_S: ${CRITIC_TIMEOUT_S:-180}

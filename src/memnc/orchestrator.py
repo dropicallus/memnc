@@ -1015,7 +1015,7 @@ class Orchestrator:
         rep = {r.model: r for r in reps}
         candidates: list[str] = []
         for node in nodes:
-            if node.paused or role not in node.roles:
+            if node.paused or not node.healthy or role not in node.roles:
                 continue
             for model in node.models:
                 info = rep.get(model)
@@ -1079,7 +1079,7 @@ class Orchestrator:
         rep = {r.model: r for r in reps}
         candidates: list[str] = []
         for node in nodes:
-            if node.paused or role.value not in node.roles:
+            if node.paused or not node.healthy or role.value not in node.roles:
                 continue
             for model in node.models:
                 info = rep.get(model)
@@ -1180,7 +1180,7 @@ class Orchestrator:
         retired = {rep.model for rep in await self.bus.list_reputation() if rep.retired}
         routes: list[str] = []
         for node in nodes:
-            if node.paused or role not in node.roles:
+            if node.paused or not node.healthy or role not in node.roles:
                 continue
             for model in node.models:
                 route = f"{node.node_id}:{model}"

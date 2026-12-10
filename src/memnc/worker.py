@@ -146,6 +146,54 @@ async def fetch_disk_models(base_url: str) -> list[str]:
         return []
 
 
+async def probe_backend(
+    base_url: str,
+    *,
+    api_key: str | None = None,
+    timeout: float = 4.0,
+) -> tuple[bool, str]:
+    """14.14: readiness probe — can this node actually serve its model?
+
+    A worker process can heartbeat for hours while its inference endpoint is
+    down (the backend lives outside the container). Liveness is not
+    readiness: before claiming or advertising ready, a node asks its own
+    endpoint for a model list. Any 2xx answer counts; a 404 means the wrong
+    API flavour (OpenAI vs Ollama), so the next path is tried. Transport
+    errors return immediately — a dead host has no other paths either.
+
+    Returns ``(ok, error)``; the error string never contains the api key.
+    """
+    import json as _json
+    import urllib.error
+    import urllib.request
+
+    def _probe() -> tuple[bool, str]:
+        last = "unreachable"
+        for path in ("/v1/models", "/api/tags", "/health"):
+            request = urllib.request.Request(f"{base_url.rstrip('/')}{path}")
+            if api_key:
+                request.add_header("Authorization", f"Bearer {api_key}")
+            try:
+                with urllib.request.urlopen(  # noqa: S310 - configured internal URL
+                    request, timeout=timeout
+                ) as resp:
+                    _json.loads(resp.read() or b"{}")
+                    return True, ""
+            except urllib.error.HTTPError as exc:
+                last = f"HTTP {exc.code} on {path}"
+                if exc.code == 404:
+                    continue  # try the other API flavour
+                return False, last
+            except Exception as exc:  # noqa: BLE001 - any failure means unready
+                return False, f"{type(exc).__name__}: {exc}"[:200]
+        return False, last
+
+    try:
+        return await asyncio.to_thread(_probe)
+    except Exception as exc:  # noqa: BLE001 - probe must never kill the loop
+        return False, f"{type(exc).__name__}: {exc}"[:200]
+
+
 async def fetch_model_sizes(base_url: str) -> dict[str, int]:
     """15.4.6 fit gate: model disk bytes from the Ollama store listing.
 
@@ -401,6 +449,12 @@ class Worker:
         # after a hard model fault (avoids immediately re-winning the very
         # task that just died on this instance).
         self._model_fault_until: float = 0.0
+        # 14.14: cached readiness of this node's inference backend. Starts
+        # optimistic; the first heartbeat/claim poll replaces it with a real
+        # probe so a dead :8095 keeps the node out of the pool.
+        self._backend_ok: bool = True
+        self._backend_error: str = ""
+        self._backend_probe_at: float = 0.0
 
     @property
     def role(self) -> Role:
@@ -494,6 +548,42 @@ class Worker:
         """T4: True while this node is human-paused (no claims)."""
         node = await self.bus.get_node(self.settings.node_name)
         return node is not None and node.paused
+
+    async def _backend_ready(self, *, force: bool = False) -> bool:
+        """14.14: cached readiness probe of this node's inference backend.
+
+        Cached for ``backend_probe_ttl_s`` so the claim loop (one poll per
+        second) does not hammer the endpoint. A dead backend flips the node to
+        unready: it stops claiming and advertises ``healthy=False``, so the
+        orchestrator skips it as well. Set ``BACKEND_PROBE_ENABLED=false`` for
+        workers that legitimately have no local backend.
+        """
+        if not self.settings.backend_probe_enabled:
+            return True
+        now = time.time()
+        if not force and now - self._backend_probe_at < self.settings.backend_probe_ttl_s:
+            return self._backend_ok
+        ok, error = await probe_backend(
+            self.settings.inference_base_url,
+            api_key=self.settings.inference_api_key,
+            timeout=self.settings.backend_probe_timeout_s,
+        )
+        self._backend_probe_at = now
+        if ok != self._backend_ok:
+            if ok:
+                log.info("backend ready again — claims resumed")
+            else:
+                log.warning(
+                    "backend unready — node stops claiming and is skipped for dispatch",
+                    extra={
+                        "node": self.settings.node_name,
+                        "base_url": self.settings.inference_base_url,
+                        "error": error,
+                    },
+                )
+        self._backend_ok = ok
+        self._backend_error = error
+        return ok
 
     async def _on_shutdown(self, msg) -> None:
         """Q6: respond to a graceful-stop broadcast on mesh.shutdown.
@@ -719,6 +809,10 @@ class Worker:
         model = self.settings.model_for(self.role)
         while not self._stop.is_set():
             self._heartbeat_loops += 1
+            # 14.14: the heartbeat carries readiness, not just liveness. A
+            # node whose backend is down still beats (the process is up) but
+            # advertises healthy=False so it is never routed work.
+            await self._backend_ready()
             envelope = Envelope(
                 task_id="heartbeat",
                 trace_id="heartbeat",
@@ -733,6 +827,7 @@ class Worker:
                     "harness": self.settings.harness_coder,
                     "busy": self._busy,
                     "task_id": self._current_task,
+                    "healthy": self._backend_ok,
                 },
             )
             try:
@@ -769,6 +864,8 @@ class Worker:
                         # Slice B: the harness this node's instances run by
                         # default (per-task override via TaskSubmission).
                         harness=self.settings.harness_coder,
+                        healthy=self._backend_ok,
+                        health_error=self._backend_error,
                     )
                 )
                 # Slice C (prep): one roster entry per instance, so the pool
@@ -1601,6 +1698,11 @@ class Worker:
                 # T4: a paused node pulls no work (flag survives heartbeat
                 # refreshes; cleared by resume_node or a process restart).
                 if await self._paused():
+                    continue
+                # 14.14: liveness is not readiness. No claims while this
+                # node's own backend cannot serve the model — otherwise a
+                # dead :8095 wins work it can only fail.
+                if not await self._backend_ready():
                     continue
                 # Slice A: after a hard model fault this worker stands down
                 # for model_fault_cooldown_s so it does not immediately

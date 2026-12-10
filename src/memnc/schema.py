@@ -219,6 +219,11 @@ class NodeInfo(BaseModel):
     harness: str = ""
     load: float = 0.0
     paused: bool = False  # T4: human pause — claim loop skips this node
+    # 14.14: liveness is not readiness. A worker process can heartbeat while
+    # its inference backend is down; such a node must neither claim nor be
+    # routed to. healthy is the worker's own probe of its model endpoint.
+    healthy: bool = True
+    health_error: str = ""
     updated_at: str = Field(default_factory=now_iso)
 
     def key(self) -> str:
@@ -247,6 +252,9 @@ class NodeInfo(BaseModel):
             # T4: a pause must survive heartbeat refreshes; only resume_node
             # (or the node's own restart) clears it again.
             paused=self.paused or other.paused,
+            # 14.14: one dead instance makes the host unready for dispatch.
+            healthy=self.healthy and other.healthy,
+            health_error=self.health_error or other.health_error,
             updated_at=now_iso(),
         )
 

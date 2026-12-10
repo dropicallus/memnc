@@ -111,6 +111,15 @@ class Settings(BaseSettings):
     # After this long without a new observation a benched server may try one
     # probe claim; otherwise the gate deadlocks (no claim -> no evidence).
     claim_synergy_cooldown_s: int = 1800
+    # 14.14: readiness probe. Liveness (a running worker process) says nothing
+    # about the inference backend: a node whose :8095 is down still heartbeats
+    # and would claim work it cannot run. Each worker therefore probes its own
+    # model endpoint before advertising/claiming; an unready node is skipped by
+    # both the claim loop and the orchestrator's route selection.
+    backend_probe_ttl_s: float = Field(default=15.0, ge=0.0)
+    backend_probe_timeout_s: float = Field(default=4.0, gt=0.0)
+    # A node with no backend at all (pure orchestrator, CI) can opt out.
+    backend_probe_enabled: bool = True
     # Slice A (fallback-by-rotation): when a worker-driven self-pipeline step
     # dies on a HARD model fault (unreachable backend, HTTP 404/5xx, timeout),
     # the worker releases the claim and the task goes back into the pool

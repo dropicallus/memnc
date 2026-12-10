@@ -351,3 +351,25 @@ def test_dispatch_skips_paused_nodes_and_pinned_roles(monkeypatch):
     pinned.model_override = "human-pick"
     assert _dispatch_model(orchestrator, bus, pinned, Role.CODER) == "human-pick"
     assert pinned.model_overrides == {}
+
+
+def test_dispatch_skips_nodes_with_a_dead_backend(monkeypatch):
+    """14.14: a heartbeating node whose model endpoint is down is not a route."""
+    _pin_rng(monkeypatch)
+    orchestrator, _ = _orchestrator(capacity_routing=True)
+    nodes = [
+        NodeInfo(node_id="n2", roles=["coder"], models=["m-c"]),
+        NodeInfo(
+            node_id="n1",
+            roles=["coder"],
+            models=["m-b"],
+            healthy=False,
+            health_error="ConnectionRefusedError",
+        ),
+    ]
+    bus = RoutingBus(nodes)
+    bus.capacity["n1:m-b"] = _strong("n1:m-b")
+    orchestrator.bus = bus  # type: ignore[assignment]
+    snapshot = _snapshot("cap-dis-unhealthy", state=TaskState.CODING)
+    assert _dispatch_model(orchestrator, bus, snapshot, Role.CODER) is None
+    assert snapshot.model_overrides == {}
