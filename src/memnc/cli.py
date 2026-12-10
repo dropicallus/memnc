@@ -9,9 +9,11 @@ import json
 import os
 import re
 import sys
+import tempfile
 import time
 from collections.abc import Awaitable, Callable
 from datetime import UTC, datetime
+from pathlib import Path
 
 import nats
 
@@ -29,6 +31,7 @@ from .backlog import (
 from .backup import dump_buckets, restore_buckets
 from .bus import Bus
 from .config import Settings, get_settings
+from .harnesses import get_harness
 from .roadmap import missing as missing_roadmap_rows
 from .roadmap import open_tasks
 from .schema import (
@@ -1735,6 +1738,82 @@ def cmd_wol(args: argparse.Namespace, settings: Settings) -> int:
     return 0
 
 
+SMOKE_PROMPT = "Create hello.py that prints hello, run it, report the output"
+
+
+async def cmd_harness_smoke(args: argparse.Namespace, settings: Settings) -> int:
+    """Measure one coder harness in isolation against a throwaway workspace.
+
+    Runs the fixed smoke prompt exactly once through the existing
+    ``Harness.run`` path (the same execution path the worker uses), enforces
+    ``--timeout`` around the run, and prints a single JSON result object.
+    """
+    model = args.model or ""
+    ok = True
+    tool_steps = 0
+    error: str | None = None
+    started = time.monotonic()
+    with tempfile.TemporaryDirectory(prefix="meshctl-harness-smoke-") as tmpdir:
+        workspace = Path(tmpdir)
+        try:
+            harness = _make_smoke_harness(args.harness, model, settings)
+            result = await asyncio.wait_for(
+                harness.run(SMOKE_PROMPT, workspace, timeout_s=args.timeout),
+                timeout=args.timeout,
+            )
+            tool_steps = int(getattr(result, "tool_events", 0) or 0)
+            ok = bool(result.ok)
+            if not ok:
+                error = result.error or result.summary or "harness reported ok=false"
+        except TimeoutError:
+            ok = False
+            error = f"timeout after {args.timeout}s"
+        except Exception as exc:  # noqa: BLE001
+            ok = False
+            error = f"{type(exc).__name__}: {exc}"
+    duration_s = round(time.monotonic() - started, 3)
+    print(
+        json.dumps(
+            {
+                "harness": args.harness,
+                "model": model,
+                "ok": ok,
+                "tool_steps": tool_steps,
+                "duration_s": duration_s,
+                "error": error,
+            }
+        )
+    )
+    return 0 if ok else 1
+
+
+def _make_smoke_harness(name: str, model: str, settings: Settings):
+    """Resolve a harness for the smoke run, propagating the model tag best-effort.
+
+    Mirrors the worker's resolution: the in-proc harness needs a backend, the
+    discuss harness needs its model list; everything else takes just the model
+    tag. If a harness rejects the model kwarg we retry without it and the tag
+    is echoed in the JSON output instead.
+    """
+    if name == "inproc":
+        if model:
+            settings.model_coder = model
+        return get_harness("inproc", model=model, backend=make_backend(settings))
+    if name == "discuss":
+        models = [model] if model else list(settings.discuss_models or [])
+        return get_harness(
+            name,
+            model=model or (settings.model_coder or ""),
+            backend=make_backend(settings),
+            discuss_models=models,
+            judge_model=settings.judge_model,
+        )
+    try:
+        return get_harness(name, model=model)
+    except TypeError:
+        return get_harness(name)
+
+
 def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(prog="meshctl")
     subparsers = parser.add_subparsers(dest="command", required=True)
@@ -2146,6 +2225,17 @@ def build_parser() -> argparse.ArgumentParser:
     )
     board_feed.add_argument("--dry-run", action="store_true", help="preview, write nothing")
     board_feed.set_defaults(func=cmd_board_feed)
+
+    harness_smoke = subparsers.add_parser(
+        "harness-smoke",
+        help="measure a coder harness in isolation against a throwaway workspace",
+    )
+    harness_smoke.add_argument("--harness", required=True, help="registered harness name")
+    harness_smoke.add_argument("--model", default="", help="model tag to propagate to the harness")
+    harness_smoke.add_argument(
+        "--timeout", type=float, default=300.0, help="seconds before the run is killed"
+    )
+    harness_smoke.set_defaults(func=cmd_harness_smoke)
 
     return parser
 

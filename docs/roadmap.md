@@ -60,13 +60,12 @@ Generated from the Part I tables by `scripts/board.py`. Edit the rows, not this 
 | T11.26 | Cross-vendor agent handoff through an A2A v1.0 gateway at the edge. A2A is hosted by th... | SUBMITTED |
 | T11.27 | Observability follows the OpenTelemetry GenAI semantic conventions (agent spans, token ... | SUBMITTED |
 
-### P2 — later (17)
+### P2 — later (16)
 
 | ID | Task | State |
 |---|---|---|
 | T1.5 | Durable tasks instead of one-shot (retry, error-aware) | WORKING |
 | T1.6 | VRAM as a schedulable resource on the admission path | SUBMITTED |
-| T3.9 | Pheromone routing: init, selection, worker honouring, decay | WORKING |
 | T6.1 | Experience graph: deposit wiring, trace query, synergy aggregation | WORKING |
 | T8.8 | Hermes plugin as second approval surface | SUBMITTED |
 | T9.4 | Model/server index (host file, not in the repo) | WORKING |
@@ -107,9 +106,9 @@ None.
 | T10.4 | AutoSwarm outlook (heterogeneous harnesses under one roof) | DEFERRED |
 | T11.16 | Per-task subject isolation (NATS accounts) — plan §21.4 item 4 | DEFERRED |
 
-### Completed (39)
+### Completed (40)
 
-T1.1, T1.2, T1.3, T2.1, T2.2, T2.3, T2.4, T2.5, T3.1, T3.2, T3.3, T3.4, T3.5, T3.6, T3.7, T4.6, T5.2, T7.1, T7.3, T8.1, T8.2, T8.3, T8.4, T8.5, T8.6, T8.7, T8.9, T9.1, T9.2, T9.3, T10.1, T10.3, T10.6, T10.7, T11.8, T11.9, T11.10, T11.11, T11.28
+T1.1, T1.2, T1.3, T2.1, T2.2, T2.3, T2.4, T2.5, T3.1, T3.2, T3.3, T3.4, T3.5, T3.6, T3.7, T3.9, T4.6, T5.2, T7.1, T7.3, T8.1, T8.2, T8.3, T8.4, T8.5, T8.6, T8.7, T8.9, T9.1, T9.2, T9.3, T10.1, T10.3, T10.6, T10.7, T11.8, T11.9, T11.10, T11.11, T11.28
 
 ### Canceled (2)
 
@@ -194,7 +193,7 @@ Plan-level queue, claims, routing by evidence.
 | T3.7 | Cross-task dependency resolution | ✅ | §14.15.12 |
 | T3.8 | Swarm-vs-single benchmark | 🟡 | §14.15.9 · **P0**: decides whether E5 and E6 go ahead (§22). Partial: arm A hard tier 31/32 over 32 runs, paused; arms B and C not run; judges differ between arms (see T3.11) |
 | T3.11 | Benchmark rerun with one judge model for arms B and C, and a task set that is not at ceiling | ☐ | **P0** · needed before T3.8 can conclude; resume the saved results (same run ids) |
-| T3.9 | Pheromone routing: init, selection, worker honouring, decay | 🟡 | **P2** · §14.15.10 — consolidation open |
+| T3.9 | Pheromone routing: init, selection, worker honouring, decay | ✅ | **P2** · §14.15.10 — `pheromone.py` (ACO score τ^α·η^β, seeded from the rescue matrix), selection via `route_strategy`, terminal-state deposits, periodic decay loop in the orchestrator |
 | T3.10 | Swarm-to-human legibility (discussion first) | ⏸ | §14.15.11 · deferred, roadmap §22 |
 
 ## E4 Task safety and human-in-the-loop
