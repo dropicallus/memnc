@@ -1840,7 +1840,10 @@ async def cmd_harness_smoke(args: argparse.Namespace, settings: Settings) -> int
     ``Harness.run`` path (the same execution path the worker uses), enforces
     ``--timeout`` around the run, and prints a single JSON result object.
     """
-    model = args.model or ""
+    # Falling back to pi's host-wide defaultProvider sent the smoke at a
+    # long-dead ollama endpoint ("Connection error." x4). Use the mesh's coder
+    # model, which is what the worker would run.
+    model = args.model or settings.model_coder
     ok = True
     tool_steps = 0
     error: str | None = None
