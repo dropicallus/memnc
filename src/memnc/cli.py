@@ -689,13 +689,17 @@ async def cmd_roster(_: argparse.Namespace, settings: Settings) -> int:
             print("no nodes in roster")
             return 0
         for node in nodes:
-            print(
-                f"{node.node_id}  roles={','.join(node.roles) or '-'}  "
+            state = "paused" if node.paused else ("ready" if node.healthy else "unready")
+            line = (
+                f"{node.node_id}  {state}  roles={','.join(node.roles) or '-'}  "
                 f"models={','.join(node.models) or '-'}  "
                 f"disk={','.join(node.disk_models) or '-'}  "
                 f"vram={node.vram_gb or 0:g}GB  gpu={node.gpu or '-'}  "
                 f"updated={node.updated_at}"
             )
+            if not node.healthy and node.health_error:
+                line += f"  error={node.health_error}"
+            print(line)
         return 0
     finally:
         await bus.close()
