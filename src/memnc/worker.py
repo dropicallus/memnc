@@ -1161,19 +1161,23 @@ class Worker:
                 tool_steps=tool_steps,
             )
         task = WorktreeTask(Path(repo))
+        merged = False
         try:
             wt, _branch = await task.open()
             apply_artifacts(wt, getattr(output, "files", []), self.settings.max_artifact_bytes)
             commit = await task.commit("memnc task artifacts")
             await task.merge_back("merge memnc task artifacts")
+            merged = True
         except Exception as exc:  # noqa: BLE001 - surface any git/worktree failure
             return ResultPayload(
                 ok=False,
-                error=f"worktree sandbox failed: {exc}",
+                error=f"worktree sandbox failed ({task.branch or 'no branch'}): {exc}",
                 tool_steps=tool_steps,
             )
         finally:
-            await task.close()
+            # A failed merge leaves the commit as the only copy of the work:
+            # keep the branch so it stays recoverable for inspection/retry.
+            await task.close(discard=merged)
         # DONE gate: the task commit must actually be reachable from HEAD.
         if not await commit_reachable(Path(repo), commit):
             return ResultPayload(

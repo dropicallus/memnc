@@ -22,6 +22,7 @@ from __future__ import annotations
 
 import asyncio
 import os
+import re
 import tempfile
 import uuid
 from dataclasses import dataclass
@@ -113,19 +114,89 @@ async def commit_worktree(worktree: Path, message: str) -> str:
     return await _git("rev-parse", "--short=12", "HEAD", cwd=worktree, check=True)
 
 
+async def _dirty_paths(repo: Path) -> list[str]:
+    """Paths with uncommitted changes or untracked files (porcelain, no quotes)."""
+    out = await _git("status", "--porcelain", "--untracked-files=all", cwd=repo)
+    paths: list[str] = []
+    for line in out.splitlines():
+        # "XY path" — _git() strips the output, which eats the leading space of
+        # the first line (" M file" becomes "M file"), so strip the status
+        # columns by pattern instead of slicing at index 3.
+        rest = re.sub(r"^\s*[A-Z?!]{1,2}\s+", "", line, count=1)
+        if " -> " in rest:  # rename: keep the new path only
+            rest = rest.split(" -> ", 1)[1]
+        rest = rest.strip().strip('"')
+        if rest:
+            paths.append(rest)
+    return paths
+
+
+async def _changed_paths(repo: Path, base: str, branch: str) -> set[str]:
+    """Paths whose content differs between ``base`` and ``branch``."""
+    out = await _git("diff", "--name-only", base, branch, cwd=repo)
+    return {line for line in out.splitlines() if line}
+
+
+async def _blob_id(repo: Path, rev: str, path: str) -> str | None:
+    """Blob id of ``path`` in ``rev`` (None when the path does not exist there)."""
+    try:
+        return await _git("rev-parse", "--verify", f"{rev}:{path}", cwd=repo)
+    except _GitError:
+        return None
+
+
+async def _worktree_blob(repo: Path, path: str) -> str | None:
+    """Blob id of the working-tree copy of ``path`` (None when deleted/absent)."""
+    if not (repo / path).exists():
+        return None
+    return await _git("hash-object", "--", path, cwd=repo)
+
+
+async def _clear_for_merge(repo: Path, path: str) -> None:
+    """Reset one path to HEAD so the merge may write it.
+
+    Only called for paths whose working-tree content already equals the branch
+    content — the content is not lost, it is re-applied by the merge itself.
+    """
+    tracked = await _git("ls-tree", "--name-only", "HEAD", "--", path, cwd=repo)
+    if tracked:
+        await _git("checkout", "HEAD", "--", path, cwd=repo)
+        return
+    (repo / path).unlink(missing_ok=True)
+
+
 async def merge_to_current(repo: Path, branch: str, message: str | None = None) -> WorktreeResult:
     """Merge ``branch`` into the currently checked-out branch of ``repo``.
 
     Uses ``--no-ff`` so the worktree commit stays identifiable as a merge even
     when main didn't move — this keeps the "task commit reachable from HEAD"
-    DONE-gate meaningful. Returns the merged commit hash + whether the tree was
-    clean beforehand.
+    DONE-gate meaningful.
+
+    Local modifications only block the merge when they touch a path this task
+    also changes *and* differ from the task's content — unrelated dirty files
+    (docs, other work in flight) are none of this task's business. When the
+    working-tree copy is byte-identical to the branch's version (the common
+    case when the coder's tools wrote into the checkout as well as the
+    worktree), the path is reset to HEAD first so git can fast-apply the merge
+    without losing anything.
+
+    Returns the merged commit hash + whether the tree was clean beforehand.
     """
-    clean_txt = await _git("status", "--porcelain", cwd=repo)
-    if clean_txt:
-        raise _GitError(
-            "main worktree has local modifications; refusing to merge over them"
-        )
+    dirty = await _dirty_paths(repo)
+    if dirty:
+        changed = await _changed_paths(repo, "HEAD", branch)
+        touched = sorted(p for p in dirty if p in changed)
+        blocked: list[str] = []
+        for path in touched:
+            if await _blob_id(repo, branch, path) != await _worktree_blob(repo, path):
+                blocked.append(path)
+        if blocked:
+            raise _GitError(
+                "main worktree has local modifications that this task also "
+                f"changes: {', '.join(blocked)}; refusing to merge over them"
+            )
+        for path in touched:
+            await _clear_for_merge(repo, path)
     # make sure the branch exists locally (create_worktree made it in the repo)
     await _git("branch", "--list", branch, cwd=repo)
     msg = message or f"merge task branch {branch}"
@@ -133,6 +204,8 @@ async def merge_to_current(repo: Path, branch: str, message: str | None = None) 
         "merge", "--no-ff", "-m", msg, branch, cwd=repo, check=True
     )
     commit = merged.split()[-1].rstrip(".")
+    if not is_hash(commit):
+        commit = await _git("rev-parse", "--short=12", "HEAD", cwd=repo)
     return WorktreeResult(
         branch=branch,
         commit=commit if is_hash(commit) else "",
@@ -157,14 +230,18 @@ async def commit_reachable(repo: Path, commit: str) -> bool:
         return False
 
 
-async def remove_worktree(repo: Path, worktree: Path) -> None:
-    """Detach and delete a worktree + branch (force, since it's throwaway)."""
+async def remove_worktree(repo: Path, worktree: Path, discard: bool = True) -> None:
+    """Detach and delete a worktree; delete its branch only when ``discard``.
+
+    ``discard=False`` keeps the task branch: after a failed merge the commit is
+    the only copy of the work and must stay recoverable.
+    """
     try:
         branch = await _git("rev-parse", "--abbrev-ref", "HEAD", cwd=worktree)
     except _GitError:
         branch = ""
     await _git("worktree", "remove", "--force", str(worktree), cwd=repo, check=False)
-    if branch and not branch.startswith("HEAD"):
+    if discard and branch and not branch.startswith("HEAD"):
         await _git("branch", "-D", branch, cwd=repo, check=False)
 
 
@@ -203,8 +280,8 @@ class WorktreeTask:
     async def committed_on_main(self, commit: str) -> bool:
         return await commit_reachable(self.repo, commit)
 
-    async def close(self) -> None:
+    async def close(self, discard: bool = True) -> None:
         if self.worktree is not None:
-            await remove_worktree(self.repo, self.worktree)
+            await remove_worktree(self.repo, self.worktree, discard=discard)
             self.worktree = None
             self.branch = None

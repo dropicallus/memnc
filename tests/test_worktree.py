@@ -75,14 +75,59 @@ async def test_empty_task_is_rejected(repo):
 
 
 @pytest.mark.asyncio
-async def test_dirty_main_refuses_merge(repo):
+async def test_unrelated_dirty_file_does_not_block_merge(repo):
+    """Local work in flight that the task does not touch is none of its business."""
     (repo / "dirty.txt").write_text("untracked")
     task = WorktreeTask(repo)
-    await task.open()
-    assert task.worktree is not None
-    (task.worktree / "new.txt").write_text("hi")
+    wt, _branch = await task.open()
+    (wt / "new.txt").write_text("hi")
     await task.commit("feat")
-    with pytest.raises(RuntimeError):
-        await task.merge_back()
+    res = await task.merge_back()
+    assert res.merged
+    assert (repo / "new.txt").read_text() == "hi"
+    assert (repo / "dirty.txt").read_text() == "untracked", "foreign dirt is preserved"
     await task.close()
     (repo / "dirty.txt").unlink()
+
+
+@pytest.mark.asyncio
+async def test_identical_dirty_copy_is_absorbed(repo):
+    """Coder tools also wrote the same bytes into the checkout: not a conflict.
+
+    The in-proc coder's file tools write into the workspace checkout while the
+    merge source is the worktree, so the same content can exist in both. A
+    byte-identical working copy must be reset and merged, not refused.
+    """
+    task = WorktreeTask(repo)
+    wt, _branch = await task.open()
+    (wt / "base.txt").write_text("task version")
+    (wt / "added.txt").write_text("added")
+    await task.commit("feat")
+    # the leak: same content landed in the main checkout (tracked + untracked)
+    (repo / "base.txt").write_text("task version")
+    (repo / "added.txt").write_text("added")
+
+    res = await task.merge_back()
+    assert res.merged
+    assert (repo / "base.txt").read_text() == "task version"
+    assert (repo / "added.txt").read_text() == "added"
+    assert git(repo, "status", "--porcelain").stdout.strip() == ""
+    await task.close()
+
+
+@pytest.mark.asyncio
+async def test_conflicting_local_edit_still_refuses(repo):
+    """A real difference on a file the task changes must still stop the merge."""
+    task = WorktreeTask(repo)
+    wt, branch = await task.open()
+    (wt / "base.txt").write_text("task version")
+    await task.commit("feat")
+    (repo / "base.txt").write_text("my own edit")
+
+    with pytest.raises(RuntimeError) as err:
+        await task.merge_back()
+    assert "base.txt" in str(err.value)
+    # the failed merge must not destroy the only copy of the work
+    await task.close(discard=False)
+    assert git(repo, "branch", "--list", branch).stdout.count(branch) == 1
+    git(repo, "branch", "-D", branch)
