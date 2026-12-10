@@ -359,6 +359,14 @@ def with_layout_note(prompt: str, workspace_root: str) -> str:
     return f"{prompt}\n\n{repo_layout_note(workspace_root)}"
 
 
+def checked_files(output: object) -> list[FileArtifact]:
+    """Files the ship gate must check: artifacts plus noop evidence paths."""
+    files = list(getattr(output, "files", []) or [])
+    if getattr(output, "noop", False):
+        files += [FileArtifact(path=p, content="") for p in getattr(output, "evidence", []) or []]
+    return files
+
+
 class Worker:
     def __init__(
         self,
@@ -1096,6 +1104,18 @@ class Worker:
                     error="python syntax error: " + "; ".join(errors),
                     tool_steps=run.tool_steps,
                 )
+            if getattr(output, "noop", False) and not getattr(output, "files", None):
+                # Nothing to write: skip the worktree round-trip (an empty commit
+                # would fail); the ship gate checks the evidence paths instead.
+                root = Path(self.settings.workspace_root)
+                return ResultPayload(
+                    ok=True,
+                    output=output.model_dump(),
+                    prompt_version=PROMPT_VERSION,
+                    tool_steps=run.tool_steps,
+                    artifact_sizes=verify_artifacts(root, checked_files(output)),
+                    artifact_lines=artifact_line_counts(root, checked_files(output)),
+                )
             if self.settings.worktree_sandbox:
                 return await self._run_in_worktree(output, run.tool_steps)
             try:
@@ -1113,10 +1133,10 @@ class Worker:
             prompt_version=PROMPT_VERSION,
             tool_steps=run.tool_steps,
             artifact_sizes=verify_artifacts(
-                Path(self.settings.workspace_root), getattr(output, "files", [])
+                Path(self.settings.workspace_root), checked_files(output)
             ),
             artifact_lines=artifact_line_counts(
-                Path(self.settings.workspace_root), getattr(output, "files", [])
+                Path(self.settings.workspace_root), checked_files(output)
             ),
         )
 
@@ -1166,8 +1186,8 @@ class Worker:
             output=output.model_dump(),
             prompt_version=PROMPT_VERSION,
             tool_steps=tool_steps,
-            artifact_sizes=verify_artifacts(Path(repo), getattr(output, "files", [])),
-            artifact_lines=artifact_line_counts(Path(repo), getattr(output, "files", [])),
+            artifact_sizes=verify_artifacts(Path(repo), checked_files(output)),
+            artifact_lines=artifact_line_counts(Path(repo), checked_files(output)),
         )
 
     async def _run_harness(

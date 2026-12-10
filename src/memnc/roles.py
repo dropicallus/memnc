@@ -71,6 +71,13 @@ SYSTEM_PROMPTS: dict[Role, str] = {
         "When the critique (or its past-failure evidence) names a root cause, "
         "explain in `note` how you are fixing it rather than merely re-listing "
         "the task. "
+        "If the requested change is ALREADY present in the workspace, do not "
+        "invent work: return "
+        '{"noop": true, "summary": "already implemented: <file:line>", '
+        '"evidence": ["relative/path"]} '
+        "with the files you actually read as evidence. The task then closes as "
+        "DONE; evidence paths are checked on disk, so a noop without evidence "
+        "fails the ship gate. "
         "If a blocking requirement is ambiguous or impossible without a decision, "
         'reply with {"question": "your question"} instead of files; the task pauses '
         "until a human answers. "

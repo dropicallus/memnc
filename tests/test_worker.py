@@ -4,6 +4,7 @@ from memnc.config import Settings
 from memnc.schema import CoderOutput, Envelope, TaskSnapshot
 from memnc.worker import (
     Worker,
+    checked_files,
     merge_written_files,
     python_syntax_errors,
     tool_key,
@@ -83,6 +84,29 @@ def test_layout_note_is_appended_to_model_prompts(tmp_path):
     assert prompt.startswith("BASE PROMPT")
     assert str(tmp_path) in prompt
     assert "There is no" in prompt
+
+
+def test_noop_coder_passes_ship_gate_only_with_existing_evidence(tmp_path):
+    """A noop closes DONE only if its evidence paths really exist (ship gate)."""
+    from memnc.results import artifact_gate
+    from memnc.schema import ResultPayload
+    from memnc.worker import verify_artifacts
+
+    (tmp_path / "src").mkdir()
+    (tmp_path / "src" / "mod.py").write_text("a = 1\nb = 2\n")
+
+    good = CoderOutput(noop=True, evidence=["src/mod.py"], summary="done")
+    sizes = verify_artifacts(tmp_path, checked_files(good))
+    assert sizes == {"src/mod.py": (tmp_path / "src" / "mod.py").stat().st_size}
+    gated = artifact_gate(
+        ResultPayload(ok=True, artifact_sizes=sizes, artifact_lines={"src/mod.py": 2}), 1, 0
+    )
+    assert gated.ok
+
+    fake = CoderOutput(noop=True, evidence=["src/missing.py"], summary="done")
+    sizes = verify_artifacts(tmp_path, checked_files(fake))
+    assert sizes == {"src/missing.py": -1}
+    assert not artifact_gate(ResultPayload(ok=True, artifact_sizes=sizes), 1, 0).ok
 
 
 def test_tool_key_is_stable_and_sensitive():

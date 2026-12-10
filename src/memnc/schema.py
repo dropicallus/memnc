@@ -624,6 +624,11 @@ class FileArtifact(BaseModel):
 
 class CoderOutput(BaseModel):
     question: str = ""  # non-empty: the coder asks back instead of coding
+    # Explicit "the requested change is already in the tree, nothing to edit".
+    # Only honoured together with `evidence` paths that must exist on disk, so
+    # a lazily declared noop fails the ship gate instead of closing vacuously.
+    noop: bool = False
+    evidence: list[str] = Field(default_factory=list)
     summary: str = ""
     files: list[FileArtifact] = Field(default_factory=list)
     commands: list[str] = Field(default_factory=list)
