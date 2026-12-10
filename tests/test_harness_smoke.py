@@ -33,22 +33,29 @@ REPO_ROOT = Path(__file__).resolve().parent.parent
 MESHCTL = REPO_ROOT / "meshctl.py"
 
 
-class FakeSmokeOkHarness:
-    """Canned success: records the prompt, writes a file into the workspace."""
+class FakeHarness:
+    """Canned success: records the prompt and workspace, returns ok/hello.
+
+    The smoke report's ``tool_steps`` is sourced from ``HarnessResult.tool_events``
+    (the repo's field name for the same counter) and ``output`` from ``summary``;
+    both land in the JSON as ``tool_steps == 2`` and the ``hello`` output text.
+    """
 
     name = "fake-smoke-ok"
 
     def __init__(self, model: str = "") -> None:
         self.model = model
         self.prompts: list[str] = []
+        self.workspaces: list[Path] = []
 
     async def run(self, prompt: str, workspace, *, timeout_s: int = 600) -> HarnessResult:
         self.prompts.append(prompt)
+        self.workspaces.append(Path(str(workspace)))
         # Prove the command hands the harness a real, writable workspace.
         (workspace / "hello.py").write_text("print('hello')\n")
         return HarnessResult(
             ok=True,
-            summary="wrote hello.py",
+            summary="hello",
             diff="",
             tool_events=2,
             exit_code=0,
@@ -103,7 +110,7 @@ def _report(capsys) -> dict:
 
 
 def test_harness_smoke_success(capsys):
-    register(FakeSmokeOkHarness)
+    register(FakeHarness)
     try:
         rc = asyncio.run(cli.cmd_harness_smoke(_ns("fake-smoke-ok"), _FakeSettings()))
     finally:
@@ -170,6 +177,61 @@ def _run_meshctl(*argv: str) -> subprocess.CompletedProcess:
     )
 
 
+_DRIVER = """
+import sys
+from pathlib import Path
+
+from memnc.harnesses import HarnessResult, register
+
+
+class SubprocessFakeHarness:
+    name = "fake-smoke-ok"
+
+    def __init__(self, model=""):
+        self.model = model
+
+    async def run(self, prompt, workspace, *, timeout_s=600):
+        Path(str(workspace), "hello.py").write_text("print('hello')\\n")
+        return HarnessResult(ok=True, summary="hello", tool_events=2)
+
+
+register(SubprocessFakeHarness)
+
+sys.path.insert(0, {repo_root!r})
+import meshctl
+
+sys.exit(meshctl.main(["harness-smoke", "--harness", "fake-smoke-ok", "--model", "m-sp", "--timeout", "30"]))
+"""
+
+
+def test_meshctl_subprocess_harness_smoke_success():
+    """Subprocess on meshctl.py: registers a fake, checks the printed JSON.
+
+    The driver registers a fake harness in a fresh interpreter, then calls
+    ``meshctl.main(argv)`` so the whole command path (parser, temp workspace,
+    report) runs for real; no network, no model calls.
+    """
+    proc = subprocess.run(
+        [sys.executable, "-c", _DRIVER.format(repo_root=str(REPO_ROOT))],
+        capture_output=True,
+        text=True,
+        timeout=60,
+        cwd=str(REPO_ROOT),
+    )
+    assert proc.returncode == 0, proc.stderr
+    out = proc.stdout.strip()
+    lines = [ln for ln in out.splitlines() if ln.strip()]
+    assert len(lines) == 1, f"expected one JSON line, got: {out!r}"
+    report = json.loads(lines[0])
+    assert set(report) == {"harness", "model", "ok", "tool_steps", "duration_s", "error"}
+    assert report["harness"] == "fake-smoke-ok"
+    assert report["model"] == "m-sp"
+    assert report["ok"] is True
+    assert report["tool_steps"] == 2
+    assert report["duration_s"] >= 0
+    assert report["error"] is None
+
+
 def test_meshctl_harness_smoke_unknown_harness():
     proc = _run_meshctl("harness-smoke", "--harness", "definitely-not-a-harness")
     assert proc.returncode == 1
@@ -190,7 +252,7 @@ def test_meshctl_harness_smoke_cleans_temp_workspace(tmp_path, monkeypatch):
     """
     if str(REPO_ROOT) not in sys.path:
         sys.path.insert(0, str(REPO_ROOT))
-    import meshctl
+    import meshctl  # noqa: E402
 
     seen_workspaces: list[Path] = []
 
@@ -205,7 +267,7 @@ def test_meshctl_harness_smoke_cleans_temp_workspace(tmp_path, monkeypatch):
             assert Path(str(workspace)).is_dir()
             return HarnessResult(ok=True, summary="ok", tool_events=2)
 
-    import memnc.harnesses
+    import memnc.harnesses  # noqa: E402
 
     monkeypatch.setattr(
         memnc.harnesses, "get_harness", lambda name, **kw: FakeCliHarness(**kw)
