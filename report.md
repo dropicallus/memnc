@@ -71,3 +71,13 @@ The event loop scope for asynchronous fixtures will default to the fixture scope
 ```
 
 Exit status: 0
+
+## Revision-2 re-verification (fresh run, files confirmed on disk)
+
+```
+$ python -m pytest test_hello_pi.py -q
+.....                                                                    [100%]
+5 passed in 0.01s
+```
+
+Exit status: 0. Confirmed present via `ls`: hello_pi.py, test_hello_pi.py, report.md.
