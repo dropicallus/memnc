@@ -31,6 +31,15 @@ own branch, the critic reviews that branch's worktree, and merging into `main`
 is an explicit step — conflicts go to the normal resolver, not to a silent
 last-writer-wins.
 
+## Harness sandbox (`WORKTREE_SANDBOX`)
+
+When the coder harness runs in a throwaway worktree, the layout note in the
+prompt must name **that** directory, not `workspace_root`. The file is only
+harvested from the worktree, so a model told "/workspace is the repo root"
+writes into the shared mount and the step dies with
+`ship-gate #116: coder reported no artifacts`. `_run_harness` therefore builds
+the note after `WorktreeTask.open()`, with the checkout path.
+
 ## Rules
 
 - **One lane per worktree.** Never mount the same worktree into two coder
