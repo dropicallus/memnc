@@ -47,3 +47,13 @@ The event loop scope for asynchronous fixtures will default to the fixture scope
 
 Exit status: 0
 
+
+## Final verification run (repository root)
+
+```
+$ python -m pytest test_hello_pi.py -q
+.....                                                                    [100%]
+5 passed in 0.01s
+```
+
+Exit status: 0. Files on disk verified: `hello_pi.py`, `test_hello_pi.py`, `report.md`.
