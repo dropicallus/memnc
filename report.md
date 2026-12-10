@@ -24,3 +24,12 @@ $ python -m pytest test_hello_pi.py -q
 ....                                                                     [100%]
 4 passed in 0.01s
 exit=0
+
+## Latest verification run (in repository root)
+
+```
+$ python -m pytest test_hello_pi.py -q
+....                                                                     [100%]
+4 passed in 0.01s
+exit=0
+```
