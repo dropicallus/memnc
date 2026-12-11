@@ -19,10 +19,11 @@ import json
 import random
 import time
 import uuid
+from collections.abc import Iterator
 from contextlib import contextmanager
 from dataclasses import asdict, dataclass, field
 from pathlib import Path
-from typing import Any, Iterator
+from typing import Any
 
 from .failclass import FailureClass, classify_exception
 from .fsutil import atomic_write
