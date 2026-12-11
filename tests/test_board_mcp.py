@@ -43,6 +43,13 @@ def test_list_returns_all_tasks_and_filters(roadmap):
     assert [r["id"] for r in board_server.board_list(state="WORKING")] == ["T1.2"]
 
 
+def test_list_carries_the_evidence_cell_for_the_feeder(roadmap):
+    # The feeder builds the worker prompt from the listed row; without evidence the
+    # task reaches the mesh as a bare title.
+    rows = board_server.board_list(priority="P0")
+    assert rows[0]["evidence"] == "**P0** · first"
+
+
 def test_list_rejects_unknown_filters(roadmap):
     assert "error" in board_server.board_list(priority="P9")[0]
     assert "error" in board_server.board_list(state="DONE")[0]

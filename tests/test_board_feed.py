@@ -303,3 +303,14 @@ def test_in_process_board_can_be_read_only(tmp_path):
 
     assert "error" in asyncio.run(board.set_state("T1.1", "WORKING"))
     assert roadmap.read_text(encoding="utf-8") == FIXTURE
+
+
+def test_in_process_board_carries_evidence_into_the_prompt(tmp_path):
+    roadmap = tmp_path / "roadmap.md"
+    roadmap.write_text(FIXTURE, encoding="utf-8")
+    board = InProcessBoard(roadmap, write=False)
+
+    task = board_tasks(asyncio.run(board.list(state="SUBMITTED")))[0]
+
+    assert task.evidence == "**P0** · first"
+    assert "Board evidence: **P0** · first" in task_text(task)

@@ -18,13 +18,14 @@ Generated from the Part I tables by `scripts/board.py`. Edit the rows, not this 
 - `SUBMITTED` planned · `WORKING` in progress · `COMPLETED` done and verified
 - `CANCELED` dropped · `DEFERRED` kept, not scheduled (no A2A equivalent)
 
-### P0 — now (11)
+### P0 — now (12)
 
 | ID | Task | State |
 |---|---|---|
 | T1.4 | node-c (192.168.8.180) back on the bus and on mesh HEAD | WORKING |
 | T3.8 | Swarm-vs-single benchmark | WORKING |
 | T3.11 | Benchmark rerun with one judge model for arms B and C, and a task set that is not at ce... | SUBMITTED |
+| T3.12 | Arm V: verifier baseline (one model, deterministic checks, one repair round) | SUBMITTED |
 | T11.1 | Node users cannot write mesh_grants / mesh_revocations or reshape streams (deny list in... | WORKING |
 | T11.2 | Heartbeat grants take the node from the subject; revoked nodes skipped | WORKING |
 | T11.3 | Trust credit on claim only for ids that hold a grant | WORKING |
@@ -34,12 +35,13 @@ Generated from the Part I tables by `scripts/board.py`. Edit the rows, not this 
 | T11.7 | VRAM reservation released when the task is terminal | WORKING |
 | T11.20 | Live verification of #47 on both nodes (T11.1–T11.7) and the history rewrite (owner for... | SUBMITTED |
 
-### P1 — next (22)
+### P1 — next (24)
 
 | ID | Task | State |
 |---|---|---|
 | T1.7 | Complexity hotspots: split the largest functions so each change is testable. Done: fsm.... | WORKING |
 | T2.6 | Foreign-harness tool/approval routing over NATS | SUBMITTED |
+| T3.13 | Stop debates on evidence delta, never on agreement | SUBMITTED |
 | T4.1 | Lease by liveness: heartbeat-age reap, explicit requeue event, DLQ | SUBMITTED |
 | T4.2 | Mid-turn suspension: AWAITING_HUMAN + continuation cursor | SUBMITTED |
 | T4.3 | Pre-act guard: per-role tool allowlists, destructive-command cards | SUBMITTED |
@@ -50,6 +52,7 @@ Generated from the Part I tables by `scripts/board.py`. Edit the rows, not this 
 | T5.7 | Consolidation step: finished worktree runs become one reviewed PR on upstream | SUBMITTED |
 | T6.7 | Capacity profile per node:model: candidate probation (20 tasks), Wilson-bound promotion... | WORKING |
 | T6.8 | Roster and budgets read the profile: Thompson selection over proven routes, 5 % candida... | SUBMITTED |
+| T6.9 | Score panel: independent blind judges, log-odds pooling, ledger weights | SUBMITTED |
 | T11.12 | Token-mode branch removed from compose (NATS_CONF:? only) — plan §21.4 item 1 | SUBMITTED |
 | T11.13 | NATS bind address: plan §21.2 says loopback by default, compose publishes 4222 and 6222... | WORKING |
 | T11.17 | SSH broker: workers never hold keys; each use needs human approval (Telegram or CLI). A... | SUBMITTED |
@@ -61,12 +64,13 @@ Generated from the Part I tables by `scripts/board.py`. Edit the rows, not this 
 | T11.26 | Cross-vendor agent handoff through an A2A v1.0 gateway at the edge. A2A is hosted by th... | SUBMITTED |
 | T11.27 | Observability follows the OpenTelemetry GenAI semantic conventions (agent spans, token ... | SUBMITTED |
 
-### P2 — later (16)
+### P2 — later (17)
 
 | ID | Task | State |
 |---|---|---|
 | T1.5 | Durable tasks instead of one-shot (retry, error-aware) | WORKING |
 | T1.6 | VRAM as a schedulable resource on the admission path | SUBMITTED |
+| T3.14 | Ablation: arm V vs judge panel vs debate on one task set | SUBMITTED |
 | T6.1 | Experience graph: deposit wiring, trace query, synergy aggregation | WORKING |
 | T8.8 | Hermes plugin as second approval surface | SUBMITTED |
 | T9.4 | Model/server index (host file, not in the repo) | WORKING |
@@ -194,6 +198,9 @@ Plan-level queue, claims, routing by evidence.
 | T3.7 | Cross-task dependency resolution | ✅ | §14.15.12 |
 | T3.8 | Swarm-vs-single benchmark | 🟡 | §14.15.9 · **P0**: decides whether E5 and E6 go ahead (§22). Partial: arm A hard tier 31/32 over 32 runs, paused; arms B and C not run; judges differ between arms (see T3.11) |
 | T3.11 | Benchmark rerun with one judge model for arms B and C, and a task set that is not at ceiling | ☐ | **P0** · needed before T3.8 can conclude; resume the saved results (same run ids) |
+| T3.12 | Arm V: verifier baseline (one model, deterministic checks, one repair round) | ☐ | **P0** · `bench/runner.py`: add arm `V` to `ARMS` and `_produce_files`. One solution pass, run the task's deterministic checkers on the files, feed only the failing checker output back in exactly one repair round, verify again; record tokens and rounds. No critic, no second model, no debate. `--arms V` must work and the report must list V like any other arm. Acceptance: `pytest tests/test_bench_runner.py -q` green with tests for first-pass green, repaired, still failing; one real `--arms V --reps 1 --limit 3` run whose JSONL is cited in the log. Why: the verifier, not the second model round, carries the gain (Huang, ICLR 2024: self-correction without external feedback drops GSM8K 95.5 → 89.0; Two Calls 2607.26922: 86.2 % comes from the checker). Log: 2026-12-11 |
+| T3.13 | Stop debates on evidence delta, never on agreement | ☐ | **P1** · pure `should_stop(rounds)` beside the critic loop (grep `critic_streak`), counting rounds since the last new verifiable evidence: a new failing check, a new defect id, a changed diff hunk. Approval, agreement and the critic score must not be inputs. Stop after `R=2` fruitless rounds, still honouring cap and budget. One ledger event `debate.stop` with trigger `evidence_delta_zero` or `budget`/`cap`. Acceptance: tests for (1) unchanged diff plus repeated approval stops only at R and names `evidence_delta_zero`, (2) a new failing check resets the counter, (3) budget and cap still win; `pytest -q` green. Why: agreement is anti-correlated with correctness (Cost of Consensus: 90.1 % consensus at lower accuracy). Log: 2026-12-11 |
+| T3.14 | Ablation: arm V vs judge panel vs debate on one task set | ☐ | **P2** · gated: start only when T3.12 (arm V) and T6.9 (panel) are on `main`; if either is missing, park and report, do not substitute. Run arms A, V, V plus panel and the T3.13 debate arm on the same tasks, reps and temperature ladder with one judge model for all arms. Report accuracy, tokens in/out, wall-clock and cost per solved task in the JSONL, the report and one dated log entry. The panel becomes default only if it beats arm V at equal or lower cost; on a tie keep arm V and say so. Log: 2026-12-11 |
 | T3.9 | Pheromone routing: init, selection, worker honouring, decay | ✅ | **P2** · §14.15.10 — `pheromone.py` (ACO score τ^α·η^β, seeded from the rescue matrix), selection via `route_strategy`, terminal-state deposits, periodic decay loop in the orchestrator |
 | T3.10 | Swarm-to-human legibility (discussion first) | ⏸ | §14.15.11 · deferred, roadmap §22 |
 
@@ -248,6 +255,7 @@ once the ledger holds enough tasks to train on.
 | T6.6 | Role LoRAs: trajectory export, training, Fisher-Merge, pinning | ⏸ | P7.5 · deferred, roadmap §22 |
 | T6.7 | Capacity profile per node:model: candidate probation (20 tasks), Wilson-bound promotion, half-life decay | 🟡 | **P1** · plan §6.5; `capacity.py` and 7 tests; not yet read by the roster (T6.8) |
 | T6.8 | Roster and budgets read the profile: Thompson selection over proven routes, 5 % candidate share, per-route step and timeout budgets; per-role budgets become the prior | ☐ | **P1** · plan §6.5 and §6.4; replaces the unwired `adaptive.py` learner |
+| T6.9 | Score panel: independent blind judges, log-odds pooling, ledger weights | ☐ | **P1** · the judge panel replaces the critic as quality gate; T4.4 stays the risk gate. 2–3 judges score the same artifact blind and return strict JSON (per-criterion scores plus defect list, no prose), pooled as log-odds; weights come from each model's verified ledger hit rate with half-life decay (reuse T6.7 math), never self-reported confidence. Flag `judge.panel` default off. Acceptance: unit tests for pooling, decay and the one-judge fallback; a run over 3 stored artifacts; no credits and no QV (rejected 2026-12-11: it aggregates preference intensity, not correctness). Do not start before T3.12 lands. Log: 2026-12-11 |
 
 ## E7 Model intelligence
 
@@ -353,12 +361,13 @@ covered by CI, **not yet run on the live two-node mesh**.
 **Priorities** (a status change, not a removal; every row stays in its table):
 
 - **P0 — decides the direction:** T3.8 benchmark (single agent vs pipeline on our own tasks);
+  T3.11 rerun (one judge, no ceiling); T3.12 arm V, the verifier baseline every swarm arm must beat;
   T11.20 live checks of PR #47 on two nodes; T1.4 node-c back on the bus.
-- **P1 — next:** E4 (T4.1–T4.8, safety); E6 T6.7–T6.8 (capacity profile and probation, plan §6.5); standards T11.24 (presence) and T11.25 (workload
+- **P1 — next:** E4 (T4.1–T4.8, safety); E6 T6.7–T6.9 (capacity profile, probation, judge panel, plan §6.5); T3.13 evidence-delta stop; standards T11.24 (presence) and T11.25 (workload
   identity); T11.17 SSH broker; T11.18 signed messages; T2.6 foreign-agent routing through the standards; T11.26 A2A gateway and T11.27 OpenTelemetry (both raised from P2).
-- **P2 — later:** T8.7 console, T8.8 Hermes through the standards, T9.4–T9.10 fleet work,
+- **P2 — later:** T3.14 ablation of arm V vs panel (gated by T3.12 and T6.9), T8.7 console, T8.8 Hermes through the standards, T9.4–T9.10 fleet work,
   T10.2 distribution, T11.14 digest pins, T11.15 hardening profile.
-- **⏸ deferred (kept, not removed):** E5 (ELITE), E6 except T6.1, T6.7, T6.8, T7.4 (LoRA memory),
+- **⏸ deferred (kept, not removed):** E5 (ELITE), E6 except T6.1, T6.7, T6.8, T6.9, T7.4 (LoRA memory),
   T9.11 (cost model), T3.10 (swarm-to-human legibility). They resume after P0 gives evidence.
 
 The earlier ordering is kept below for reference.

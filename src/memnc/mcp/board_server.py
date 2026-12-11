@@ -13,7 +13,7 @@ from pathlib import Path
 
 from mcp.server.mcpserver import MCPServer
 
-from ..board import PRIORITIES, ROADMAP, STATES, get_task, set_state, tasks, updated
+from ..board import PRIORITIES, ROADMAP, STATES, get_task, rows, set_state, updated
 from ..fsutil import atomic_write
 
 TASK_ID = re.compile(r"^T\d+\.\d+$")
@@ -31,12 +31,12 @@ def board_list(priority: str = "", state: str = "") -> list[dict]:
         return [{"error": f"state must be one of {', '.join(STATES)}"}]
     text = roadmap_path().read_text(encoding="utf-8")
     out = []
-    for task_id, title, task_state, task_priority in tasks(text):
-        if priority and task_priority != priority:
+    for row in rows(text):
+        if priority and row["priority"] != priority:
             continue
-        if state and task_state != state:
+        if state and row["state"] != state:
             continue
-        out.append({"id": task_id, "title": title, "state": task_state, "priority": task_priority})
+        out.append(row)
     return out
 
 

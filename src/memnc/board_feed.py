@@ -288,10 +288,7 @@ class InProcessBoard:
         from . import board as board_mod
 
         text = self.path.read_text(encoding="utf-8")
-        return [
-            {"id": task_id, "title": title, "state": state, "priority": priority}
-            for task_id, title, state, priority in board_mod.tasks(text)
-        ]
+        return board_mod.rows(text)
 
     async def list(self, state: str = "") -> list[dict]:
         return [row for row in self._rows() if not state or row["state"] == state]

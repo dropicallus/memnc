@@ -39,8 +39,8 @@ def _part_one(text: str) -> str:
     return _plan_split(text)[1]
 
 
-def tasks(text: str) -> list[tuple[str, str, str, str]]:
-    """(id, title, state, priority) for every Part I row, in document order."""
+def rows(text: str) -> list[dict]:
+    """Every Part I task as a dict in document order, evidence cell included."""
     found = []
     for line in _part_one(text).splitlines():
         match = ROW.match(line)
@@ -48,8 +48,21 @@ def tasks(text: str) -> list[tuple[str, str, str, str]]:
             continue
         task_id, title, glyph, evidence = match.groups()
         prio = PRIORITY.search(evidence)
-        found.append((task_id, title.replace("`", "").strip(), GLYPH_TO_STATE[glyph], prio.group(1) if prio else ""))
+        found.append(
+            {
+                "id": task_id,
+                "title": title.replace("`", "").strip(),
+                "state": GLYPH_TO_STATE[glyph],
+                "priority": prio.group(1) if prio else "",
+                "evidence": evidence,
+            }
+        )
     return found
+
+
+def tasks(text: str) -> list[tuple[str, str, str, str]]:
+    """(id, title, state, priority) for every Part I row, in document order."""
+    return [(row["id"], row["title"], row["state"], row["priority"]) for row in rows(text)]
 
 
 def get_task(text: str, task_id: str) -> dict:

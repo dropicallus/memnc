@@ -3475,3 +3475,23 @@ consolidator (single-flight): fetch -> rebase onto origin/main -> fast gate
 **Why a lock alone is not enough:** a lock fixes index contention, but not review, combined testing, conflict repair, or the unreviewed stack on `main`.
 
 **Open:** auto-merge on green CI + critic keep? · test selection per branch (changed-path node ids vs. full suite ~2 min)? · location of the landing mirror across nodes (node-local vs. one shared bare repo)?
+
+## 2026-12-11 — T3.12–T3.14, T6.9: parallel judgement, sequential work
+
+**Decision.** Separate the two axes instead of debating them together. *Work* stays sequential and single-owner: one coder, tools, a deterministic verifier, at most one repair round built on the verifier output. *Judgement* becomes parallel and weighted: 2–3 independent models score the same artifact blind, and their log-odds are pooled with weights taken from verified ledger outcomes. The sequential critic chain is the thing we stop paying for; the critic keeps its veto only as a risk gate (T4.4), where a false negative is cheap.
+
+**Why not QV (quadratic voting).** QV aggregates *preference intensity*, not correctness; it assumes rational self-interested voters, scarce credits and working norms, and its anti-collusion properties only bite at thousands of voters (Weyl, "Quadratic Voting"; Hasen, *U. Chicago L. Rev.*; eprint 2016/400). For truth-finding we need monotone, calibrated weights, which is exactly log-odds pooling (WSV/CGF 2606.13591) or learned consensus weights (A-HMAD). **QV is not built.** The anti-dominance property it was meant to supply is already covered by T6.7 (Wilson/Thompson plus half-life decay) and T6.8 (5 % candidate share).
+
+**Why agreement is not a stop signal.** In the measured runs, consensus is anti-correlated with accuracy: 90.1 % consensus at *lower* accuracy, 85.5 % sycophancy, 32.3 % oracle gap, 2.1–3.4× tokens ("The Cost of Consensus", 10.1145/3786335.3813137). A debate therefore stops on an *evidence delta* — no new failing check, no new defect id, no changed hunk for R rounds — and never because the participants agree. Termination stays asymmetric: early when verification is green, late while the semantics are still open, and always subject to cap and budget (T11.4 becomes the implementation home, new row T3.13).
+
+**Why arm V comes first.** The gain attributed to "more agents" largely comes from the verifier, not from the extra model round: intrinsic self-correction without external feedback *lowers* GSM8K 95.5 → 91.5 → 89.0 (GPT-4) and CommonSenseQA 75.8 → 38.1 → 41.8 (GPT-3.5) (Huang et al., ICLR 2024), while a checker-driven two-call loop reaches 86.2 % at 7.4× fewer tokens (Two Calls, 2607.26922; HumanEval 96.3 → 66.5 without the checker, 95.1 with task-aware gating). So the baseline is one model plus deterministic checks plus one repair round, and every panel or debate arm must beat *that* at equal or lower cost before it becomes a default (T3.14). Homogeneous voters are also worthless: two diverse models match or beat sixteen copies (2602.03794); five copies of the same Qwen buy five times the cost and zero information.
+
+**Board changes (feeder-ready).** Rows carry the full brief in the evidence cell because `board_feed.task_text()` sends only title, priority and evidence (1200 chars) to the mesh — anything not in the row is invisible to the worker.
+- **T3.12 (P0)** arm `V` in `src/memnc/bench/runner.py`: one pass, deterministic checkers, one repair, re-verify, tokens/rounds recorded.
+- **T3.13 (P1)** pure `should_stop(rounds)` on evidence delta with a `debate.stop` ledger event; agreement and critic scores are not inputs.
+- **T6.9 (P1)** judge panel behind `judge.panel` (default off): blind JSON verdicts, log-odds pooling, weights from ledger hit rate with decay, no credits.
+- **T3.14 (P2)** ablation A / V / V+panel / debate on one task set; panel becomes default only on a strict win.
+
+**Ordering.** T3.11 still gates T3.8 (arm A sits at 31/32, a ceiling, and the judges differ between arms, so the benchmark cannot answer its own question yet). T3.12 is cheap and runs in parallel. T3.14 is P2 and self-gating: if T3.12 or T6.9 is not on `main`, it parks and reports instead of inventing a substitute.
+
+**Unverified.** That a ledger-weighted panel beats arm V on our tasks is plausible, not measured — T3.14 exists to falsify it. The Fréchet/GeoMerge note for T6.6 stays a separate, still-deferred question.
