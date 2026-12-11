@@ -68,7 +68,7 @@ Generated from the Part I tables by `scripts/board.py`. Edit the rows, not this 
 | ID | Task | State |
 |---|---|---|
 | T1.5 | Durable tasks instead of one-shot (retry, error-aware) | WORKING |
-| T1.6 | VRAM as a schedulable resource on the admission path | SUBMITTED |
+| T1.6 | VRAM as a schedulable resource on the admission path | WORKING |
 | T3.14 | Ablation: arm V vs judge panel vs debate on one task set | SUBMITTED |
 | T8.8 | Hermes plugin as second approval surface | SUBMITTED |
 | T9.4 | Model/server index (host file, not in the repo) | WORKING |
@@ -164,7 +164,7 @@ Bus, FSM, attribution, node membership.
 | T1.3 | M14/M15/M16 live tests on both nodes | ✅ | §P2a |
 | T1.4 | node-c (192.168.8.180) back on the bus and on mesh HEAD | 🟡 | **P0** · §15.4.2; mesh task `1a212915d13e…` |
 | T1.5 | Durable tasks instead of one-shot (retry, error-aware) | 🟡 | **P2** · §15.4.3 — slice 1 shipped |
-| T1.6 | VRAM as a schedulable resource on the admission path | ☐ | **P2** · §15.4.6 (design note) |
+| T1.6 | VRAM as a schedulable resource on the admission path | 🟡 | **P2** · §15.4.6 (design note); alloc/gate/capacity + vram tests green, `test_alloc_vram.py` missing |
 | T1.7 | Complexity hotspots: split the largest functions so each change is testable. Done: `fsm.transition`, result intake (`results.py`), `_apply` actions. Open: `agent.run_agent`, worker run path, `orchestrator._on_control` | 🟡 | **P1** · log §24, §25; each step checked by a differential run against HEAD |
 
 ## E2 Harness layer
