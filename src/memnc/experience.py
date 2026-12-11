@@ -13,6 +13,7 @@ import re
 from datetime import UTC, datetime
 
 from memnc.observations import TaskObservation
+from memnc.synergy import compute_synergy_metrics
 
 # Small English stopword set — enough to keep Jaccard informative on
 # short task prompts without pulling in a dependency.
@@ -134,3 +135,37 @@ def format_ranked(results: list[dict], limit: int = 10) -> str:
             f"| {obs.task[:60]}"
         )
     return "\n".join(lines)
+
+
+def trace_query(
+    observations: list[TaskObservation],
+    task_type: str | None = None,
+    model: str | None = None,
+    limit: int = 10,
+) -> list[TaskObservation]:
+    """14.13 step 2: read the experience ledger back as a task trace.
+
+    Filters deposited observations by task-type tokens (Jaccard-style
+    token overlap) and/or serving model, newest first. Read-only; an
+    empty ledger or no matches yields an empty list.
+    """
+    type_tokens = tokenize(task_type) if task_type else set()
+    out: list[TaskObservation] = []
+    for obs in observations:
+        if type_tokens and not (type_tokens & tokenize(obs.task)):
+            continue
+        if model and model not in obs.model_names():
+            continue
+        out.append(obs)
+    out.sort(key=lambda o: o.observed_at, reverse=True)
+    return out[:limit]
+
+
+def aggregate_synergy(observations: list[TaskObservation]) -> dict[str, dict]:
+    """14.13 step 3: team-synergy aggregation over deposited observations.
+
+    Thin exposure of synergy.compute_synergy_metrics on the experience
+    module: per unordered model pair, success ratio and mean revisions
+    across the ledger (no self-edges). An empty ledger yields {}.
+    """
+    return compute_synergy_metrics(observations)
