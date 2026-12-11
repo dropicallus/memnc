@@ -210,7 +210,7 @@ Phase 1. The safety valve for everything after it (issue #35, #37 Phase 1B).
 | T4.7 | Typed budget failures: turn limit, step limit, timeout and empty answer are distinct failure kinds, and a retry gets one bounded budget extension | ☐ | **P1** · extends `failclass.py`; the extension comes from the route profile (T6.7, T6.8) |
 | T4.8 | Stuck work escalates through the existing ask/consult path and the review ladder (plan §6.4), not a silent retry; the critic-coder deadlock streak uses the same path | ☐ | **P1** · reuses `clarify.py` (M16) and `critic_streak`; cloud only at the last step of the ladder |
 
-*Note (T4.1):* leases are held by liveness, not just claim age — a worker whose
+*Note (T4.1 ✅):* leases are held by liveness, not just claim age — a worker whose
 heartbeat goes silent past the TTL is reaped immediately (`leases.py`,
 orchestrator), so a dead worker's in-flight task is not lost. Reaping publishes
 an explicit `mesh.task.<id>.requeue` event with a reason, so schedulers and
