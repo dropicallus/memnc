@@ -520,6 +520,12 @@ class PlanStep(BaseModel):
     skills: list[str] = Field(default_factory=list)
     depends_on: list[str] = Field(default_factory=list)
     acceptance: str = ""
+    # Declared at plan time: does this step write files at all? A read-only
+    # step (analysis, verification, a gate run) must not go through the
+    # worktree round-trip, because an empty commit is rejected and a merge
+    # would only add noise. ``None`` means the planner left it out; it is then
+    # derived from ``files`` so old plans keep working unchanged.
+    changes: bool | None = None
     status: StepStatus = StepStatus.PENDING
     worker: str | None = None
     attempts: int = 0
@@ -531,6 +537,8 @@ class PlanStep(BaseModel):
             self.id = f"s{self.step}"
         if not self.skills:
             self.skills = ["code"]
+        if self.changes is None:
+            self.changes = bool(self.files)
         return self
 
 
@@ -802,6 +810,12 @@ class TaskSubmission(BaseModel):
     # 14.14 per-task harness selection: overrides Settings.harness_coder for
     # this task's coder role ("" = fall back to the node default).
     harness: str = ""
+    # Declared by the planner before the work starts (fan-out: per step):
+    #   changes — the task must write files (False = read-only, no worktree
+    #             round-trip, no merge); None = unknown, behave like today.
+    #   acceptance — machine-checkable criteria the merged tree must satisfy.
+    changes: bool | None = None
+    acceptance: str = Field(default="", max_length=MAX_CONTEXT_CHARS)
 
     @field_validator("task")
     @classmethod
@@ -858,6 +872,12 @@ class TaskSnapshot(BaseModel):
     # 14.14 per-task harness: carried over from TaskSubmission.harness; the
     # dispatch/claim payload carries it to the coder worker ("" = node default).
     harness: str = ""
+    # Planner-declared shape of this task: does it write files at all, and
+    # which acceptance criteria must the merged tree satisfy? ``changes=None``
+    # keeps the legacy behaviour (worktree round-trip whenever the coder
+    # returned files).
+    changes: bool | None = None
+    acceptance: str = ""
     # Retry-with-intent: model set by a human retry command; workers use it
     # instead of their role default for every re-dispatch of this snapshot.
     model_override: str = ""

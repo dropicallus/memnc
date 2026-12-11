@@ -3535,3 +3535,15 @@ consolidator (single-flight): fetch -> rebase onto origin/main -> fast gate
 **Verified.** `python -m pytest tests/test_alloc_vram.py tests/test_alloc.py tests/test_alloc_gate.py tests/test_capacity.py -q` -> 25 passed. `ruff check` on the touched files: all checks passed. Coverage: admission when VRAM fits (node with most free VRAM wins), typed deny when capacity is insufficient, reservation released on terminal state, concurrent reservations summing against the budget, and an already-loaded model admitted without a new reservation.
 
 **Outcome.** E1 table row T1.6 set to \u2705; board block regenerated with `scripts/board.py`.
+
+## 2026-12-11 — Plan-time change contract: `changes` + `acceptance` per step
+
+**Problem.** The planner could already describe a step, but nothing forced the step to declare its *shape*. Two consequences showed up in the failed fanouts: a read-only step ("locate the admission path") still opened a worktree, produced no diff and died with `worktree has no changes to commit`, and a step's acceptance criteria lived only as prose in the plan dump, so a merged tree was never checked against what the plan promised.
+
+**Change.** `PlanStep`/`TaskSubmission`/`TaskSnapshot` now carry `changes: bool | None` and `acceptance: str`; the orchestrator passes both through `_emit_step` into the fan-out submission, the snapshot and the coder command payload. `PlanStep.changes` defaults to `bool(files)` so older plans stay valid; `None` on a snapshot means legacy behaviour.
+
+- **Worker.** `changes=false` skips the worktree round-trip entirely. If such a step nevertheless returns files, the task fails loudly ("plan declared changes=false ... refusing to merge") instead of silently merging a change the plan never announced.
+- **Gate.** `acceptance_gate(text)` parses the plan's criteria with the existing `acceptance.parse_criteria` and runs them on the *merged* tree as the merge gate; prose-only or empty acceptance yields no gate and falls back to `MEMNC_MERGE_GATE`. Acceptance is therefore deterministic, not prompt decoration.
+- **Prompt.** `build_user_prompt` renders a CHANGE CONTRACT block plus the acceptance criteria, and the planner prompt now requires `changes` and `acceptance` per step (with the supported criterion kinds) instead of listing acceptance as optional.
+
+**Verified.** `tests/test_plan_contract.py` (10 tests) covers the `bool(files)` default, explicit `changes=false`, submission/snapshot round-trip, both prompt contracts, and green/red acceptance gates. Full suite `1370 passed, 7 skipped`; `ruff check src tests` clean.

@@ -85,7 +85,13 @@ from .synergy import (
 )
 from .version import code_version, is_stale
 from .vram_probe import fetch_loaded_models
-from .worktree import WorktreeTask, commit_reachable, prune_stale
+from .worktree import (
+    WorktreeTask,
+    acceptance_gate,
+    commit_reachable,
+    merge_gate_from_env,
+    prune_stale,
+)
 
 log = logging.getLogger(__name__)
 
@@ -1311,8 +1317,39 @@ class Worker:
                     artifact_sizes=verify_artifacts(root, checked_files(output)),
                     artifact_lines=artifact_line_counts(root, checked_files(output)),
                 )
+            # The planner declared the shape of this task before the work
+            # started. A read-only step (changes=False) must not open and merge
+            # a worktree: an empty commit is rejected and the merge would only
+            # add noise. If the coder contradicts the plan and returns files,
+            # that is a planning error worth surfacing, not silently merged.
+            declared_changes = (envelope.payload or {}).get("changes")
+            if declared_changes is False:
+                if not getattr(output, "files", None):
+                    root = Path(self.settings.workspace_root)
+                    return ResultPayload(
+                        ok=True,
+                        output=output.model_dump(),
+                        prompt_version=PROMPT_VERSION,
+                        tool_steps=run.tool_steps,
+                        artifact_sizes=verify_artifacts(root, checked_files(output)),
+                        artifact_lines=artifact_line_counts(root, checked_files(output)),
+                    )
+                files_ = getattr(output, "files", None) or []
+                return ResultPayload(
+                    ok=False,
+                    error=(
+                        "plan declared changes=false (read-only step) but the coder "
+                        f"returned {len(files_)} file(s); refusing to merge a "
+                        "change the plan did not announce"
+                    ),
+                    tool_steps=run.tool_steps,
+                )
             if self.settings.worktree_sandbox:
-                return await self._run_in_worktree(output, run.tool_steps)
+                return await self._run_in_worktree(
+                    output,
+                    run.tool_steps,
+                    acceptance=str((envelope.payload or {}).get("acceptance") or ""),
+                )
             try:
                 apply_artifacts(
                     Path(self.settings.workspace_root),
@@ -1339,7 +1376,7 @@ class Worker:
         """T11: tell the model that workspace_root *is* the repo checkout."""
         return with_layout_note(prompt, str(self.settings.workspace_root))
 
-    async def _run_in_worktree(self, output, tool_steps: int) -> ResultPayload:
+    async def _run_in_worktree(self, output, tool_steps: int, acceptance: str = "") -> ResultPayload:
         """T5.2: write coder artifacts into a git worktree, commit, merge back.
 
         The interface is unchanged (a CoderOutput comes back), but the files
@@ -1361,7 +1398,12 @@ class Worker:
             wt, _branch = await task.open()
             apply_artifacts(wt, getattr(output, "files", []), self.settings.max_artifact_bytes)
             commit = await task.commit("memnc task artifacts")
-            await task.merge_back("merge memnc task artifacts")
+            # The plan's acceptance criteria are the first, cheapest gate; the
+            # deployment-wide test gate (MEMNC_MERGE_GATE) still runs after.
+            await task.merge_back(
+                "merge memnc task artifacts",
+                gate=acceptance_gate(acceptance) or merge_gate_from_env(),
+            )
             merged = True
         except Exception as exc:  # noqa: BLE001 - surface any git/worktree failure
             return ResultPayload(
@@ -1535,7 +1577,9 @@ class Worker:
             root = task.repo
             try:
                 commit = await task.commit("memnc harness artifacts")
-                await task.merge_back("merge memnc harness artifacts")
+                await task.merge_back(
+                    "merge memnc harness artifacts", gate=merge_gate_from_env()
+                )
             except Exception as exc:  # noqa: BLE001
                 return ResultPayload(
                     ok=False,

@@ -376,6 +376,8 @@ class Orchestrator:
             prefer_node=submission.prefer_node,
             harness=submission.harness,
             gate=submission.gate,
+            changes=submission.changes,
+            acceptance=submission.acceptance,
             # M14: worker-driven pipeline for claimable tasks
             next_role=("planner" if submission.claimable and self.settings.self_pipeline else ""),
             # M15: the orchestrator that accepted the submission owns it.
@@ -1521,6 +1523,8 @@ class Orchestrator:
                 "role": role.value,
                 "prefer_node": snapshot.prefer_node,
                 "harness": snapshot.harness,
+                "changes": snapshot.changes,
+                "acceptance": snapshot.acceptance,
                 # 15.4.3: a rotated role model (error-aware retry) wins over
                 # the task-wide override for THIS role only.
                 "model_override": (
@@ -1667,6 +1671,12 @@ class Orchestrator:
             context=f"fanout parent={snapshot.task_id} step={step.id}: {snapshot.task[:120]}",
             depth=snapshot.depth + 1,
             claimable=snapshot.claimable,
+            # Declared by the planner: a step that names no writable file is
+            # read-only and must not open/merge a worktree. Its acceptance
+            # criteria travel with it so the coder and the ship gate see the
+            # same contract the plan promised.
+            changes=step.changes,
+            acceptance=step.acceptance,
         )
         try:
             response = await self.bus.nc.request(

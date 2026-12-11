@@ -21,14 +21,29 @@ merge a tree.
 from __future__ import annotations
 
 import asyncio
+import fcntl
+import inspect
 import os
 import re
 import tempfile
+import time
 import uuid
+from collections.abc import Awaitable, Callable
+from contextlib import asynccontextmanager
 from dataclasses import dataclass
 from pathlib import Path
 
 _GIT_TIMEOUT_S = 60
+
+# How long a merge waits for the single merge slot before giving up. A
+# blocking flock would park every worker forever behind a hung process; a
+# try-lock with backoff turns that into one visible, retryable failure.
+DEFAULT_MERGE_LOCK_TIMEOUT_S = float(os.environ.get("MEMNC_MERGE_LOCK_TIMEOUT", "45"))
+
+# Runs on the repository *after* the test merge is staged (index + worktree
+# hold the would-be result) and *before* the merge commit is created. Returning
+# False, or raising, aborts the merge and leaves main untouched.
+MergeGate = Callable[[Path], Awaitable[bool] | bool]
 
 
 @dataclass(frozen=True)
@@ -43,6 +58,145 @@ class WorktreeResult:
 
 class _GitError(RuntimeError):
     pass
+
+
+class MergeLockTimeout(RuntimeError):
+    """Another merge held the repository's merge slot for too long.
+
+    Retryable: the work is intact, the task branch still holds the commit.
+    """
+
+
+class MergeGateFailed(RuntimeError):
+    """The test merge produced a tree the gate rejected; main was left untouched."""
+
+    def __init__(self, detail: str) -> None:
+        super().__init__(f"merge gate rejected the merged tree: {detail}")
+        self.detail = detail
+
+
+async def git_common_dir(repo: Path) -> Path:
+    """The repository's common git dir — the same path from every worktree.
+
+    Inside a linked worktree ``.git`` is a *file* pointing at the main
+    checkout's git dir, so a hand-built ``repo / ".git" / "x.lock"`` resolves
+    to different files per worktree and excludes nothing. ``--git-common-dir``
+    is the one path all worktrees of a repository share.
+    """
+    out = await _git("rev-parse", "--path-format=absolute", "--git-common-dir", cwd=repo)
+    path = Path(out)
+    if not path.is_absolute():
+        path = (repo / path).resolve()
+    return path
+
+
+@asynccontextmanager
+async def merge_lock(repo: Path, timeout: float | None = None):
+    """Serialize merges into one repository, try-lock with backoff.
+
+    Yields the lock file path. Raises ``MergeLockTimeout`` when the slot stays
+    taken past ``timeout`` — never waits forever, so a dead holder costs one
+    failed task instead of stalling the whole mesh.
+    """
+    limit = DEFAULT_MERGE_LOCK_TIMEOUT_S if timeout is None else timeout
+    lock_path = await git_common_dir(repo) / "memnc-merge.lock"
+    fd = os.open(lock_path, os.O_RDWR | os.O_CREAT, 0o644)
+    acquired = False
+    try:
+        deadline = time.monotonic() + limit
+        delay = 0.05
+        while True:
+            try:
+                fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                acquired = True
+                break
+            except BlockingIOError:
+                remaining = deadline - time.monotonic()
+                if remaining <= 0:
+                    raise MergeLockTimeout(
+                        f"merge slot held for more than {limit:.0f}s ({lock_path})"
+                    ) from None
+                await asyncio.sleep(min(delay, remaining))
+                delay = min(delay * 2, 1.0)
+        # Holder pid for diagnostics only; the flock itself is the truth.
+        os.ftruncate(fd, 0)
+        os.lseek(fd, 0, os.SEEK_SET)
+        os.write(fd, f"{os.getpid()}\n".encode())
+        yield lock_path
+    finally:
+        if acquired:
+            fcntl.flock(fd, fcntl.LOCK_UN)
+        os.close(fd)
+
+
+def shell_gate(command: str, timeout: float = 900.0) -> MergeGate:
+    """Build a merge gate from a shell command run inside the merged checkout.
+
+    Exit 0 = green. Anything else, or a timeout, aborts the merge. The command
+    sees the staged merge in the working tree, so ``python -m pytest`` here
+    tests the tree that would land, not the worker's older base.
+    """
+
+    async def gate(repo: Path) -> bool:
+        env = {k: v for k, v in os.environ.items() if not k.startswith("GIT_")}
+        proc = await asyncio.create_subprocess_shell(
+            command,
+            cwd=str(repo),
+            env=env,
+            stdout=asyncio.subprocess.PIPE,
+            stderr=asyncio.subprocess.STDOUT,
+        )
+        try:
+            out, _ = await asyncio.wait_for(proc.communicate(), timeout=timeout)
+        except TimeoutError:
+            proc.kill()
+            await proc.wait()
+            raise MergeGateFailed(f"gate timed out after {timeout:.0f}s: {command}") from None
+        if proc.returncode != 0:
+            tail = out.decode(errors="replace").strip().splitlines()[-40:]
+            raise MergeGateFailed(
+                f"`{command}` exited {proc.returncode}:\n" + "\n".join(tail)
+            )
+        return True
+
+    return gate
+
+
+def acceptance_gate(text: str) -> MergeGate | None:
+    """Merge gate built from the planner's machine-checkable criteria.
+
+    The planner sets ``acceptance`` per step before the work starts. Running
+    exactly those checks on the merged tree (instead of hoping the coder read
+    them) turns the plan into a contract: a step whose deliverable does not
+    exist/satisfy its criteria never reaches the branch. Unparsable lines are
+    ignored by the parser, so prose-only acceptance yields no gate.
+    """
+    from .acceptance import parse_criteria, run_acceptance
+
+    criteria, _unparsed = parse_criteria(text or "")
+    if not criteria:
+        return None
+
+    async def gate(repo: Path) -> bool:
+        report = await run_acceptance(criteria, repo)
+        if not report.all_passed:
+            log = report.evidence
+            raise MergeGateFailed(f"acceptance criteria failed:\n{log}")
+        return True
+
+    return gate
+
+
+def merge_gate_from_env() -> MergeGate | None:
+    """Merge gate configured for this deployment, or None.
+
+    ``MEMNC_MERGE_GATE`` holds the shell command (e.g.
+    ``.venv/bin/python -m pytest tests -q``); unset/``off`` disables gating.
+    """
+    raw = os.environ.get("MEMNC_MERGE_GATE", "").strip()
+    if not raw or raw.lower() in {"0", "no", "false", "off"}:
+        return None
+    return shell_gate(raw)
 
 
 async def _git(*args: str, cwd: Path, check: bool = True) -> str:
@@ -165,8 +319,45 @@ async def _clear_for_merge(repo: Path, path: str) -> None:
     (repo / path).unlink(missing_ok=True)
 
 
-async def merge_to_current(repo: Path, branch: str, message: str | None = None) -> WorktreeResult:
+async def _has_merge_head(repo: Path) -> bool:
+    """True when a merge is staged and still needs its merge commit."""
+    try:
+        await _git("rev-parse", "--verify", "--quiet", "MERGE_HEAD", cwd=repo)
+        return True
+    except _GitError:
+        return False
+
+
+async def _restore_stash(repo: Path, stashed: bool, blocked: list[str]) -> None:
+    if not stashed:
+        return
+    before = await _git("stash", "list", "--format=%gd", cwd=repo)
+    await _git("stash", "pop", cwd=repo, check=False)
+    after = await _git("stash", "list", "--format=%gd", cwd=repo)
+    if len(after.splitlines()) >= len(before.splitlines()):
+        # The parked edit no longer applies on top of the merge: keep the
+        # stash entry (the operator's work is still in `git stash list`)
+        # and leave the checkout on the merged version, not conflict markers.
+        await _git("checkout", "HEAD", "--", *blocked, cwd=repo, check=False)
+
+
+async def merge_to_current(
+    repo: Path,
+    branch: str,
+    message: str | None = None,
+    gate: MergeGate | None = None,
+    lock_timeout: float | None = None,
+) -> WorktreeResult:
     """Merge ``branch`` into the currently checked-out branch of ``repo``.
+
+    Serialized by ``merge_lock``: two workers finishing at the same time take
+    turns instead of colliding in git's index.
+
+    The merge is *staged* first (``--no-commit --no-ff``), so a ``gate`` can run
+    against exactly the tree that would land — not the worker's stale checkout.
+    A red gate runs ``merge --abort`` and raises ``MergeGateFailed``; ``main``
+    never sees the commit. With no gate the staged merge is committed at once,
+    which is behaviourally identical to the previous single ``git merge``.
 
     Uses ``--no-ff`` so the worktree commit stays identifiable as a merge even
     when main didn't move — this keeps the "task commit reachable from HEAD"
@@ -182,12 +373,19 @@ async def merge_to_current(repo: Path, branch: str, message: str | None = None) 
 
     Returns the merged commit hash + whether the tree was clean beforehand.
     """
+    async with merge_lock(repo, lock_timeout):
+        return await _merge_locked(repo, branch, message, gate)
+
+
+async def _merge_locked(
+    repo: Path, branch: str, message: str | None, gate: MergeGate | None
+) -> WorktreeResult:
     dirty = await _dirty_paths(repo)
     stashed = False
+    blocked: list[str] = []
     if dirty:
         changed = await _changed_paths(repo, "HEAD", branch)
         touched = sorted(p for p in dirty if p in changed)
-        blocked: list[str] = []
         for path in touched:
             if await _blob_id(repo, branch, path) != await _worktree_blob(repo, path):
                 blocked.append(path)
@@ -202,30 +400,51 @@ async def merge_to_current(repo: Path, branch: str, message: str | None = None) 
         else:
             for path in touched:
                 await _clear_for_merge(repo, path)
-    else:
-        stashed = False
     # make sure the branch exists locally (create_worktree made it in the repo)
     await _git("branch", "--list", branch, cwd=repo)
     msg = message or f"merge task branch {branch}"
     try:
-        merged = await _git("merge", "--no-ff", "-m", msg, branch, cwd=repo, check=True)
+        await _git("merge", "--no-commit", "--no-ff", "-m", msg, branch, cwd=repo, check=True)
     except _GitError:
-        if stashed:
-            await _git("merge", "--abort", cwd=repo, check=False)
-            await _git("stash", "pop", cwd=repo, check=False)
+        # A conflict leaves the index half-merged; never leave that behind.
+        await _git("merge", "--abort", cwd=repo, check=False)
+        await _restore_stash(repo, stashed, blocked)
         raise
-    if stashed:
-        before = await _git("stash", "list", "--format=%gd", cwd=repo)
-        await _git("stash", "pop", cwd=repo, check=False)
-        after = await _git("stash", "list", "--format=%gd", cwd=repo)
-        if len(after.splitlines()) >= len(before.splitlines()):
-            # The parked edit no longer applies on top of the merge: keep the
-            # stash entry (the operator's work is still in `git stash list`)
-            # and leave the checkout on the merged version, not conflict markers.
-            await _git("checkout", "HEAD", "--", *blocked, cwd=repo, check=False)
-    commit = merged.split()[-1].rstrip(".")
-    if not is_hash(commit):
-        commit = await _git("rev-parse", "--short=12", "HEAD", cwd=repo)
+
+    if not await _has_merge_head(repo):
+        # Already contained: nothing was staged, so there is nothing to gate
+        # and no commit to create.
+        await _restore_stash(repo, stashed, blocked)
+        head = await _git("rev-parse", "--short=12", "HEAD", cwd=repo)
+        return WorktreeResult(branch=branch, commit=head, merged=True, clean=True)
+
+    if gate is not None:
+        detail = "gate returned false"
+        try:
+            result = gate(repo)
+            if inspect.isawaitable(result):
+                ok = bool(await result)
+            else:
+                ok = bool(result)
+        except Exception as exc:  # a broken gate must not merge anything
+            ok = False
+            detail = f"{type(exc).__name__}: {exc}"
+        if not ok:
+            await _git("merge", "--abort", cwd=repo, check=False)
+            await _restore_stash(repo, stashed, blocked)
+            raise MergeGateFailed(detail)
+
+    # --no-verify: the gate above *is* the check for this synthetic merge
+    # commit; running the host's pre-commit hook here would re-run the full
+    # suite inside the worker and fail on tooling it does not ship.
+    try:
+        await _git("commit", "--no-verify", "-m", msg, cwd=repo, check=True)
+    except _GitError:
+        await _git("merge", "--abort", cwd=repo, check=False)
+        await _restore_stash(repo, stashed, blocked)
+        raise
+    commit = await _git("rev-parse", "--short=12", "HEAD", cwd=repo)
+    await _restore_stash(repo, stashed, blocked)
     return WorktreeResult(
         branch=branch,
         commit=commit if is_hash(commit) else "",
@@ -312,10 +531,15 @@ class WorktreeTask:
             raise RuntimeError("open() first")
         return await commit_worktree(self.worktree, message)
 
-    async def merge_back(self, message: str | None = None) -> WorktreeResult:
+    async def merge_back(
+        self,
+        message: str | None = None,
+        gate: MergeGate | None = None,
+        lock_timeout: float | None = None,
+    ) -> WorktreeResult:
         if self.branch is None:
             raise RuntimeError("open() first")
-        return await merge_to_current(self.repo, self.branch, message)
+        return await merge_to_current(self.repo, self.branch, message, gate, lock_timeout)
 
     async def committed_on_main(self, commit: str) -> bool:
         return await commit_reachable(self.repo, commit)

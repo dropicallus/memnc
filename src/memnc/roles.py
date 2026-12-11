@@ -33,14 +33,19 @@ SYSTEM_PROMPTS: dict[Role, str] = {
         'do NOT guess: reply with {"question": "your question"} instead of a plan; '
         "the task is paused until a human answers and you are re-invoked with the answer "
         "appended to the task text. "
-        'Optionally add an "acceptance" field per plan step with machine-checkable '
-        "criteria, one per line. Supported kinds: `file_exists <path>`, "
-        "`file_min_size <path> <min_bytes>`, `file_contains <path> <regex>`, "
-        "`command <argv>` (must exit 0), `ffprobe_duration_min <path> <min_seconds>`. "
+        'Set "changes" on every step: true when the step must create or modify '
+        "files, false when it is read-only (analysis, review, running a check). "
+        'A step with changes=false must list no files and is never committed or '
+        "merged; a step with changes=true must name at least one file. "
+        'Set "acceptance" on every step that produces a mechanically checkable '
+        "deliverable: one criterion per line, at least one. Supported kinds: "
+        "`file_exists <path>`, `file_min_size <path> <min_bytes>`, "
+        "`file_contains <path> <regex>`, `command <argv>` (must exit 0), "
+        "`ffprobe_duration_min <path> <min_seconds>`. "
         "Paths in acceptance criteria are workspace-relative (e.g. `report.md`), "
-        "never absolute. "
-        "Use them only when the deliverable is mechanically checkable; prose-only "
-        "acceptance text is ignored by the checker. "
+        "never absolute. Use only those kinds: prose-only acceptance text is "
+        "ignored by the checker, so an unverifiable deliverable gets no "
+        "acceptance line at all. "
         "ORDERING: when one step reads or tests files that an earlier step must "
         "create, set `depends_on` to the id(s) of the producing step(s), e.g. "
         '{"step": 2, "id": "s2", "depends_on": ["s1"], "description": "...", "files": ["tests/test_x.py"]}. '
@@ -53,8 +58,9 @@ SYSTEM_PROMPTS: dict[Role, str] = {
         '{"noop": true, "notes": "already done: <file:line / evidence>"} and the '
         "task closes as DONE. Ask a question only when a real decision is "
         "missing, never just because the workspace looks unfamiliar. "
-        "Reply with ONLY a JSON object of the form:\n"
-        '{"plan": [{"step": 1, "description": "...", "files": ["path"]}], "notes": "..."}\n'
+        'Reply with ONLY a JSON object of the form:\n'
+        '{"plan": [{"step": 1, "id": "s1", "changes": true, "description": "...", '
+        '"files": ["path"], "acceptance": "file_exists path"}], "notes": "..."}\n'
         'or {"question": "..."} to ask back, or {"noop": true, "notes": "..."}. '
         "No prose, no markdown fences."
     ),
@@ -193,6 +199,28 @@ def build_user_prompt(
         plan = payload.get("plan")
         if plan:
             parts.append(f"PLAN:\n{_dump(plan)}")
+
+    # Change contract: the planner declares before the work starts whether the
+    # task writes files at all. Without it a read-only step (analysis, gate
+    # run, review) drifts into an empty worktree commit and a pointless merge.
+    changes = payload.get("changes")
+    if changes is True:
+        parts.append(
+            "CHANGE CONTRACT: this task must write files. Return every created "
+            "or modified file in `files`; the change is committed in a worktree "
+            "and merged only after the gate passes."
+        )
+    elif changes is False:
+        parts.append(
+            "CHANGE CONTRACT: read-only task. Do not create or modify files, "
+            "return an empty `files` list, and report findings in `summary`."
+        )
+    acceptance = payload.get("acceptance")
+    if acceptance:
+        parts.append(
+            "ACCEPTANCE CRITERIA (machine-checked on the merged tree; paths are "
+            f"workspace-relative):\n{acceptance}"
+        )
 
     workspace_state = payload.get("workspace_state")
     if workspace_state:
