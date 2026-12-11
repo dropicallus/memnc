@@ -6,7 +6,7 @@ from pathlib import Path
 import pytest
 
 from memnc.observations import TaskObservation
-from memnc.sim import SimStore, classify, default_path
+from memnc.sim import _PATTERNS, ROOT_CAUSES, SimStore, classify, default_path
 
 
 def _obs(
@@ -42,6 +42,84 @@ def test_classify_merges_errors_that_differ_only_in_ids_and_paths():
     a = classify("deliverables below verify_min_lines: hello2.py 1 < 3")
     b = classify("deliverables below verify_min_lines: hello3.py 1 < 3")
     assert a == b
+
+
+def test_every_pattern_target_has_a_root_cause_description():
+    """A pattern pointing at an undescribed cause writes an empty plan target."""
+    unknown = sorted({root for _, root in _PATTERNS} - set(ROOT_CAUSES))
+    assert unknown == []
+
+
+def test_classify_produced_nothing_family_is_one_cause():
+    """Three phrasings of "the step changed nothing" must not split into three keys."""
+    for error in (
+        "worktree sandbox failed: worktree has no changes to commit (task produced nothing)",
+        "coder reported no artifacts (ship-gate #116): a coding step must leave at least one artifact",
+        "harness produced no file changes (harness=pi, tool_steps=7, summary='')",
+    ):
+        assert classify(error) == "no-change-produced"
+
+
+@pytest.mark.parametrize(
+    "error,root",
+    [
+        ("worktree sandbox failed: main worktree has local modifications that this task also changes: report.md; refusing to merge over them", "worktree-merge-conflict"),
+        ("agent error: cannot send a request as the client has been closed", "agent-client-closed"),
+        ("agent error: model produced no final answer after its tool calls", "empty-agent-answer"),
+        ("stopReason=length", "output-truncation"),
+        ("invalid output: 1 validation error for PlannerOutput\nplan\n  Value error, plan must contain at least one step", "planner-invalid-json"),
+        ("Unknown: FileSystem.writeFile (/tmp/.config/opencode/.gitignore)", "harness-tool-crash"),
+        ("python syntax error: tests/test_roster_integrity.py:1: unterminated string literal", "generated-code-invalid"),
+        ("requeued 6 times without progress", "requeue-no-progress"),
+        ('KeyError: "unknown harness \'smoke\'; known: [\'discuss\', \'inproc\']"', "harness-unknown"),
+    ],
+)
+def test_classify_ledger_wordings(error: str, root: str):
+    assert classify(error) == root
+
+
+def test_classify_empty_error_text_is_its_own_cause():
+    assert classify("}") == "empty-error"
+    assert classify("   ") == "empty-error"
+
+
+def test_fallback_slug_ignores_task_ids():
+    a = classify("worktree sandbox failed: mem-ac677573f8 worktree has no changes to commit here")
+    b = classify("worktree sandbox failed: mem-51438b2463 worktree has no changes to commit there")
+    assert a == b
+
+
+def test_reclassify_folds_stale_unclassified_keys(tmp_path: Path):
+    store = SimStore.load(tmp_path / "sim.json")
+    store.entries["unclassified:worktree-sandbox-failed-old"] = {
+        "root_cause": "unclassified:worktree-sandbox-failed-old",
+        "description": "",
+        "symptom": "worktree sandbox failed: worktree has no changes to commit",
+        "first_seen": "2026-01-01T00:00:00+00:00",
+        "attempts": [
+            {
+                "kind": "observed",
+                "task_id": "t1",
+                "at": "2026-01-01T00:00:00+00:00",
+                "outcome": "failed",
+                "error": "worktree sandbox failed: worktree has no changes to commit",
+            },
+            {
+                "kind": "edit",
+                "task_id": None,
+                "at": "2026-01-01T01:00:00+00:00",
+                "component": "gate",
+                "change": "skip commit when nothing changed",
+                "rationale": "empty worktree is not a failure",
+            },
+        ],
+    }
+    result = store.reclassify()
+    assert "unclassified:worktree-sandbox-failed-old" not in store.entries
+    entry = store.show("no-change-produced")
+    assert entry is not None
+    assert [a["kind"] for a in entry["attempts"]] == ["observed", "edit"]
+    assert result["moved"] == 1
 
 
 def test_observe_is_idempotent_per_task(tmp_path: Path):

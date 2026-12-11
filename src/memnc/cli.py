@@ -545,6 +545,24 @@ async def cmd_sim_sync(args: argparse.Namespace, settings: Settings) -> int:
     return 0
 
 
+async def cmd_sim_reclassify(args: argparse.Namespace, settings: Settings) -> int:
+    """Re-label stored failures with the current classifier.
+
+    Cheap and idempotent; run it after touching _PATTERNS so old wording stops
+    hiding behind ``unclassified:*`` keys.
+    """
+    store = _sim_store(settings)
+    before = store.reclassify()
+    if not args.dry_run:
+        store.save()
+    print(
+        f"reclassified: {before['entries']} entries, {before['moved']} observations moved, "
+        f"{before['unclassified']} still unclassified, {before['duplicates']} duplicates dropped"
+    )
+    print("dry run, nothing written" if args.dry_run else f"written to {store.path}")
+    return 0
+
+
 async def cmd_sim_record(args: argparse.Namespace, settings: Settings) -> int:
     """Record a harness edit with rationale + prediction (the paper's a_ij / o_ij)."""
     store = _sim_store(settings)
@@ -2071,6 +2089,12 @@ def build_parser() -> argparse.ArgumentParser:
 
     sim_sync = sim_sub.add_parser("sync", help="fold the observation ledger into SIM")
     sim_sync.set_defaults(func=cmd_sim_sync)
+
+    sim_reclassify = sim_sub.add_parser(
+        "reclassify", help="re-run the classifier over stored failures (folds stale unclassified keys)"
+    )
+    sim_reclassify.add_argument("--dry-run", action="store_true")
+    sim_reclassify.set_defaults(func=cmd_sim_reclassify)
 
     sim_verdicts = sim_sub.add_parser(
         "verdicts", help="apply ledger-derived verdicts (success rate decides)"

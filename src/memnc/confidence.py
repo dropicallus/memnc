@@ -24,8 +24,9 @@ sink to ``bus.emit_event`` (or the journal) at the call site.
 from __future__ import annotations
 
 import json
+from collections.abc import Callable, Mapping
 from dataclasses import dataclass, field
-from typing import Any, Callable, Mapping
+from typing import Any
 
 LOW_CONFIDENCE = "low_confidence"
 CRITIC_DISAGREEMENT = "critic_disagreement"
@@ -52,7 +53,7 @@ class ConfidenceConfig:
     uncertainty_markers: tuple = field(default=DEFAULT_MARKERS)
 
     @classmethod
-    def from_dict(cls, data: Mapping[str, Any] | None) -> "ConfidenceConfig":
+    def from_dict(cls, data: Mapping[str, Any] | None) -> ConfidenceConfig:
         data = data or {}
         return cls(
             confidence_threshold=float(data.get("confidence_threshold", 0.4)),

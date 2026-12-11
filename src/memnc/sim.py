@@ -39,6 +39,7 @@ ROOT_CAUSES: dict[str, str] = {
     "agent-overexploration": "Agent burns its tool budget exploring and never produces a plan/answer",
     "output-truncation": "Completion hit num_predict and was cut off (finish_reason=length)",
     "inference-unreachable": "Model endpoint refused or dropped the connection",
+    "inference-http-error": "Model endpoint answered with an HTTP error status",
     "critic-rejection-loop": "Critic rejects every revision until max_revisions",
     "malformed-tool-arguments": "Tool call arrived with empty/truncated arguments",
     "claim-starvation": "Workers withdraw from claiming, tasks sit in RECEIVED",
@@ -48,11 +49,39 @@ ROOT_CAUSES: dict[str, str] = {
     "stale-harness-image": "Running container predates the code fix it should contain",
     "driver-watch-stall": "Backlog driver blocks on a terminal task until the 30 min watch timeout",
     "roadmap-context-missing": "Planner reasons about a document it only saw as a short excerpt",
+    "no-change-produced": "Coding step finished without producing a single file change or artifact",
+    "worktree-merge-conflict": "Merging the task worktree back hit a dirty or conflicting main worktree",
+    "agent-client-closed": "Harness lost its model client mid-run (client closed)",
+    "empty-agent-answer": "Model stopped without a final answer after its tool calls were rejected",
+    "coder-invalid-json": "Coder reply contained no usable JSON object",
+    "planner-invalid-json": "Planner reply failed schema validation (no usable plan)",
+    "model-output-invalid": "Model reply failed schema validation",
+    "acceptance-mismatch": "Result stayed below the acceptance/verify_min gate",
+    "artifact-apply-collision": "Applying the artifact patch collided with an existing file",
+    "coder-timeout": "Coder call exceeded its wall-clock budget",
+    "worker-timeout": "Worker call exceeded its wall-clock budget",
+    "context-overflow": "Prompt grew past the model context window",
+    "harness-tool-crash": "A harness tool implementation raised instead of returning a result",
+    "generated-code-invalid": "Agent wrote code that does not parse",
+    "requeue-no-progress": "Task was requeued repeatedly without making progress",
+    "harness-unknown": "Task asked for a harness name the runner does not know",
+    "empty-error": "Failure carried no usable error text",
 }
 
 _PATTERNS: list[tuple[re.Pattern[str], str]] = [
+    # "the step produced nothing" family: one problem, three wordings.
+    (re.compile(r"no changes to commit|no file changes|reported no artifacts|ship-gate", re.I), "no-change-produced"),
+    (re.compile(r"git merge --no-ff|local changes to the following files|has local modifications|refusing to merge", re.I), "worktree-merge-conflict"),
+    (re.compile(r"client has been closed|cannot send a request as the client", re.I), "agent-client-closed"),
+    (re.compile(r"no final answer after its tool calls", re.I), "empty-agent-answer"),
+    (re.compile(r"finish_reason[=:]\s*'?length|stop_?reason=length|empty answer", re.I), "output-truncation"),
+    (re.compile(r"validation error for planneroutput|plan must contain at least one step|invalid planner output|output must be a json object", re.I), "planner-invalid-json"),
+    (re.compile(r"(?:^|\s)invalid output:", re.I), "model-output-invalid"),
+    (re.compile(r"unknown: filesystem\.", re.I), "harness-tool-crash"),
+    (re.compile(r"python syntax error|unterminated string literal|syntaxerror", re.I), "generated-code-invalid"),
+    (re.compile(r"requeued \d+ times without progress", re.I), "requeue-no-progress"),
+    (re.compile(r"unknown harness", re.I), "harness-unknown"),
     (re.compile(r"tool step limit", re.I), "agent-overexploration"),
-    (re.compile(r"finish_reason='length'|empty answer", re.I), "output-truncation"),
     (re.compile(r"connection attempts failed|connect error|connection refused", re.I), "inference-unreachable"),
     (re.compile(r"http 5\d\d|http 4\d\d|bad request", re.I), "inference-http-error"),
     (re.compile(r"max revisions reached", re.I), "critic-rejection-loop"),
@@ -72,15 +101,18 @@ _PATTERNS: list[tuple[re.Pattern[str], str]] = [
 
 _PATH_RE = re.compile(r"(/[\w./-]+|[a-z_]+\.(?:py|md|json|txt|yaml|yml|sh))")
 _NUM_RE = re.compile(r"\b\d+\b")
+_ID_RE = re.compile(r"\b(?:mem-)?[0-9a-f]{8,}\b")
 
 
 def _fallback_slug(text: str) -> str:
     """Group free-text errors by shape, not by task-specific ids/paths.
 
-    Two errors that differ only in a file name, a line count or a temp path are
-    the same harness problem and must merge into one SIM entry (paper §3.2).
+    Two errors that differ only in a file name, a line count, a task id or a
+    temp path are the same harness problem and must merge into one SIM entry
+    (paper §3.2).
     """
-    flat = _PATH_RE.sub("<path>", text.lower())
+    flat = _ID_RE.sub("<id>", text.lower())
+    flat = _PATH_RE.sub("<path>", flat)
     flat = _NUM_RE.sub("<n>", flat)
     slug = re.sub(r"[^a-z0-9]+", "-", flat)[:64].strip("-")
     return f"unclassified:{slug or 'unknown'}"
@@ -98,6 +130,8 @@ def classify(error: str | None, *, outcome: str = "") -> str | None:
             return root
     if not text:
         return None
+    if not re.search(r"[a-zA-Z]", text):
+        return "empty-error"
     return _fallback_slug(text)
 
 
@@ -176,6 +210,85 @@ class SimStore:
         elif symptom and not entry.get("symptom"):
             entry["symptom"] = symptom
         return entry
+
+    def reclassify(self) -> dict[str, int]:
+        """Re-run the classifier over every stored failure.
+
+        The classifier improves over time, so entries written by an older
+        version keep their stale ``unclassified:*`` key even though the wording
+        is now understood. This folds those observations into the classes the
+        current patterns produce.
+        """
+        fresh: dict[str, dict[str, Any]] = {}
+        carried: dict[str, list[dict[str, Any]]] = {}
+        for key, entry in self.entries.items():
+            edits = [a for a in entry["attempts"] if a.get("kind") == "edit"]
+            if not edits:
+                continue
+            roots = {
+                root
+                for a in entry["attempts"]
+                if a.get("kind") == "observed"
+                for root in [classify(a.get("error") or entry.get("symptom"), outcome=a.get("outcome") or "failed")]
+                if root
+            }
+            if len(roots) == 1:
+                # the key was renamed, not re-scoped: its edit history moves with it
+                carried.setdefault(roots.pop(), []).extend(edits)
+            else:
+                fresh[key] = {**entry, "attempts": list(edits)}
+        moved = dropped = 0
+        for entry in self.entries.values():
+            for attempt in entry["attempts"]:
+                if attempt.get("kind") != "observed":
+                    continue
+                root = classify(
+                    attempt.get("error") or entry.get("symptom"),
+                    outcome=attempt.get("outcome") or "failed",
+                )
+                if root is None:
+                    dropped += 1
+                    continue
+                target: dict[str, Any] | None = fresh.get(root)
+                if target is None:
+                    target = {
+                        "root_cause": root,
+                        "description": ROOT_CAUSES.get(root, ""),
+                        "symptom": (attempt.get("error") or entry.get("symptom") or "")[:400],
+                        "first_seen": attempt.get("at") or _now(),
+                        "attempts": list(carried.pop(root, [])),
+                    }
+                    fresh[root] = target
+                elif not target.get("symptom"):
+                    target["symptom"] = (attempt.get("error") or "")[:400]
+                if any(a.get("task_id") and a.get("task_id") == attempt.get("task_id") for a in target["attempts"] if a.get("kind") == "observed"):
+                    dropped += 1
+                    continue
+                if root != entry["root_cause"]:
+                    moved += 1
+                target["attempts"].append(attempt)
+        for root, edits in carried.items():
+            # edits whose observations vanished still need a home
+            fresh.setdefault(
+                root,
+                {
+                    "root_cause": root,
+                    "description": ROOT_CAUSES.get(root, ""),
+                    "symptom": "",
+                    "first_seen": _now(),
+                    "attempts": [],
+                },
+            )["attempts"].extend(edits)
+        for entry in fresh.values():
+            entry["attempts"].sort(key=lambda a: str(a.get("at") or ""))
+            entry["first_seen"] = entry["attempts"][0]["at"] if entry["attempts"] else entry.get("first_seen", _now())
+        self.entries = fresh
+        return {
+            "entries": len(fresh),
+            "moved": moved,
+            "unclassified": sum(1 for k in fresh if k.startswith("unclassified")),
+            "duplicates": dropped,
+        }
 
     def record_edit(
         self,
