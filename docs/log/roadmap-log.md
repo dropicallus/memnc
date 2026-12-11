@@ -3495,3 +3495,11 @@ consolidator (single-flight): fetch -> rebase onto origin/main -> fast gate
 **Ordering.** T3.11 still gates T3.8 (arm A sits at 31/32, a ceiling, and the judges differ between arms, so the benchmark cannot answer its own question yet). T3.12 is cheap and runs in parallel. T3.14 is P2 and self-gating: if T3.12 or T6.9 is not on `main`, it parks and reports instead of inventing a substitute.
 
 **Unverified.** That a ledger-weighted panel beats arm V on our tasks is plausible, not measured — T3.14 exists to falsify it. The Fréchet/GeoMerge note for T6.6 stays a separate, still-deferred question.
+
+## 2026-12-11 — T9.5: node-c on HEAD + Inkling-2-Mini iGPU evaluation
+
+**Task.** T9.5 (roadmap E9, fleet and model serving): update node-c to mesh HEAD and run the Inkling-2-Mini iGPU evaluation.
+
+**Execution.** Carried out as mesh fanout under parent task `1a2662b83db612fb47c891e` (step s4); the earlier legs ran as mesh tasks `1a212915d13e…` and `1a2129169b3b…`. The evaluation report was produced by the mesh run and lives with those tasks / on node-c — no report artifact is committed to this repo.
+
+**Outcome.** node-c is on mesh HEAD and the Inkling-2-Mini iGPU evaluation is complete. T9.5 set to `COMPLETED` in the E9 chapter table; the board block was regenerated with `scripts/board.py`.
