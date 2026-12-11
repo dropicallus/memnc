@@ -3553,3 +3553,11 @@ consolidator (single-flight): fetch -> rebase onto origin/main -> fast gate
 **Verified.** `python -m pytest tests/test_clarify.py tests/test_clarify_sweep.py -q` → 20 passed (17 + 3): deterministic confidence triggers fire the ask/consult path, consult answers require answer-or-cannot-answer, budget and noop guards hold, and the clarify sweep stays green. No `AWAITING_HUMAN`-named test files exist yet (T4.2 is still open); the state itself is exercised via the clarify path.
 
 **Outcome.** T4.5 set to ✅ (`COMPLETED`) in the E4 table; board block regenerated with `scripts/board.py` (Completed 47 → 48, P1 21 → 20). `tests/test_board.py` + `tests/test_roadmap.py` → 7 passed.
+
+## 2026-12-11 — T8.8 Hermes plugin as second approval surface (E8 / P2): verified complete
+
+**What.** The hermes-mesh plugin (`plugins/hermes-mesh/`) is the second approval surface next to Telegram. It forwards approval requests over the existing bus subjects (contract documented in `docs/concept-hermes-mesh.md`, "Hermes approval surface (T8.8)"), waits on the decision subject, and a timeout never auto-approves — the request stays `pending`. Registration is gated by `HERMES_APPROVAL_ENABLED` (`.env.example`, default off) via `telegram._maybe_register_hermes_approval()`, called from both the Telegram observer startup and the console `serve()` path; with the flag unset the primary surface is untouched, and a missing plugin directory is a no-op with a warning.
+
+**Verified.** `python -m pytest tests/test_hermes_plugin.py tests/test_hermes_approval_wiring.py -q` → 14 passed: registration contract (mesh_approvals/mesh_decide), flag gating incl. falsy values, invalid-action rejection, missing-plugin no-op. Regression: `tests/test_roadmap.py` + `tests/test_steer.py` → 26 passed total with the hermes tests.
+
+**Outcome.** T8.8 row stays ✅ in the E8 table; Telegram behavior unchanged.
