@@ -76,3 +76,21 @@ node-c lives on another host and needs its own copy of this daemon (same unit,
   merge-back direction) separately — see `docs/mesh-worktrees.md`.
 - The daemon does not merge lanes back into `main`; that stays an explicit
   decision.
+
+## node-c: re-runnable HEAD update
+
+node-c lives on another host and needs its own copy of this daemon (same unit,
+`--nodes node-c`); its repo clone pulls independently. Procedure, re-runnable
+between tasks:
+
+1. Pin the target: note `git rev-parse origin/main` on the hub; the update
+   fast-forwards node-c's clone to that commit (`git merge --ff-only`).
+2. Drain first: `meshctl update --nodes node-c` waits for active tasks to go
+   terminal (drain timeout 900 s). Never recreate node-c containers while a
+   task is in flight — a mid-task restart makes the node report
+   `inference-unreachable` for the running leg.
+3. Verify: `meshctl status node-c` shows the pinned sha, the worker is up, and
+   `mesh.node.health` advertises only models the node's own backends serve
+   (see `ai_models/INDEX.md` — never the stale `bonsai25-27b` default).
+4. Re-run the same command for the next update; state stays consistent because
+   the pull is fast-forward-only and the rebuild is of `memnc:latest` only.
