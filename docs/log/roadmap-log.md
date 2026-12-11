@@ -3547,3 +3547,9 @@ consolidator (single-flight): fetch -> rebase onto origin/main -> fast gate
 - **Prompt.** `build_user_prompt` renders a CHANGE CONTRACT block plus the acceptance criteria, and the planner prompt now requires `changes` and `acceptance` per step (with the supported criterion kinds) instead of listing acceptance as optional.
 
 **Verified.** `tests/test_plan_contract.py` (10 tests) covers the `bool(files)` default, explicit `changes=false`, submission/snapshot round-trip, both prompt contracts, and green/red acceptance gates. Full suite `1370 passed, 7 skipped`; `ruff check src tests` clean.
+
+## 2026-12-11 — T4.5 confidence-triggered ask (E4 / P5.6): verified complete
+
+**Verified.** `python -m pytest tests/test_clarify.py tests/test_clarify_sweep.py -q` → 20 passed (17 + 3): deterministic confidence triggers fire the ask/consult path, consult answers require answer-or-cannot-answer, budget and noop guards hold, and the clarify sweep stays green. No `AWAITING_HUMAN`-named test files exist yet (T4.2 is still open); the state itself is exercised via the clarify path.
+
+**Outcome.** T4.5 set to ✅ (`COMPLETED`) in the E4 table; board block regenerated with `scripts/board.py` (Completed 47 → 48, P1 21 → 20). `tests/test_board.py` + `tests/test_roadmap.py` → 7 passed.
