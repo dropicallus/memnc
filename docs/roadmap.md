@@ -35,7 +35,7 @@ Generated from the Part I tables by `scripts/board.py`. Edit the rows, not this 
 | T11.7 | VRAM reservation released when the task is terminal | WORKING |
 | T11.20 | Live verification of #47 on both nodes (T11.1–T11.7) and the history rewrite (owner for... | SUBMITTED |
 
-### P1 — next (23)
+### P1 — next (22)
 
 | ID | Task | State |
 |---|---|---|
@@ -43,7 +43,6 @@ Generated from the Part I tables by `scripts/board.py`. Edit the rows, not this 
 | T3.13 | Stop debates on evidence delta, never on agreement | SUBMITTED |
 | T4.1 | Lease by liveness: heartbeat-age reap, explicit requeue event, DLQ | SUBMITTED |
 | T4.2 | Mid-turn suspension: AWAITING_HUMAN + continuation cursor | SUBMITTED |
-| T4.3 | Pre-act guard: per-role tool allowlists, destructive-command cards | WORKING |
 | T4.4 | Blinded critic JSON gate, duplicate-diff escalation | SUBMITTED |
 | T4.5 | Confidence-triggered ask (deterministic triggers only in v1) | SUBMITTED |
 | T4.7 | Typed budget failures: turn limit, step limit, timeout and empty answer are distinct fa... | SUBMITTED |
@@ -108,9 +107,9 @@ None.
 | T10.4 | AutoSwarm outlook (heterogeneous harnesses under one roof) | DEFERRED |
 | T11.16 | Per-task subject isolation (NATS accounts) — plan §21.4 item 4 | DEFERRED |
 
-### Completed (43)
+### Completed (44)
 
-T1.1, T1.2, T1.3, T2.1, T2.2, T2.3, T2.4, T2.5, T2.6, T3.1, T3.2, T3.3, T3.4, T3.5, T3.6, T3.7, T3.9, T4.6, T5.2, T6.1, T7.1, T7.3, T8.1, T8.2, T8.3, T8.4, T8.5, T8.6, T8.7, T8.9, T9.1, T9.2, T9.3, T9.5, T10.1, T10.3, T10.6, T10.7, T11.8, T11.9, T11.10, T11.11, T11.28
+T1.1, T1.2, T1.3, T2.1, T2.2, T2.3, T2.4, T2.5, T2.6, T3.1, T3.2, T3.3, T3.4, T3.5, T3.6, T3.7, T3.9, T4.3, T4.6, T5.2, T6.1, T7.1, T7.3, T8.1, T8.2, T8.3, T8.4, T8.5, T8.6, T8.7, T8.9, T9.1, T9.2, T9.3, T9.5, T10.1, T10.3, T10.6, T10.7, T11.8, T11.9, T11.10, T11.11, T11.28
 
 ### Canceled (2)
 
@@ -209,7 +208,7 @@ Phase 1. The safety valve for everything after it (issue #35, #37 Phase 1B).
 |---|---|---|---|
 | T4.1 | Lease by liveness: heartbeat-age reap, explicit requeue event, DLQ | ☐ | **P1** · P5.1 (§19.2) |
 | T4.2 | Mid-turn suspension: `AWAITING_HUMAN` + continuation cursor | ☐ | **P1** · P5.2 (§19.2) |
-| T4.3 | Pre-act guard: per-role tool allowlists, destructive-command cards | 🟡 | **P1** · P5.3 (§19.2) |
+| T4.3 | Pre-act guard: per-role tool allowlists, destructive-command cards | ✅ | **P1** · P5.3 (§19.2) |
 | T4.4 | Blinded critic JSON gate, duplicate-diff escalation | ☐ | **P1** · P5.4 (§19.2) |
 | T4.5 | Confidence-triggered ask (deterministic triggers only in v1) | ☐ | **P1** · P5.6 (§19.2) |
 | T4.6 | `WAIT_INPUT` ask/answer, clarify-before-human, `meshctl answer` | ✅ | §19.1 (built, but slot-parking) |
