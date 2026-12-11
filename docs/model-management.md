@@ -380,3 +380,13 @@ Tracked in roadmap E9 (T9.7–T9.11); answers go into the roadmap log.
 - Persistence strategy: which model should stay "always loaded"? (Suggestion: the smallest
   planner, ~5 GB — then the mesh task always remains startable.)
 - Priority: first MM1+MM2 (observability), or directly MM3 (routing behavior)?
+
+## Node model roster (T9.5)
+
+Serving models per node are indexed in `ai_models/INDEX.md`; each node
+advertises exactly one model via `AGENT_MODEL` (docker-compose.node.yml).
+node-c serves **Inkling-2-Mini** on its iGPU backend (:8099) and advertises
+that model — the stale `bonsai25-27b` advertisement is retired. A node must
+never advertise a model its own backend does not load (routing-model-
+mismatch). Evaluation evidence: local/e9-nodec-inkling-eval.md (verdict:
+probation, promote only after a re-run bench + one clean mesh task).
