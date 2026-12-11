@@ -35,12 +35,11 @@ Generated from the Part I tables by `scripts/board.py`. Edit the rows, not this 
 | T11.7 | VRAM reservation released when the task is terminal | WORKING |
 | T11.20 | Live verification of #47 on both nodes (T11.1–T11.7) and the history rewrite (owner for... | SUBMITTED |
 
-### P1 — next (24)
+### P1 — next (23)
 
 | ID | Task | State |
 |---|---|---|
 | T1.7 | Complexity hotspots: split the largest functions so each change is testable. Done: fsm.... | WORKING |
-| T2.6 | Foreign-harness tool/approval routing over NATS | SUBMITTED |
 | T3.13 | Stop debates on evidence delta, never on agreement | SUBMITTED |
 | T4.1 | Lease by liveness: heartbeat-age reap, explicit requeue event, DLQ | SUBMITTED |
 | T4.2 | Mid-turn suspension: AWAITING_HUMAN + continuation cursor | SUBMITTED |
@@ -64,14 +63,13 @@ Generated from the Part I tables by `scripts/board.py`. Edit the rows, not this 
 | T11.26 | Cross-vendor agent handoff through an A2A v1.0 gateway at the edge. A2A is hosted by th... | SUBMITTED |
 | T11.27 | Observability follows the OpenTelemetry GenAI semantic conventions (agent spans, token ... | SUBMITTED |
 
-### P2 — later (16)
+### P2 — later (15)
 
 | ID | Task | State |
 |---|---|---|
 | T1.5 | Durable tasks instead of one-shot (retry, error-aware) | WORKING |
 | T1.6 | VRAM as a schedulable resource on the admission path | SUBMITTED |
 | T3.14 | Ablation: arm V vs judge panel vs debate on one task set | SUBMITTED |
-| T6.1 | Experience graph: deposit wiring, trace query, synergy aggregation | WORKING |
 | T8.8 | Hermes plugin as second approval surface | SUBMITTED |
 | T9.4 | Model/server index (host file, not in the repo) | WORKING |
 | T9.6 | LAN model sharing and demand planning | SUBMITTED |
@@ -110,9 +108,9 @@ None.
 | T10.4 | AutoSwarm outlook (heterogeneous harnesses under one roof) | DEFERRED |
 | T11.16 | Per-task subject isolation (NATS accounts) — plan §21.4 item 4 | DEFERRED |
 
-### Completed (41)
+### Completed (43)
 
-T1.1, T1.2, T1.3, T2.1, T2.2, T2.3, T2.4, T2.5, T3.1, T3.2, T3.3, T3.4, T3.5, T3.6, T3.7, T3.9, T4.6, T5.2, T7.1, T7.3, T8.1, T8.2, T8.3, T8.4, T8.5, T8.6, T8.7, T8.9, T9.1, T9.2, T9.3, T9.5, T10.1, T10.3, T10.6, T10.7, T11.8, T11.9, T11.10, T11.11, T11.28
+T1.1, T1.2, T1.3, T2.1, T2.2, T2.3, T2.4, T2.5, T2.6, T3.1, T3.2, T3.3, T3.4, T3.5, T3.6, T3.7, T3.9, T4.6, T5.2, T6.1, T7.1, T7.3, T8.1, T8.2, T8.3, T8.4, T8.5, T8.6, T8.7, T8.9, T9.1, T9.2, T9.3, T9.5, T10.1, T10.3, T10.6, T10.7, T11.8, T11.9, T11.10, T11.11, T11.28
 
 ### Canceled (2)
 
@@ -180,7 +178,7 @@ One worker, several harnesses; per-task selection.
 | T2.3 | Per-task harness selection (slice 3) | ✅ | §14.14 |
 | T2.4 | OpenCode harness, also inside the worker container | ✅ | §15.4, §15.4.1 |
 | T2.5 | Discuss harness with tests | ✅ | §16.5 |
-| T2.6 | Foreign-harness tool/approval routing over NATS | ☐ | P5.5 (§19.2) · **P1**: foreign agents join through the standards in T11.24 and T11.26 |
+| T2.6 | Foreign-harness tool/approval routing over NATS | ✅ | P5.5 (§19.2) · **P1**: foreign agents join through the standards in T11.24 and T11.26 |
 
 ## E3 Backlog and scheduling
 
