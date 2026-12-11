@@ -3561,3 +3561,16 @@ consolidator (single-flight): fetch -> rebase onto origin/main -> fast gate
 **Verified.** `python -m pytest tests/test_hermes_plugin.py tests/test_hermes_approval_wiring.py -q` → 14 passed: registration contract (mesh_approvals/mesh_decide), flag gating incl. falsy values, invalid-action rejection, missing-plugin no-op. Regression: `tests/test_roadmap.py` + `tests/test_steer.py` → 26 passed total with the hermes tests.
 
 **Outcome.** T8.8 row stays ✅ in the E8 table; Telegram behavior unchanged.
+
+## 2026-12-11 — T4.1 lease/heartbeat reconnaissance: already implemented, no code change
+
+**Scope.** Read-only survey of the E4 / T4.1 (P5.1 §19.2) lease-by-liveness stack before any follow-up work: data model, reap loop, and requeue/DLQ hooks.
+
+**Findings.**
+
+- **Data model** — `src/memnc/leases.py`: `LeaseRecord` carries `task_id`, `worker_id`, `last_heartbeat` (UTC epoch float) and `lease_ttl` (seconds); `age(now)` = `now - last_heartbeat`, `expired(now)` = `age > lease_ttl`. `LeaseRegistry` (`issue`/`heartbeat`/`get`/`release`, default TTL 90 s) owns the in-memory lease map; module-level `reap_expired_leases()` scans it and marks expired tasks.
+- **Reap loop** — `src/memnc/orchestrator.py` runs three periodic reapers (`_reap_timeouts`, `_reap_stale_claims`, `_reap_orphans`) from one loop (~line 1824). `_reap_stale_claims` is the P5.1 liveness reaper: a CAS claim whose worker heartbeat is silent past `heartbeat_stale_s` (three missed beats) is released via `bus.release_claim(task_id, reason)`; when `reaped.reaps >= settings.max_reaps` the task goes to the DLQ instead of being requeued again. The orchestrator also tracks per-worker heartbeat time (~line 257).
+- **Requeue event + DLQ** — `src/memnc/bus.py` publishes `mesh.task.*.requeue` with a reason (registered subject, ~line 208) and has `dead_letter(envelope, reason)` (~line 1115) plus `requeue_orphan(task_id, reason)` with CAS retry (~line 1280) and `release_claim` (~line 1230). One `claim.reaped` ledger entry is recorded per reap.
+- **Tests** — `tests/test_p51_liveness.py` + `tests/test_reaper_hardening.py` → 21 passed per the roadmap row.
+
+**Outcome.** T4.1 row stays ✅; no source files modified. This entry documents where a future change (e.g. T4.2 mid-turn suspension reusing the reaper) would hook in.
