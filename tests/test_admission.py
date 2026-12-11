@@ -16,7 +16,7 @@ import pytest
 
 from memnc.orchestrator import Allocator
 from memnc.scheduling import HEADROOM, fit
-from memnc.schema import GpuHealth, NodeHealth, TaskState, TERMINAL_STATES
+from memnc.schema import TERMINAL_STATES, GpuHealth, NodeHealth, TaskState
 
 GiB = 1024**3
 
@@ -63,7 +63,9 @@ def test_headroom_covers_weights_plus_kv_cache():
     # the free budget flips the verdict.
     need = (4 * GiB + 1 * GiB) * HEADROOM
     assert fit(min_free_bytes=int(need), model_bytes=4 * GiB, kv_cache_bytes=1 * GiB).fits is True
-    assert fit(min_free_bytes=int(need) - 1, model_bytes=4 * GiB, kv_cache_bytes=1 * GiB).fits is False
+    assert (
+        fit(min_free_bytes=int(need) - 1, model_bytes=4 * GiB, kv_cache_bytes=1 * GiB).fits is False
+    )
 
 
 def test_admission_via_allocator_budget_denies_when_too_big():
@@ -135,9 +137,11 @@ def test_concurrent_reservations_sum_against_budget():
 
     # Releasing one reservation frees exactly that claim's capacity for
     # the next task, on the same node.
+    assert first.node and second.node
     freed_node = first.node
+    other_node = second.node
     alloc.release("t-c1")
-    assert freed_node in alloc._reserved_mb  # the other claim still holds
+    assert other_node in alloc._reserved_mb  # the other claim still holds
     next_task = alloc.select("m", "t-c4", size_mb=2048.0)
     assert next_task.ok is True
     assert next_task.node == freed_node

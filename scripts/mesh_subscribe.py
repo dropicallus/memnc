@@ -15,19 +15,24 @@ Design notes
   scripts/gen_nkeys.py).
 * Task titles are not part of the event envelope, so they are looked up
   lazily from the ``workflow_state`` KV bucket and cached in-process.
-* Delivery is direct via the Telegram Bot API, so the bridge does not need a
-  gateway restart and keeps working while Hermes is down or restarting.
+* Delivery goes through Hermes' own webhook platform (``POST /webhooks/mesh-events``,
+  HMAC-SHA256 signed), which starts an agent run in the target chat. A direct
+  Telegram Bot API message is only used as a fallback when the gateway is down:
+  it lands in the chat but never wakes the agent.
 """
 
 from __future__ import annotations
 
 import argparse
 import asyncio
+import hashlib
+import hmac
 import json
 import logging
 import os
 import signal
 import sys
+import time
 import urllib.error
 import urllib.parse
 import urllib.request
@@ -64,6 +69,12 @@ def load_config(path: Path) -> dict[str, Any]:
     cfg.setdefault("reconnect_wait", 60)
     cfg.setdefault("token_file", str(Path.home() / ".hermes" / ".env"))
     cfg.setdefault("token_key", "TELEGRAM_BOT_TOKEN")
+    # Event-driven path: POST into Hermes' own webhook platform so the agent
+    # actually runs (a raw Bot API message is only chat noise and never wakes
+    # the agent). Telegram delivery stays as a fallback for gateway downtime.
+    cfg.setdefault("webhook_url", "")
+    cfg.setdefault("webhook_secret", "")
+    cfg.setdefault("webhook_fallback_telegram", True)
     return cfg
 
 
@@ -93,6 +104,32 @@ def send_telegram(token: str, chat_id: str, text: str, timeout: float = 15.0) ->
         payload = json.loads(resp.read().decode())
     if not payload.get("ok"):
         raise RuntimeError(f"telegram error: {payload.get('description')}")
+
+
+def send_webhook(url: str, secret: str, payload: dict[str, Any], timeout: float = 20.0) -> int:
+    """POST a signed event into Hermes' webhook platform and wake the agent."""
+    # Hermes derives the event type from `event_type` (or `type`) in the body;
+    # without it every delivery is logged/ filtered as "unknown".
+    envelope = dict(payload)
+    envelope.setdefault("event_type", str(payload.get("event") or ""))
+    body = json.dumps(envelope, ensure_ascii=False).encode()
+    timestamp = str(int(time.time()))
+    signature = hmac.new(
+        secret.encode(), timestamp.encode() + b"." + body, hashlib.sha256
+    ).hexdigest()
+    req = urllib.request.Request(
+        url,
+        data=body,
+        method="POST",
+        headers={
+            "Content-Type": "application/json",
+            "X-Webhook-Timestamp": timestamp,
+            "X-Webhook-Signature-V2": signature,
+        },
+    )
+    with urllib.request.urlopen(req, timeout=timeout) as resp:  # noqa: S310
+        resp.read()
+        return int(resp.status)
 
 
 ICONS = {
@@ -234,7 +271,21 @@ class Bridge:
         task_id = str(env.get("task_id") or "")
         title = await self._title(task_id)
         text = format_event(env, title)
-        await self._deliver(text, event)
+        payload = env.get("payload") or {}
+        await self._deliver(
+            text,
+            event,
+            {
+                "event": event,
+                "task_id": task_id,
+                "title": title,
+                "state": str(payload.get("state") or env.get("state") or ""),
+                "node": str(env.get("node") or ""),
+                "detail": str(payload.get("detail") or ""),
+                "subject": msg.subject,
+                "text": text,
+            },
+        )
 
     def _wanted(self, event: str, subject: str) -> bool:
         if subject == "mesh.dlq":
@@ -263,15 +314,30 @@ class Bridge:
             self.titles.pop(next(iter(self.titles)))
         return title
 
-    async def _deliver(self, text: str, event: str) -> None:
+    async def _deliver(self, text: str, event: str, fields: dict[str, Any] | None = None) -> None:
         self.sent += 1
         if self.dry_run:
             print(text, flush=True)
             return
+        payload: dict[str, Any] = dict(fields or {})
+        payload.setdefault("event", event)
+        payload.setdefault("text", text)
+        if self.cfg.get("webhook_url") and self.cfg.get("webhook_secret"):
+            try:
+                status = await asyncio.to_thread(
+                    send_webhook,
+                    self.cfg["webhook_url"],
+                    self.cfg["webhook_secret"],
+                    payload,
+                )
+                log.info("webhook %s -> %s (%d)", event or "event", status, self.sent)
+                return
+            except (urllib.error.URLError, OSError, RuntimeError, TimeoutError) as exc:
+                log.warning("webhook delivery failed for %s: %s", event, exc)
+                if not self.cfg.get("webhook_fallback_telegram"):
+                    return
         try:
-            await asyncio.to_thread(
-                send_telegram, self.token, self.cfg["chat_id"], text
-            )
+            await asyncio.to_thread(send_telegram, self.token, self.cfg["chat_id"], text)
             log.info("sent %s (%d)", event or "event", self.sent)
         except (urllib.error.URLError, RuntimeError, TimeoutError) as exc:
             log.warning("delivery failed for %s: %s", event, exc)
