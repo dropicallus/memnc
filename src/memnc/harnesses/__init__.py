@@ -27,6 +27,9 @@ class HarnessResult:
     exit_code: int | None = None
     error: str | None = None
     transcript_path: str | None = None
+    # pi reported stopReason=length on the final message: the work may be
+    # complete, the model just ran out of room while narrating it.
+    truncated: bool = False
     # Text files the run created or modified (path -> content). Harnesses that
     # can observe the filesystem fill this; the worker prefers it over a
     # post-hoc workspace scan, which needs git (absent in the container).

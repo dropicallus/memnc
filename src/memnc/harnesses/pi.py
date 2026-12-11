@@ -26,6 +26,14 @@ from .workspace import head_commit, workspace_changes, workspace_diff
 
 DEFAULT_TIMEOUT_S = 900
 
+# Models all too often narrate the patch they just wrote and run out of output
+# tokens mid-file (pi reports stopReason=length). Say it once, up front.
+OUTPUT_CONTRACT = (
+    "OUTPUT CONTRACT: put every change on disk with the write/edit tools; "
+    "never print file contents in your final message; finish with at most "
+    "eight lines naming changed files and the test command you ran."
+)
+
 
 def ensure_models_config() -> Path | None:
     """Materialise pi's provider config under $HOME for a confined worker.
@@ -87,6 +95,7 @@ def parse_events(text: str) -> dict:
     tool_events = 0
     summary = ""
     settled = False
+    truncated = False
     errors: list[str] = []
     for line in text.splitlines():
         line = line.strip()
@@ -116,12 +125,18 @@ def parse_events(text: str) -> dict:
                 summary = joined
             if msg.get("errorMessage"):
                 errors.append(str(msg["errorMessage"]))
+            elif msg.get("stopReason") == "length":
+                # The model ran out of output room while *talking* (usually
+                # echoing a file it already wrote) — the run itself is fine.
+                # Treat it as a soft signal, not a failed turn.
+                truncated = True
             elif msg.get("stopReason") not in (None, "stop", "toolUse"):
                 errors.append(f"stopReason={msg.get('stopReason')}")
     return {
         "summary": summary,
         "tool_events": tool_events,
         "settled": settled,
+        "truncated": truncated,
         "errors": errors,
     }
 
@@ -186,6 +201,7 @@ class PiHarness:
     ) -> HarnessResult:
         workspace = Path(workspace)
         workspace.mkdir(parents=True, exist_ok=True)
+        prompt = f"{prompt.rstrip()}\n\n{OUTPUT_CONTRACT}"
         ensure_models_config()
         base = await head_commit(workspace)
         qualified = self._qualified_model()
@@ -264,6 +280,7 @@ class PiHarness:
             exit_code=proc.returncode,
             error=error,
             files=files,
+            truncated=parsed["truncated"],
         )
 
     @staticmethod

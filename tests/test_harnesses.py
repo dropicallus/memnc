@@ -149,6 +149,23 @@ def test_pi_harness_run_ok(tmp_path):
     assert (tmp_path / "ws").is_dir()  # workspace created
 
 
+def test_pi_harness_truncated_final_message_is_not_a_failure(tmp_path):
+    """stopReason=length while narrating must not discard a finished run."""
+    pi_bin = _write_fake_pi(
+        tmp_path,
+        """#!/bin/sh
+        printf '%s\\n' '{"type":"tool_execution_start","toolName":"write","args":{}}'
+        printf '%s\\n' '{"type":"message_end","message":{"role":"assistant","content":[{"type":"text","text":"The final file content is verified above"}],"stopReason":"length"}}'
+        printf '%s\\n' '{"type":"agent_settled"}'
+        """,
+    )
+    harness = PiHarness(model="x", pi_bin=pi_bin)
+    result = asyncio.run(harness.run("do it", tmp_path / "ws"))
+    assert result.ok is True
+    assert result.truncated is True
+    assert result.error is None
+
+
 def test_pi_harness_reports_nonzero_exit(tmp_path):
     pi_bin = _write_fake_pi(tmp_path, "#!/bin/sh\nexit 3\n")
     harness = PiHarness(model="x", pi_bin=pi_bin)
