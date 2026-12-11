@@ -3510,7 +3510,7 @@ consolidator (single-flight): fetch -> rebase onto origin/main -> fast gate
 
 **Verified.** `python -m pytest tests/test_tool_scope.py -q` → 8 passed (planner/critic read-only, coder write+shell, unlisted tool denied for every role, dispatch refusal). Smoke check: `SafetyGuard.authorize("coder", "run_shell", {"command": "rm -rf …"})` returns `approval_required` with a `PENDING` `ApprovalCard`; `is_destructive` flags `rm -rf /` and passes `ls`.
 
-**Gap.** No dedicated pytest yet covers the approval-card / approve-reject / ledger-event path, so T4.3 is set to 🟡 partial in the E4 table and the board block (`WORKING`) rather than ✅; the card side stays open until a test file covers it.
+**Update.** `9189914` added `tests/test_safety_guard.py` (allowlist defaults, destructive classifier, card then approve/deny, secrets deny, ledger JSONL), closing the gap above. `python -m pytest tests/test_safety_guard.py tests/test_tool_scope.py -q` → 18 passed, so T4.3 now reads ✅ in the E4 table and `DONE` on the board.
 
 ## 2026-12-11 — T1.6: VRAM admission-path tests verified; row moved to WORKING (partial)
 
