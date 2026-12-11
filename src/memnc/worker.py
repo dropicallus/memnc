@@ -43,6 +43,7 @@ from .roles import (
     repo_layout_note,
     tool_allowed,
 )
+from .safety import SafetyGuard
 from .scheduling import fit, placement_for, rest_split
 from .schema import (
     ROLE_OUTPUT as _OUTPUT_SCHEMA,
@@ -1606,6 +1607,14 @@ class Worker:
             log.warning("SIM digest unavailable: %s", exc, exc_info=True)
             return ""
 
+    def _safety_guard(self) -> SafetyGuard:
+        """Pre-act guard (E4/T4.3), created lazily so partial workers work."""
+        guard = getattr(self, "_safety", None)
+        if guard is None:
+            guard = SafetyGuard()
+            self._safety = guard
+        return guard
+
     def _role_tools(self, role: Role) -> list[dict]:
         """MCP tool schemas this role may see (per-role scope, roles.ROLE_TOOLS)."""
         if self.tools is None or not getattr(self.tools, "available", False):
@@ -1624,6 +1633,24 @@ class Worker:
                     "error": f"tool {name!r} is not allowed for role {envelope.role or 'unknown'}",
                 }
             )
+        # E4/T4.3: destructive shell commands wait for an approval card.
+        if name == "run_shell":
+            guard = self._safety_guard()
+            decision = guard.authorize(envelope.role, name, arguments or {})
+            if decision.action == "approval_required":
+                log.info(
+                    "destructive command blocked pending approval",
+                    extra={"task_id": envelope.task_id, "card_id": decision.card.card_id},
+                )
+                return json.dumps(
+                    {
+                        "ok": False,
+                        "error": "destructive command requires human approval",
+                        "card_id": decision.card.card_id,
+                    }
+                )
+            if decision.action == "deny":
+                return json.dumps({"ok": False, "error": decision.error})
         # M11: mesh_submit is a built-in (no MCP needed) — intercept first.
         if name == "mesh_submit":
             return await self._mesh_submit(envelope, arguments)
