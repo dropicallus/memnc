@@ -672,6 +672,11 @@ def serve(port: int) -> None:
     settings = get_settings()
     ConsoleHandler.settings = settings
     _shared = Bus(settings)
+    # Optional second approval surface (Roadmap E8); no-op unless
+    # HERMES_APPROVAL_ENABLED is set. The console itself is unchanged.
+    from .telegram import _maybe_register_hermes_approval
+
+    _maybe_register_hermes_approval()
 
     async def _connect() -> None:
         assert _shared is not None

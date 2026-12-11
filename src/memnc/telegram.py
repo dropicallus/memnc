@@ -23,6 +23,7 @@ from __future__ import annotations
 import asyncio
 import json
 import logging
+import os
 from datetime import UTC, datetime
 from typing import Any
 
@@ -1310,9 +1311,77 @@ class BotAPI:
         await self._client.aclose()
 
 
+# Second approval surface (Roadmap E8): tools registered from the hermes-mesh
+# plugin when HERMES_APPROVAL_ENABLED is set. Empty while the flag is off.
+HERMES_APPROVAL_TOOLS: dict[str, Any] = {}
+
+
+def _hermes_approval_enabled() -> bool:
+    """True only when HERMES_APPROVAL_ENABLED is explicitly turned on."""
+    return os.environ.get("HERMES_APPROVAL_ENABLED", "").strip().lower() in {
+        "1",
+        "true",
+        "yes",
+        "on",
+    }
+
+
+def _maybe_register_hermes_approval() -> None:
+    """Optionally register the Hermes mesh plugin as a second approval surface.
+
+    Telegram stays the primary approval surface and is never touched here.
+    When ``HERMES_APPROVAL_ENABLED`` is set, the hermes-mesh plugin's
+    ``register(ctx)`` entry point is invoked so its ``mesh_decide`` /
+    ``mesh_approvals`` tools become available to Hermes. With the flag unset
+    (the default) this function does nothing at all.
+    """
+    if not _hermes_approval_enabled():
+        return
+    import importlib.util
+    from pathlib import Path
+
+    candidates = []
+    home = os.environ.get("MEMNC_HOME")
+    if home:
+        candidates.append(Path(home).expanduser() / "plugins" / "hermes-mesh")
+    # Repo checkout: src/memnc/telegram.py -> repo root.
+    candidates.append(Path(__file__).resolve().parents[2] / "plugins" / "hermes-mesh")
+    init = next((d / "__init__.py" for d in candidates if (d / "__init__.py").exists()), None)
+    if init is None:
+        logging.getLogger("memnc.hermes").warning(
+            "HERMES_APPROVAL_ENABLED is set but the hermes-mesh plugin was not "
+            "found; the Telegram approval surface stays the only surface"
+        )
+        return
+
+    class _ApprovalContext:
+        """Minimal plugin context: collects tools instead of dispatching them."""
+
+        def register_tool(self, *, name, toolset, schema, handler, description) -> None:
+            HERMES_APPROVAL_TOOLS[name] = {
+                "toolset": toolset,
+                "schema": schema,
+                "handler": handler,
+                "description": description,
+            }
+
+    spec = importlib.util.spec_from_file_location("memnc_hermes_mesh", init)
+    if spec is None or spec.loader is None:
+        logging.getLogger("memnc.hermes").warning("could not load the hermes-mesh plugin")
+        return
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    module.register(_ApprovalContext())
+    logging.getLogger("memnc.hermes").info(
+        "hermes-mesh plugin registered as second approval surface (%d tools)",
+        len(HERMES_APPROVAL_TOOLS),
+    )
+
+
 async def amain() -> int:
     settings = Settings()
     logging.basicConfig(level=settings.log_level)
+    _maybe_register_hermes_approval()
     # httpx logs every request URL at INFO, and the Bot API URL carries the token.
     for name in ("httpx", "httpcore"):
         logging.getLogger(name).setLevel(logging.WARNING)
