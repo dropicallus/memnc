@@ -293,7 +293,7 @@ Per-node llauncher, monitors, the model index.
 | T9.1 | Per-node llauncher instead of Ollama-in-Docker | ✅ | §15.4.4, §18.3 |
 | T9.2 | Monitor MCP tools | ✅ | §18.1 |
 | T9.3 | Throughput verdict | ✅ | §18.2 |
-| T9.4 | Model/server index (host file, not in the repo) | 🟡 | **P2** · created; node-c entry open (mesh task `1a212916ac96…`) |
+| T9.4 | Model/server index (host file, not in the repo) | ✅ | **P2** · created; node-c entry [x] done (2026-12-11; mesh task `1a212916ac96…`) |
 | T9.5 | node-c: update to HEAD + Inkling-2-Mini iGPU evaluation | ✅ | **P2** · done via mesh tasks `1a212915d13e…`, `1a2129169b3b…`, `1a2662b83db612fb47c891e` (step s4); evidence in docs/log/roadmap-log.md |
 | T9.6 | LAN model sharing and demand planning | ☐ | **P2** · §14.7 |
 | T9.7 | Model-management twin: health announce and capability matrix (MM1) | 🟡 | **P2** · `mesh.node.health` is published by workers; the full matrix fields are partial (docs/model-management.md) |
