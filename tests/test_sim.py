@@ -102,12 +102,12 @@ def test_digest_filters_by_model(tmp_path: Path):
     store.observe(TaskObservation(
         task_id="t-qb", trace_id="tr-qb", task="plan work", outcome="failed",
         error="All connection attempts failed",
-        route={"planner": "node-c:bonsai25-27b"}))
+        route={"planner": "node-c:Inkling-2-Mini"}))
 
     only_qwen = store.digest(model="qwen36-a3b-32k")
-    only_bonsai = store.digest(model="bonsai25-27b")
+    only_inkling = store.digest(model="Inkling-2-Mini")
     assert "inference-unreachable" in only_qwen
-    assert "inference-unreachable" in only_bonsai
+    assert "inference-unreachable" in only_inkling
     # a model with no failures of its own yields the empty marker
     assert store.digest(model="nonexistent-model") == "SIM: no entries yet."
     # no filter -> everything

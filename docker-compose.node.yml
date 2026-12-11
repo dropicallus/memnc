@@ -65,6 +65,7 @@ services:
   # it MUST be a model the node's own backend serves (here: ollama
   # qwen36-a3b-32k on :8095). Never point it at a model no backend on this
   # node loads (e.g. the stale planner default node-c used to advertise).
+  # node-c advertises Inkling-2-Mini, matching ai_models/INDEX.md.
   agent:
     extends:
       file: docker-compose.yml
