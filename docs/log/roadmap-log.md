@@ -3527,3 +3527,11 @@ consolidator (single-flight): fetch -> rebase onto origin/main -> fast gate
 **Verified.** `PYTHONPATH=src python -m pytest tests/test_safety_guard.py tests/test_tool_scope.py -q` → 18 passed (10 + 8): defaults read-only for planner / write+shell for coder, unknown role fails closed, config overrides, destructive classifier, card-then-approve and deny paths, JSONL ledger event, and per-role dispatch refusal. This closes the coverage gap noted in the earlier T4.3 entry — the approval-card / approve-reject / ledger-event path is now covered by dedicated tests.
 
 **Outcome.** T4.3 set to ✅ (`COMPLETED`) in the E4 table; board block regenerated with `scripts/board.py` (Completed 43 → 44, P1 23 → 22).
+
+## 2026-12-11 — T1.6 done: `test_alloc_vram.py` landed, admission path verified
+
+**Why the fanout failed.** Parent `1a266978762a8a73017cb6f` failed because both subtasks returned no diff: the "locate admission path" subtask is read-only, so its worktree had nothing to commit (`worktree has no changes to commit (task produced nothing)`), and the verification subtask stopped after 7 tool steps with an empty summary. Neither error says anything about the code itself.
+
+**Verified.** `python -m pytest tests/test_alloc_vram.py tests/test_alloc.py tests/test_alloc_gate.py tests/test_capacity.py -q` -> 25 passed. `ruff check` on the touched files: all checks passed. Coverage: admission when VRAM fits (node with most free VRAM wins), typed deny when capacity is insufficient, reservation released on terminal state, concurrent reservations summing against the budget, and an already-loaded model admitted without a new reservation.
+
+**Outcome.** E1 table row T1.6 set to \u2705; board block regenerated with `scripts/board.py`.
