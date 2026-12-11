@@ -9,8 +9,8 @@ and releases the reservation once the task reaches a terminal state.
 from __future__ import annotations
 
 from memnc.orchestrator import Allocator
-from memnc.schema import GpuHealth, ModelEntry, NodeHealth
 from memnc.scheduling import fit
+from memnc.schema import GpuHealth, ModelEntry, NodeHealth
 
 
 def _health(node: str, free_mb: float, loaded: dict[str, ModelEntry] | None = None) -> NodeHealth:
