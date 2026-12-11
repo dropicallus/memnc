@@ -208,7 +208,7 @@ Phase 1. The safety valve for everything after it (issue #35, #37 Phase 1B).
 | T4.1 | Lease by liveness: heartbeat-age reap, explicit requeue event, DLQ | ☐ | **P1** · P5.1 (§19.2) |
 | T4.2 | Mid-turn suspension: `AWAITING_HUMAN` + continuation cursor | ☐ | **P1** · P5.2 (§19.2) |
 | T4.3 | Pre-act guard: per-role tool allowlists, destructive-command cards | ✅ | **P1** · P5.3 (§19.2); `tests/test_safety_guard.py` + `tests/test_tool_scope.py` → 18 passed (allowlists, card, approve/deny, ledger) |
-| T4.4 | Blinded critic JSON gate, duplicate-diff escalation | ☐ | **P1** · P5.4 (§19.2) |
+| T4.4 | Blinded critic JSON gate, duplicate-diff escalation | ✅ | **P1** · P5.4 (§19.2); `tests/test_critic_gate.py` → 20 passed (blinded prompt, JSON gate + retry, duplicate-diff escalation) |
 | T4.5 | Confidence-triggered ask (deterministic triggers only in v1) | ☐ | **P1** · P5.6 (§19.2) |
 | T4.6 | `WAIT_INPUT` ask/answer, clarify-before-human, `meshctl answer` | ✅ | §19.1 (built, but slot-parking) |
 | T4.7 | Typed budget failures: turn limit, step limit, timeout and empty answer are distinct failure kinds, and a retry gets one bounded budget extension | ☐ | **P1** · extends `failclass.py`; the extension comes from the route profile (T6.7, T6.8) |
