@@ -186,8 +186,8 @@ def test_from_dict_reads_thresholds():
     assert cfg.confidence_threshold == 0.8 and cfg.max_repair_rounds == 5
     assert cfg.enabled_triggers == frozenset({LOW_CONFIDENCE})
     assert cfg.uncertainty_markers == ("HELP",)
-    assert not evaluate(env(confidence=0.5), cfg).should_ask  # below raised threshold
-    assert evaluate(env(confidence=0.9), cfg).should_ask
+    assert evaluate(env(confidence=0.5), cfg).should_ask  # below raised threshold
+    assert not evaluate(env(confidence=0.9), cfg).should_ask
 
 
 # --- 5. ask routing suspends the task; resume with canned answer -----------
