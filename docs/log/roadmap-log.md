@@ -3503,3 +3503,11 @@ consolidator (single-flight): fetch -> rebase onto origin/main -> fast gate
 **Execution.** Carried out as mesh fanout under parent task `1a2662b83db612fb47c891e` (step s4); the earlier legs ran as mesh tasks `1a212915d13e…` and `1a2129169b3b…`. The evaluation report was produced by the mesh run and lives with those tasks / on node-c — no report artifact is committed to this repo.
 
 **Outcome.** node-c is on mesh HEAD and the Inkling-2-Mini iGPU evaluation is complete. T9.5 set to `COMPLETED` in the E9 chapter table; the board block was regenerated with `scripts/board.py`.
+
+## 2026-12-11 — T4.3 pre-act guard (E4 / P5.3): implemented, partial test coverage
+
+**Implemented.** Per-role tool allowlists (`roles.tool_allowed`, `ROLE_TOOLS`) gate both the tool schemas offered to a role and tool dispatch in `Worker._execute_tool`; disallowed calls are refused without running. Destructive-command cards: `src/memnc/safety.py` (`SafetyGuard`, `is_destructive`, `ApprovalCard`) intercepts `run_shell` calls whose command matches a destructive pattern, parks them as an `approval_required` decision with a pending approval card and a ledger event; a standalone `src/memnc/safety_guard.py` adds configurable allowlists (`DEFAULT_ALLOWLISTS`, `load_allowlists`).
+
+**Verified.** `python -m pytest tests/test_tool_scope.py -q` → 8 passed (planner/critic read-only, coder write+shell, unlisted tool denied for every role, dispatch refusal). Smoke check: `SafetyGuard.authorize("coder", "run_shell", {"command": "rm -rf …"})` returns `approval_required` with a `PENDING` `ApprovalCard`; `is_destructive` flags `rm -rf /` and passes `ls`.
+
+**Gap.** No dedicated pytest yet covers the approval-card / approve-reject / ledger-event path, so T4.3 is set to 🟡 partial in the E4 table and the board block (`WORKING`) rather than ✅; the card side stays open until a test file covers it.
