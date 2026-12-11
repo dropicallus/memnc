@@ -3511,3 +3511,11 @@ consolidator (single-flight): fetch -> rebase onto origin/main -> fast gate
 **Verified.** `python -m pytest tests/test_tool_scope.py -q` → 8 passed (planner/critic read-only, coder write+shell, unlisted tool denied for every role, dispatch refusal). Smoke check: `SafetyGuard.authorize("coder", "run_shell", {"command": "rm -rf …"})` returns `approval_required` with a `PENDING` `ApprovalCard`; `is_destructive` flags `rm -rf /` and passes `ls`.
 
 **Gap.** No dedicated pytest yet covers the approval-card / approve-reject / ledger-event path, so T4.3 is set to 🟡 partial in the E4 table and the board block (`WORKING`) rather than ✅; the card side stays open until a test file covers it.
+
+## 2026-12-11 — T1.6: VRAM admission-path tests verified; row moved to WORKING (partial)
+
+**Execution.** Carried out as mesh fanout under parent task `1a266978762a8a73017cb6f` (step s3).
+
+**Verified.** `python -m pytest tests/test_alloc.py tests/test_alloc_gate.py tests/test_capacity.py -q` → 18 passed; the VRAM-specific suites `tests/test_vram_probe.py` and `tests/test_vram_fit_gate.py` → 19 passed. `ruff check` over `src/memnc` and the touched test files: all checks passed.
+
+**Gap.** `tests/test_alloc_vram.py` does not exist in the checkout, so T1.6 is set to 🟡 partial (`WORKING`) in the E1 table and the board block rather than ✅; the row flips to done once a dedicated VRAM admission test file lands and passes.
