@@ -61,13 +61,12 @@ Generated from the Part I tables by `scripts/board.py`. Edit the rows, not this 
 | T11.26 | Cross-vendor agent handoff through an A2A v1.0 gateway at the edge. A2A is hosted by th... | SUBMITTED |
 | T11.27 | Observability follows the OpenTelemetry GenAI semantic conventions (agent spans, token ... | SUBMITTED |
 
-### P2 — later (14)
+### P2 — later (13)
 
 | ID | Task | State |
 |---|---|---|
 | T1.5 | Durable tasks instead of one-shot (retry, error-aware) | WORKING |
 | T3.14 | Ablation: arm V vs judge panel vs debate on one task set | SUBMITTED |
-| T8.8 | Hermes plugin as second approval surface | SUBMITTED |
 | T9.4 | Model/server index (host file, not in the repo) | WORKING |
 | T9.6 | LAN model sharing and demand planning | SUBMITTED |
 | T9.7 | Model-management twin: health announce and capability matrix (MM1) | WORKING |
@@ -105,9 +104,9 @@ None.
 | T10.4 | AutoSwarm outlook (heterogeneous harnesses under one roof) | DEFERRED |
 | T11.16 | Per-task subject isolation (NATS accounts) — plan §21.4 item 4 | DEFERRED |
 
-### Completed (46)
+### Completed (47)
 
-T1.1, T1.2, T1.3, T1.6, T2.1, T2.2, T2.3, T2.4, T2.5, T2.6, T3.1, T3.2, T3.3, T3.4, T3.5, T3.6, T3.7, T3.9, T4.3, T4.4, T4.6, T5.2, T6.1, T7.1, T7.3, T8.1, T8.2, T8.3, T8.4, T8.5, T8.6, T8.7, T8.9, T9.1, T9.2, T9.3, T9.5, T10.1, T10.3, T10.6, T10.7, T11.8, T11.9, T11.10, T11.11, T11.28
+T1.1, T1.2, T1.3, T1.6, T2.1, T2.2, T2.3, T2.4, T2.5, T2.6, T3.1, T3.2, T3.3, T3.4, T3.5, T3.6, T3.7, T3.9, T4.3, T4.4, T4.6, T5.2, T6.1, T7.1, T7.3, T8.1, T8.2, T8.3, T8.4, T8.5, T8.6, T8.7, T8.8, T8.9, T9.1, T9.2, T9.3, T9.5, T10.1, T10.3, T10.6, T10.7, T11.8, T11.9, T11.10, T11.11, T11.28
 
 ### Canceled (2)
 
@@ -276,7 +275,7 @@ Telegram, console, Hermes plugin.
 | T8.5 | Quiet event stream, verbose override | ✅ | §14.11 P1.8 |
 | T8.6 | Model-suggestion flow on failure | ✅ | §14.11 P2.9 |
 | T8.7 | Console v2: live view + problem surface | ✅ | **P2** · §14.10 (shipped 2026-11-27) |
-| T8.8 | Hermes plugin as second approval surface | ☐ | §14.9 · **P2**: first check the Hermes agent that already exists in the Synadia agents project (T11.24) |
+| T8.8 | Hermes plugin as second approval surface | ✅ | §14.9 · **P2**: first check the Hermes agent that already exists in the Synadia agents project (T11.24) |
 | T8.9 | Telegram write commands need an allow-listed sender (`TELEGRAM_ALLOW_USERS`) | ✅ | PR #42 merged; unit tests in CI; live check: set your user id, confirm a non-listed member is refused |
 
 ## E9 Fleet and model serving
