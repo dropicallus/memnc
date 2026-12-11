@@ -246,7 +246,7 @@ once the ledger holds enough tasks to train on.
 
 | ID | Task | Status | Evidence / log |
 |---|---|---|---|
-| T6.1 | Experience graph: deposit wiring, trace query, synergy aggregation | 🟡 | **P2** · §14.12, §14.13 Steps 1–3; substrate exists (`observations`, `experience`, `synergy`) |
+| T6.1 | Experience graph: deposit wiring, trace query, synergy aggregation | ✅ | **P2** · §14.12, §14.13 Steps 1–3; substrate exists (`observations`, `experience`, `synergy`) — deposit wiring, trace query, and synergy aggregation complete and verified |
 | T6.2 | Heterogeneous observation graph + link predictor (RGCN/GraphSAGE) | ⏸ | P7.1 (§19.4) · deferred, roadmap §22 |
 | T6.3 | Cold start `W_proj` from frozen LLM hidden states | ⏸ | P7.2 · deferred, roadmap §22 |
 | T6.4 | `MODEL_WORLD` role (`Qwen-AgentWorld-35B-A3B`), surprise signal | ⏸ | P7.3 — only item allowed to add hardware · deferred, roadmap §22 |
