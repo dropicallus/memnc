@@ -31,8 +31,16 @@ DEFAULT_TIMEOUT_S = 900
 OUTPUT_CONTRACT = (
     "OUTPUT CONTRACT: put every change on disk with the write/edit tools; "
     "never print file contents in your final message; finish with at most "
-    "eight lines naming changed files and the test command you ran."
+    "eight lines naming changed files and the test command you ran. "
+    "Keep every single write call under about 150 lines and append the rest "
+    "in follow-up steps - one huge write call gets truncated and writes nothing."
 )
+
+# A reasoning model spends the output budget on hidden thinking before it emits
+# a single tool call (stopReason=length with a thinking-only message, four bash
+# steps, no diff). The engine defaults to "high"; the worker's budget needs the
+# tokens for the edit itself. MEMNC_PI_THINKING overrides it per deployment.
+DEFAULT_THINKING = "off"
 
 
 def ensure_models_config() -> Path | None:
@@ -226,6 +234,8 @@ class PiHarness:
             "--no-session",
             "--model",
             qualified,
+            "--thinking",
+            os.environ.get("MEMNC_PI_THINKING", DEFAULT_THINKING),
             *self.extra_args,
             prompt,
         ]
