@@ -1152,48 +1152,83 @@ _HEADING_RE = re.compile(r"^(#{1,6})\s+(.*)$")
 _SECTION_RE = re.compile(r"(\d+(?:\.\d+)+[a-z]?)\b")
 
 
-def _roadmap_context(prompt: str, max_chars: int = 12000) -> str:
-    """Resolve section references (§14.15.11) in a backlog prompt to roadmap text.
+def _roadmap_context(
+    prompt: str, max_chars: int = 12000, sources: list[Path] | None = None
+) -> str:
+    """Resolve section references (\u00a714.15.11) in a backlog prompt to roadmap text.
 
     The planner used to treat the short evidence excerpt as the whole roadmap and
     answered "section does not exist" for sections that do exist ~3400 lines in.
     Passing the referenced section verbatim removes that failure class.
+
+    The roadmap was split on 2026-11-28: docs/roadmap.md keeps the plan tables,
+    the section bodies moved to docs/log/roadmap-log.md, and the pre-split file
+    is archived. Searching only roadmap.md left references that moved with no
+    text at all (2026-12-11: T3.8 sat in WAIT_INPUT asking where \u00a714.15.9 is),
+    so every source is searched in that order.
     """
     from .board import ROADMAP
 
-    try:
-        text = ROADMAP.read_text(encoding="utf-8")
-    except OSError:
+    if sources is None:
+        sources = [ROADMAP]
+        log = ROADMAP.parent / "log" / "roadmap-log.md"
+        if log.is_file():
+            sources.append(log)
+        archive = ROADMAP.parent / "log" / "_archive"
+        if archive.is_dir():
+            sources.extend(sorted(archive.glob("roadmap-full-*.md")))
+
+    parsed: list[tuple[Path, list[str], list[tuple[int, int, list[str]]]]] = []
+    for path in sources:
+        try:
+            text = path.read_text(encoding="utf-8")
+        except OSError:
+            continue
+        lines = text.splitlines()
+        heads: list[tuple[int, int, list[str]]] = []
+        for no, line in enumerate(lines):
+            m = _HEADING_RE.match(line)
+            if m:
+                heads.append((no, len(m.group(1)), _SECTION_RE.findall(m.group(2))))
+        if heads:
+            parsed.append((path, lines, heads))
+    if not parsed:
         return ""
-    lines = text.splitlines()
-    heads: list[tuple[int, int, list[str]]] = []
-    for no, line in enumerate(lines):
-        m = _HEADING_RE.match(line)
-        if m:
-            heads.append((no, len(m.group(1)), _SECTION_RE.findall(m.group(2))))
-    if not heads:
-        return ""
-    known = {ref for _, _, refs in heads for ref in refs}
+
+    known = {ref for _, _, heads in parsed for _, _, refs in heads for ref in refs}
     wanted = [ref for ref in dict.fromkeys(_SECTION_RE.findall(prompt)) if ref in known]
     chunks: list[str] = []
     used = 0
+    budget_spent = False
     for ref in wanted:
-        for idx, (no, level, refs) in enumerate(heads):
-            if ref not in refs:
-                continue
-            end = len(lines)
-            for later_no, later_level, _ in heads[idx + 1 :]:
-                if later_level <= level:
-                    end = later_no
-                    break
-            body = "\n".join(lines[no:end]).strip()
-            if len(body) > max_chars:
-                body = body[:max_chars] + "\n… (gekürzt, Rest per read_file)"
-            chunk = f"docs/roadmap.md §{ref} (Zeilen {no + 1}-{end}):\n{body}"
-            if used + len(chunk) > max_chars:
+        for path, lines, heads in parsed:
+            found = ""
+            for idx, (no, level, refs) in enumerate(heads):
+                if ref not in refs:
+                    continue
+                end = len(lines)
+                for later_no, later_level, _ in heads[idx + 1 :]:
+                    if later_level <= level:
+                        end = later_no
+                        break
+                body = "\n".join(lines[no:end]).strip()
+                if len(body) > max_chars:
+                    body = body[:max_chars] + "\n\u2026 (gek\u00fcrzt, Rest per read_file)"
+                try:
+                    label = path.relative_to(ROADMAP.parent.parent)
+                except ValueError:
+                    label = path
+                found = f"{label} \u00a7{ref} (Zeilen {no + 1}-{end}):\n{body}"
                 break
-            chunks.append(chunk)
-            used += len(chunk)
+            if not found:
+                continue
+            if used + len(found) > max_chars:
+                budget_spent = True
+                break
+            chunks.append(found)
+            used += len(found)
+            break
+        if budget_spent:
             break
     if not chunks:
         return ""
