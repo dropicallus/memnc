@@ -16,7 +16,6 @@ from memnc.durable_tasks import (
     TaskStore,
     classify_failure_exception,
     compute_backoff,
-    recover_interrupted,
     run_durable,
     should_retry,
 )
