@@ -60,6 +60,16 @@ class _GitError(RuntimeError):
     pass
 
 
+class NothingToCommit(_GitError):
+    """The worktree is clean: the step produced no diff.
+
+    Not automatically a failure (T4.9): the work may already be on HEAD (a
+    retried step whose earlier attempt merged) or the plan's acceptance
+    criteria may already hold. The worker decides with evidence instead of
+    turning every clean tree into a dead task.
+    """
+
+
 class MergeLockTimeout(RuntimeError):
     """Another merge held the repository's merge slot for too long.
 
@@ -154,9 +164,7 @@ def shell_gate(command: str, timeout: float = 900.0) -> MergeGate:
             raise MergeGateFailed(f"gate timed out after {timeout:.0f}s: {command}") from None
         if proc.returncode != 0:
             tail = out.decode(errors="replace").strip().splitlines()[-40:]
-            raise MergeGateFailed(
-                f"`{command}` exited {proc.returncode}:\n" + "\n".join(tail)
-            )
+            raise MergeGateFailed(f"`{command}` exited {proc.returncode}:\n" + "\n".join(tail))
         return True
 
     return gate
@@ -257,12 +265,13 @@ async def create_worktree(
 async def commit_worktree(worktree: Path, message: str) -> str:
     """Stage everything and commit inside the worktree's branch.
 
-    Returns the abbreviated commit hash. Raises when the tree is clean (nothing
-    produced) rather than fabricating a no-op commit.
+    Returns the abbreviated commit hash. Raises ``NothingToCommit`` when the
+    tree is clean (nothing produced) rather than fabricating a no-op commit;
+    the caller decides whether the clean tree is a satisfied step or a failure.
     """
     stdout = await _git("status", "--porcelain", cwd=worktree)
     if not stdout:
-        raise _GitError("worktree has no changes to commit (task produced nothing)")
+        raise NothingToCommit("worktree has no changes to commit (task produced nothing)")
     await _git("add", "-A", cwd=worktree)
     await _git("commit", "-m", message, "--no-verify", cwd=worktree, check=True)
     return await _git("rev-parse", "--short=12", "HEAD", cwd=worktree, check=True)

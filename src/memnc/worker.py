@@ -86,6 +86,8 @@ from .synergy import (
 from .version import code_version, is_stale
 from .vram_probe import fetch_loaded_models
 from .worktree import (
+    MergeGateFailed,
+    NothingToCommit,
     WorktreeTask,
     acceptance_gate,
     commit_reachable,
@@ -421,6 +423,19 @@ def checked_files(output: object) -> list[FileArtifact]:
     if getattr(output, "noop", False):
         files += [FileArtifact(path=p, content="") for p in getattr(output, "evidence", []) or []]
     return files
+
+
+def claimed_contents(output: object) -> dict[str, str]:
+    """Path -> content for every claimed artifact (models or plain dicts)."""
+    claimed: dict[str, str] = {}
+    for f in getattr(output, "files", None) or []:
+        if isinstance(f, dict):
+            path, content = f.get("path"), f.get("content", "")
+        else:
+            path, content = getattr(f, "path", None), getattr(f, "content", "")
+        if isinstance(path, str) and path:
+            claimed[path] = content if isinstance(content, str) else ""
+    return claimed
 
 
 class Worker:
@@ -1232,7 +1247,13 @@ class Worker:
         # the generic Harness contract; "inproc" keeps the built-in loop.
         harness_name = (envelope.payload or {}).get("harness") or self.settings.harness_coder
         if role is Role.CODER and harness_name != "inproc":
-            return await self._run_harness(envelope, role, model, harness_name)
+            return await self._run_harness(
+                envelope,
+                role,
+                model,
+                harness_name,
+                acceptance=str((envelope.payload or {}).get("acceptance") or ""),
+            )
         self._written_files = {}
         tools = self._role_tools(role)
         # M11: agents as submitters — every role may throw sub-tasks back
@@ -1376,7 +1397,52 @@ class Worker:
         """T11: tell the model that workspace_root *is* the repo checkout."""
         return with_layout_note(prompt, str(self.settings.workspace_root))
 
-    async def _run_in_worktree(self, output, tool_steps: int, acceptance: str = "") -> ResultPayload:
+    async def _no_change_verdict(
+        self, repo: Path, files: dict[str, str], acceptance: str
+    ) -> tuple[str, str]:
+        """Decide whether a clean worktree is a satisfied step (T4.9).
+
+        Returns ``(reason, "")`` when the state on ``repo``'s HEAD already
+        satisfies the step, else ``("", detail)`` naming what is missing. Only
+        evidence counts: the plan's acceptance criteria, or returned bytes that
+        are byte-identical to HEAD. A coder that merely echoes an existing file
+        without criteria passing is a failure, not a DONE.
+        """
+        oversized = [
+            rel
+            for rel, content in files.items()
+            if len(content.encode()) > self.settings.max_artifact_bytes
+        ]
+        if oversized:
+            return (
+                "",
+                "artifact(s) exceed max_artifact_bytes="
+                f"{self.settings.max_artifact_bytes}: {', '.join(sorted(oversized)[:5])}",
+            )
+        gate = acceptance_gate(acceptance)
+        if gate is None:
+            return (
+                "",
+                "the plan declared no machine-checkable acceptance criteria, so a "
+                "step without a diff cannot be proven complete",
+            )
+        try:
+            outcome = gate(repo)
+            if asyncio.iscoroutine(outcome):
+                await outcome
+        except MergeGateFailed as exc:
+            return "", f"acceptance criteria fail on HEAD: {exc.detail}"
+        except Exception as exc:  # noqa: BLE001 - a broken gate is not a pass
+            return "", f"acceptance gate could not run on HEAD: {exc}"
+        identical = files and all(
+            (repo / rel).is_file() and (repo / rel).read_bytes() == content.encode()
+            for rel, content in files.items()
+        )
+        return ("already-present" if identical else "acceptance-satisfied"), ""
+
+    async def _run_in_worktree(
+        self, output, tool_steps: int, acceptance: str = ""
+    ) -> ResultPayload:
         """T5.2: write coder artifacts into a git worktree, commit, merge back.
 
         The interface is unchanged (a CoderOutput comes back), but the files
@@ -1394,10 +1460,37 @@ class Worker:
             )
         task = WorktreeTask(Path(repo))
         merged = False
+        claimed = claimed_contents(output)
         try:
             wt, _branch = await task.open()
             apply_artifacts(wt, getattr(output, "files", []), self.settings.max_artifact_bytes)
-            commit = await task.commit("memnc task artifacts")
+            try:
+                commit = await task.commit("memnc task artifacts")
+            except NothingToCommit as exc:
+                # A clean tree is not automatically a failure (T4.9). One
+                # plausible cause is a retried step whose earlier attempt
+                # already merged the same bytes - but "plausible" is not a
+                # verdict, so _no_change_verdict demands evidence: acceptance
+                # criteria on HEAD, or bytes identical to HEAD.
+                reason, detail = await self._no_change_verdict(Path(repo), claimed, acceptance)
+                if not reason:
+                    return ResultPayload(
+                        ok=False,
+                        error=f"{exc}: {detail}",
+                        tool_steps=tool_steps,
+                    )
+                # Nothing landed, so there is no diff for a merge gate to test:
+                # HEAD already satisfies the step. Carry the reason as evidence.
+                merged = True
+                return ResultPayload(
+                    ok=True,
+                    output=output.model_dump(),
+                    prompt_version=PROMPT_VERSION,
+                    tool_steps=tool_steps,
+                    no_change=reason,
+                    artifact_sizes=verify_artifacts(Path(repo), checked_files(output)),
+                    artifact_lines=artifact_line_counts(Path(repo), checked_files(output)),
+                )
             # The plan's acceptance criteria are the first, cheapest gate; the
             # deployment-wide test gate (MEMNC_MERGE_GATE) still runs after.
             await task.merge_back(
@@ -1432,7 +1525,12 @@ class Worker:
         )
 
     async def _run_harness(
-        self, envelope: Envelope, role: Role, model: str, harness_name: str = ""
+        self,
+        envelope: Envelope,
+        role: Role,
+        model: str,
+        harness_name: str = "",
+        acceptance: str = "",
     ) -> ResultPayload:
         """Run the coder role through an external harness (workspace state).
 
@@ -1561,14 +1659,28 @@ class Worker:
             # write the module."). Without this check the empty diff surfaces
             # later as "worktree sandbox failed: worktree has no changes to
             # commit", which names the sandbox instead of the model.
+            #
+            # T4.9: an empty diff is also what a retried step produces when its
+            # work is already on HEAD, so ask the acceptance criteria before
+            # blaming the harness.
+            reason, detail = await self._no_change_verdict(
+                Path(task.repo) if task is not None else workspace, {}, acceptance
+            )
             if task is not None:
                 await task.close()
+            if reason:
+                return ResultPayload(
+                    ok=True,
+                    tool_steps=result.tool_events,
+                    no_change=reason,
+                )
             return ResultPayload(
                 ok=False,
                 error=(
                     "harness produced no file changes"
                     f" (harness={harness_name}, tool_steps={result.tool_events},"
                     f" summary={(result.summary or '')[:200]!r})"
+                    + (f"; {detail}" if detail else "")
                 ),
                 tool_steps=result.tool_events,
             )
@@ -1576,10 +1688,30 @@ class Worker:
         if task is not None:
             root = task.repo
             try:
-                commit = await task.commit("memnc harness artifacts")
-                await task.merge_back(
-                    "merge memnc harness artifacts", gate=merge_gate_from_env()
-                )
+                try:
+                    commit = await task.commit("memnc harness artifacts")
+                except NothingToCommit as exc:
+                    # Same rule as the in-proc path (T4.9): identical bytes in
+                    # the worktree mean the harness re-derived work that is
+                    # already on HEAD, which is a satisfied step, not a fault.
+                    files = {
+                        rel: (Path(workspace) / rel).read_text(errors="replace")
+                        for rel in changed
+                        if (Path(workspace) / rel).is_file()
+                    }
+                    reason, detail = await self._no_change_verdict(root, files, acceptance)
+                    if not reason:
+                        return ResultPayload(
+                            ok=False,
+                            error=f"worktree sandbox failed: {exc}: {detail}",
+                            tool_steps=result.tool_events,
+                        )
+                    return ResultPayload(
+                        ok=True,
+                        tool_steps=result.tool_events,
+                        no_change=reason,
+                    )
+                await task.merge_back("merge memnc harness artifacts", gate=merge_gate_from_env())
             except Exception as exc:  # noqa: BLE001
                 return ResultPayload(
                     ok=False,

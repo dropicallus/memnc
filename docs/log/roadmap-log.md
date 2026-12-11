@@ -3574,3 +3574,19 @@ consolidator (single-flight): fetch -> rebase onto origin/main -> fast gate
 - **Tests** — `tests/test_p51_liveness.py` + `tests/test_reaper_hardening.py` → 21 passed per the roadmap row.
 
 **Outcome.** T4.1 row stays ✅; no source files modified. This entry documents where a future change (e.g. T4.2 mid-turn suspension reusing the reaper) would hook in.
+
+## 2026-12-11 — T11.29 done gate: no diff is only a failure when nothing proves the step
+
+**Problem.** 37 runs ended as `no-change-produced` with `worktree has no changes to commit (task produced nothing)`. The worker treated *every* clean worktree as an error, so a retried step whose artifacts were already on HEAD (or a step whose plan criteria already held) died instead of closing, and the SIM digest could not tell "the work is there" from "the coder wrote nothing".
+
+**What.** `commit_worktree()` raises the new `NothingToCommit` instead of a generic `_GitError`. Both worker paths (in-process worktree and external harness) answer it with `_no_change_verdict()`, which asks for evidence before DONE:
+
+- oversized artifacts (`max_artifact_bytes`, up to five paths named) → failure;
+- no machine-checkable `acceptance` → failure that says the coder/plan gave no contract, not "sandbox failed";
+- acceptance gate green on HEAD → DONE with `ResultPayload.no_change = "acceptance-satisfied"`;
+- acceptance gate red → failure naming the failing criteria (`MergeGateFailed` is unwrapped into the message);
+- in-process only: bytes of every claimed file identical to HEAD → DONE with `no_change = "already-present"`.
+
+`ResultPayload` grew one optional field (`no_change`), so the wire stays compatible with older workers. The orchestrator now skips `artifact_gate` for coder results that carry `no_change` (an empty delivery is correct there) and writes `no diff: <reason>` into the journal `result` event so a DONE without a diff stays visible instead of looking like a lost result.
+
+**Verified.** `python -m pytest tests/test_no_change.py tests/test_ship_gate.py -q` → 19 passed: `NothingToCommit` raised on an empty tree; identical bytes plus passing acceptance → `already-present` and the repo stays clean (no worktree, no stray branch); echo without acceptance → failure; red criteria → failure naming the missing file; a real diff still merges; harness silence with acceptance → `acceptance-satisfied`, without → `harness produced no file changes`; ship gate refuses an empty delivery but lets a verified no-change result through.

@@ -203,9 +203,7 @@ class Allocator:
                 size = max(size, entry.vram_mb)
         if size <= 0:
             return True  # size unknown -> can't prove it won't fit, don't block
-        return any(
-            h.gpu.vram_free_mb >= size for h in fresh.values()
-        )
+        return any(h.gpu.vram_free_mb >= size for h in fresh.values())
 
     def release(self, task_id: str) -> None:
         """Free a task's claim and VRAM reservation once the task is terminal.
@@ -770,7 +768,10 @@ class Orchestrator:
             return
         # 15.4.5 gap 3 + ship-gate V2: missing artifacts, thin stub files and
         # empty deliveries fail the step mechanically (results.artifact_gate).
-        if envelope.role is Role.CODER:
+        # T4.9: a verified no-change result carries no new artifacts by design
+        # (HEAD already satisfies the step), so the ship gate must not read it
+        # as an empty delivery.
+        if envelope.role is Role.CODER and not payload.no_change:
             payload = artifact_gate(
                 payload,
                 self.settings.verify_min_lines,
@@ -783,7 +784,13 @@ class Orchestrator:
         if envelope.role is not None and payload.model:
             snapshot.route[envelope.role.value] = f"{envelope.node or '?'}:{payload.model}"
 
-        event = Event("result", ok=payload.ok, reason=payload.error or "")
+        # T4.9: a DONE without a diff says why in the journal, so a silent
+        # "nothing changed" pass stays distinguishable from a lost result.
+        event = Event(
+            "result",
+            ok=payload.ok,
+            reason=payload.error or (f"no diff: {payload.no_change}" if payload.no_change else ""),
+        )
         if payload.ok and envelope.role is not None:
             try:
                 self._store_output(
@@ -1101,9 +1108,7 @@ class Orchestrator:
         if self.settings.model_rotate_serve_aware:
             alloc = getattr(self, "_allocator", None)
             if alloc is not None:
-                candidates = [
-                    m for m in candidates if alloc.serving_ok(m)
-                ]
+                candidates = [m for m in candidates if alloc.serving_ok(m)]
         if not candidates:
             snapshot.record(
                 "model.rotate",
@@ -1114,10 +1119,7 @@ class Orchestrator:
             # MCP) to boot the best-ranked of them on some node, so the next
             # rotation finds a serving twin. Failsoft: missing intent channel
             # or any publish error only drops the demand — never the retry.
-            if (
-                self.settings.model_rotate_ensure_on_stall
-                and pre_gate
-            ):
+            if self.settings.model_rotate_ensure_on_stall and pre_gate:
                 ensure = max(
                     pre_gate,
                     key=lambda m: rep[m].approvals if m in rep else 0,
@@ -1132,9 +1134,7 @@ class Orchestrator:
                             f"ENSURE {ensure} for {role.value} (gate stalled)",
                         )
                     except Exception:  # noqa: BLE001 - intents must never crash
-                        log.warning(
-                            "model.rotate ENSURE %s failed (non-fatal)", ensure
-                        )
+                        log.warning("model.rotate ENSURE %s failed (non-fatal)", ensure)
             return
         # Evidence-aware pick: rank by reputation approvals, not first-in-roster.
         # Mirrors _suggest_model so the rotation applies the same reputation/SIM
@@ -1635,9 +1635,7 @@ class Orchestrator:
                 continue  # already emitted (previous wave)
             verdict = await self._dep_verdict(snapshot, step)
             if verdict == "failed":
-                await self._fail_depend(
-                    snapshot, f"step {step.id}: an earlier prerequisite failed"
-                )
+                await self._fail_depend(snapshot, f"step {step.id}: an earlier prerequisite failed")
                 return []
             if verdict != "ready":
                 continue  # wait for prerequisites
@@ -1680,9 +1678,7 @@ class Orchestrator:
         )
         try:
             response = await self.bus.nc.request(
-                SUBJECT_SUBMIT_NODE.format(
-                    node=snapshot.origin_node or self.settings.node_name
-                ),
+                SUBJECT_SUBMIT_NODE.format(node=snapshot.origin_node or self.settings.node_name),
                 submission.model_dump_json().encode(),
                 timeout=10,
             )
@@ -1705,9 +1701,7 @@ class Orchestrator:
         for s in steps:
             for d in s.depends_on:
                 if d not in ids:
-                    await self._fail_depend(
-                        snapshot, f"step {s.id} depends_on unknown step {d!r}"
-                    )
+                    await self._fail_depend(snapshot, f"step {s.id} depends_on unknown step {d!r}")
                     return False
         indeg = {s.id: 0 for s in steps}
         adj: dict[str, list[str]] = {s.id: [] for s in steps}
@@ -1845,10 +1839,7 @@ class Orchestrator:
                     continue
                 last = snapshot.last_action
                 if last and "at_epoch" in last:
-                    limit = (
-                        float(last.get("timeout_s", 60))
-                        + self.settings.orchestrator_grace_s
-                    )
+                    limit = float(last.get("timeout_s", 60)) + self.settings.orchestrator_grace_s
                     at_epoch = float(last["at_epoch"])
                     role_name = last.get("role")
                 else:
@@ -1862,10 +1853,7 @@ class Orchestrator:
                     role = role_for_state(snapshot.state)
                     if role is None or not snapshot.claimed_at_epoch:
                         continue
-                    limit = (
-                        self.settings.timeout_for(role)
-                        + self.settings.orchestrator_grace_s
-                    )
+                    limit = self.settings.timeout_for(role) + self.settings.orchestrator_grace_s
                     at_epoch = float(snapshot.claimed_at_epoch)
                     role_name = role.value
                 # A task parked for a human answer is not late: no worker owes a

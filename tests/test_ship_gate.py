@@ -28,12 +28,14 @@ def _coder_envelope(
     task_id: str,
     artifact_sizes: dict[str, int],
     artifact_lines: dict[str, int] | None = None,
+    no_change: str = "",
 ) -> Envelope:
     payload = ResultPayload(
         ok=True,
         output={"summary": "wrote it"},
         artifact_sizes=artifact_sizes,
         artifact_lines=artifact_lines or {},
+        no_change=no_change,
     )
     return Envelope(
         task_id=task_id,
@@ -53,9 +55,7 @@ def _run_gate(
 ) -> Orchestrator:
     bus = FakeBus()
     _stub_publish(bus)
-    orch = Orchestrator(
-        settings=Settings(data_dir=str(tmp_path), **settings), bus=bus
-    )
+    orch = Orchestrator(settings=Settings(data_dir=str(tmp_path), **settings), bus=bus)
     bus.snapshots[snap.task_id] = snap
     msg = _FakeMsg(json.dumps(envelope.model_dump()).encode())
     asyncio.run(orch._handle_result(msg))
@@ -140,6 +140,27 @@ def test_gate_off_by_default_allows_thin(tmp_path) -> None:
         _coder_envelope("t-ship-5", {"notes.md": 30}, artifact_lines={"notes.md": 2}),
     )
     assert snap.state is not TaskState.FAILED
+
+
+def test_gate_refuses_empty_delivery(tmp_path) -> None:
+    """A coder that claims DONE with zero artifacts still fails the gate."""
+    snap = _coding_snapshot("t-ship-7", attempt=2)
+    _run_gate(tmp_path, snap, _coder_envelope("t-ship-7", {}), verify_min_files=1)
+    assert snap.state is TaskState.FAILED
+
+
+def test_gate_lets_verified_no_change_through(tmp_path) -> None:
+    """T4.9: a no-change DONE has no new artifacts by design - proof came
+    from the acceptance criteria on HEAD, so the ship gate must not fire."""
+    snap = _coding_snapshot("t-ship-8")
+    _run_gate(
+        tmp_path,
+        snap,
+        _coder_envelope("t-ship-8", {}, no_change="acceptance-satisfied"),
+        verify_min_lines=20,
+        verify_min_files=2,
+    )
+    assert snap.state is not TaskState.FAILED, snap.error
 
 
 def test_gate_ignores_critic_results(tmp_path) -> None:

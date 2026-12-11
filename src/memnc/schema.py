@@ -123,9 +123,7 @@ BUDGET_KEY = "budget.{model}.{role}"
 
 def budget_key(model: str, role: str) -> str:
     """KV-safe budget key (KV charset forbids ':' — ollama tags use it)."""
-    return BUDGET_KEY.format(
-        model=model.replace(":", "_"), role=role.replace(":", "_")
-    )
+    return BUDGET_KEY.format(model=model.replace(":", "_"), role=role.replace(":", "_"))
 
 
 def background_key(task_id: str) -> str:
@@ -754,6 +752,12 @@ class ResultPayload(BaseModel):
     # budget failure). Lets the self-pipeline recycle the claim instead of
     # failing the task terminal. "" = no model fault.
     fault: str = ""
+    # T4.9: a step can finish DONE without a diff when the state on HEAD
+    # already satisfies it (retried step, or acceptance criteria already hold).
+    # Non-empty = why: "already-present" (returned bytes are identical to HEAD)
+    # or "acceptance-satisfied" (the plan's criteria pass on HEAD). Empty = the
+    # result carries a real diff, or failed.
+    no_change: str = ""
 
 
 class ConsultRequest(BaseModel):
