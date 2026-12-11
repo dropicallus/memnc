@@ -142,7 +142,7 @@ def test_pi_harness_run_ok(tmp_path):
     harness = PiHarness(model="ollama-power/qwen2.5:7b", pi_bin=pi_bin)
     result = asyncio.run(harness.run("do it", tmp_path / "ws"))
     assert isinstance(result, HarnessResult)
-    assert result.ok is True
+    assert result.ok is True, result.error
     assert result.tool_events == 1
     assert result.summary == "all green"
     assert result.error is None
@@ -161,7 +161,7 @@ def test_pi_harness_truncated_final_message_is_not_a_failure(tmp_path):
     )
     harness = PiHarness(model="x", pi_bin=pi_bin)
     result = asyncio.run(harness.run("do it", tmp_path / "ws"))
-    assert result.ok is True
+    assert result.ok is True, result.error
     assert result.truncated is True
     assert result.error is None
 
@@ -281,7 +281,7 @@ def test_worker_harness_coder_harvests_workspace_state(tmp_path):
     register(FakeWorkspaceHarness)
     worker = _coder_worker(tmp_path, "fake-writer")
     result = asyncio.run(worker._run(_coder_envelope({"task": "add hello"}), None))
-    assert result.ok is True
+    assert result.ok is True, result.error
     assert result.model == worker.settings.model_for(Role.CODER)
     files = result.output["files"]
     assert files == [{"path": "hello.py", "content": "x = 1\n"}]
@@ -421,7 +421,7 @@ def test_tool_loop_harness_happy_path(tmp_path):
     subprocess.run(["git", "init", "-q", str(tmp_path)], check=True)
     harness = ToolLoopHarness(model="fake", backend=backend, execute_tool=execute)
     result = asyncio.run(harness.run("do it", tmp_path, timeout_s=10))
-    assert result.ok is True
+    assert result.ok is True, result.error
     assert result.summary == "wrote hi.py"
     assert result.tool_events == 1
     assert seen == ["write_file"]
@@ -477,7 +477,14 @@ def test_worker_payload_harness_overrides_node_default(tmp_path):
             return {}
 
         async def run(self, prompt, workspace, timeout_s=900):
-            return HarnessResult(ok=True, summary="done", tool_events=0)
+            # The worker's ship gate rejects a run with an empty diff, so the
+            # fake harness has to leave something behind like a real one.
+            return HarnessResult(
+                ok=True,
+                summary="done",
+                tool_events=0,
+                files={"harness-output.txt": "done\n"},
+            )
 
     register(RecordingHarness)
     try:
@@ -490,7 +497,7 @@ def test_worker_payload_harness_overrides_node_default(tmp_path):
         from memnc.harnesses import _REGISTRY
 
         _REGISTRY.pop("fake-per-task", None)
-    assert result.ok is True
+    assert result.ok is True, result.error
     assert seen_names  # the payload-named harness ran, not the node default
 
 
@@ -606,7 +613,7 @@ def test_opencode_harness_run_ok(tmp_path):
     )
     harness = OpenCodeHarness(model="ollama/x", opencode_bin=oc_bin)
     result = asyncio.run(harness.run("do it", tmp_path / "ws"))
-    assert result.ok is True
+    assert result.ok is True, result.error
     assert result.tool_events == 2
     assert result.summary.endswith("HELLO")
     assert result.error is None
@@ -694,7 +701,7 @@ def test_opencode_harness_ignores_tool_output_on_stderr(tmp_path):
     oc_bin = _write_fake_opencode(tmp_path, "#!/bin/sh\necho hello >&2\nexit 0\n")
     harness = OpenCodeHarness(model="x", opencode_bin=oc_bin)
     result = asyncio.run(harness.run("do it", tmp_path))
-    assert result.ok is True
+    assert result.ok is True, result.error
     assert result.error is None
 
 
@@ -709,7 +716,7 @@ def test_opencode_harness_collects_files_without_git(tmp_path):
     ws.mkdir()
     harness = OpenCodeHarness(model="x", opencode_bin=oc_bin)
     result = asyncio.run(harness.run("do it", ws))
-    assert result.ok is True
+    assert result.ok is True, result.error
     assert result.files == {"hello.py": "print('hi')\n"}
 
 
@@ -760,7 +767,7 @@ def test_opencode_harness_clean_state_flag(tmp_path, monkeypatch):
     oc_bin = _write_fake_opencode(tmp_path, "#!/bin/sh\nexit 0\n")
     harness = OpenCodeHarness(model="x", opencode_bin=oc_bin)
     result = asyncio.run(harness.run("do it", tmp_path))
-    assert result.ok is True
+    assert result.ok is True, result.error
     assert not state.exists()  # wiped (and NOT recreated by the fake)
 
 

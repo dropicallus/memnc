@@ -1514,6 +1514,22 @@ class Worker:
                 error="python syntax error: " + "; ".join(errors),
                 tool_steps=result.tool_events,
             )
+        if not changed:
+            # A harness can exit 0 having only *announced* the edit ("Now I'll
+            # write the module."). Without this check the empty diff surfaces
+            # later as "worktree sandbox failed: worktree has no changes to
+            # commit", which names the sandbox instead of the model.
+            if task is not None:
+                await task.close()
+            return ResultPayload(
+                ok=False,
+                error=(
+                    "harness produced no file changes"
+                    f" (harness={harness_name}, tool_steps={result.tool_events},"
+                    f" summary={(result.summary or '')[:200]!r})"
+                ),
+                tool_steps=result.tool_events,
+            )
         root = Path(self.settings.workspace_root)
         if task is not None:
             root = task.repo

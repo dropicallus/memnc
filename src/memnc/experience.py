@@ -152,8 +152,13 @@ def trace_query(
     type_tokens = tokenize(task_type) if task_type else set()
     out: list[TaskObservation] = []
     for obs in observations:
-        if type_tokens and not (type_tokens & tokenize(obs.task)):
-            continue
+        if type_tokens:
+            # Jaccard, not bare overlap: a shared "parser" token must not make
+            # "csv parser" match a task about a json parser.
+            obs_tokens = tokenize(obs.task)
+            union = type_tokens | obs_tokens
+            if not union or len(type_tokens & obs_tokens) / len(union) < 0.5:
+                continue
         if model and model not in obs.model_names():
             continue
         out.append(obs)

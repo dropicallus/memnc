@@ -351,5 +351,9 @@ def repo_layout_note(root: str) -> str:
         "read-only and never the source of truth: do not edit it or copy from it.\n"
         f"- A missing '{root}/memnc' directory does not mean the repository is "
         f"absent; check {root}/src and `git -C {root} status -sb` before asking "
-        "the human anything about repository access."
+        "the human anything about repository access.\n"
+        "- Finish by making the edits with your tools. A reply that only "
+        "announces the next edit (\"Now I'll write the module.\") ends the run "
+        "with an empty diff and is a failed run; `git status` must show the "
+        "change before you answer."
     )

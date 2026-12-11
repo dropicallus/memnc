@@ -79,7 +79,7 @@ def test_discuss_debate_executes_winner(tmp_path):
                                judge="WINNER: strong\nrationale here")
     harness = _runner(tmp_path, backend, ["weak", "strong"])
     result = asyncio.run(harness.run("write hi.py", tmp_path, timeout_s=30))
-    assert result.ok is True
+    assert result.ok is True, result.error
     assert result.summary.startswith("[discuss] winner=strong")
     assert result.tool_events == 1
     assert (tmp_path / "hi.py").read_text() == "x = 1\n"
@@ -92,7 +92,7 @@ def test_discuss_judge_garbage_falls_back(tmp_path):
     backend = _DispatchBackend({"m1": "plan one", "m2": "plan two"}, judge="no winner line")
     result = asyncio.run(_runner(tmp_path, backend, ["m1", "m2"]).run(
         "write hi.py", tmp_path, timeout_s=30))
-    assert result.ok is True
+    assert result.ok is True, result.error
     assert result.summary.startswith("[discuss] winner=m1")
 
 
@@ -101,7 +101,7 @@ def test_discuss_judge_names_unknown_model_falls_back(tmp_path):
     backend = _DispatchBackend({"m1": "plan one"}, judge="WINNER: nonexistent-model")
     result = asyncio.run(_runner(tmp_path, backend, ["m1"]).run(
         "write hi.py", tmp_path, timeout_s=30))
-    assert result.ok is True
+    assert result.ok is True, result.error
     assert result.summary.startswith("[discuss] winner=m1")
 
 
@@ -117,7 +117,7 @@ def test_discuss_empty_models_falls_back_to_model(tmp_path):
     backend = _DispatchBackend({"solo": "plan"}, judge="")
     result = asyncio.run(_runner(tmp_path, backend, ["solo"]).run(
         "write hi.py", tmp_path, timeout_s=30))
-    assert result.ok is True
+    assert result.ok is True, result.error
     assert result.summary.startswith("[discuss] winner=solo")
 
 
@@ -139,7 +139,12 @@ def test_worker_wiring_passes_backend_and_tools(tmp_path):
             return {}
 
         async def run(self, prompt, workspace, timeout_s=900):
-            return HarnessResult(ok=True, summary="done", tool_events=0)
+            return HarnessResult(
+                ok=True,
+                summary="done",
+                tool_events=0,
+                files={"harness-output.txt": "done\n"},
+            )
 
     saved = _REGISTRY.get("discuss")
     _REGISTRY["discuss"] = Recorder
@@ -150,7 +155,7 @@ def test_worker_wiring_passes_backend_and_tools(tmp_path):
             _REGISTRY.pop("discuss", None)
         else:
             _REGISTRY["discuss"] = saved
-    assert result.ok is True
+    assert result.ok is True, result.error
     assert captured.get("backend") is None  # worker backend is None in the fixture
     assert captured.get("discuss_models") == ["m1", "m2"]
     assert captured.get("judge_model") == "m2"

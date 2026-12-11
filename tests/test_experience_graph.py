@@ -20,6 +20,7 @@ def _obs(
     outcome: str,
     route: dict[str, str],
     revisions: int = 0,
+    error: str | None = None,
 ) -> TaskObservation:
     return TaskObservation(
         task_id=task_id,
@@ -28,6 +29,7 @@ def _obs(
         outcome=outcome,
         route=route,
         revisions=revisions,
+        error=error,
     )
 
 
@@ -86,10 +88,12 @@ def test_trace_query_respects_limit_and_empty_ledger():
 
 def test_aggregate_synergy_counts_pairs_and_revisions():
     metrics = aggregate_synergy(_ledger())
-    # alpha|beta served t1 and t3 (both done); alpha|alpha served t2 (failed).
+    # alpha|beta served t1 and t3 (both done). t2 ran alpha on both roles,
+    # which yields no self-edge (§14.12), so it contributes to no pair.
+    assert metrics["alpha|+|beta"]["total"] == 2
     assert metrics["alpha|+|beta"]["success_ratio"] == 1.0
-    assert metrics["alpha|+|alpha"]["successes"] == 0
-    assert metrics["alpha|+|alpha"]["mean_revisions"] == 2.0
+    assert metrics["alpha|+|beta"]["mean_revisions"] == 0.0
+    assert "alpha|+|alpha" not in metrics
 
 
 def test_aggregate_synergy_no_self_edges():
