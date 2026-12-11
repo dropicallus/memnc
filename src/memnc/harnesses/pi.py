@@ -33,7 +33,11 @@ OUTPUT_CONTRACT = (
     "never print file contents in your final message; finish with at most "
     "eight lines naming changed files and the test command you ran. "
     "Keep every single write call under about 150 lines and append the rest "
-    "in follow-up steps - one huge write call gets truncated and writes nothing."
+    "in follow-up steps - one huge write call gets truncated and writes nothing. "
+    "The context window is small and grows with every tool result: never print "
+    "more than about 40 lines per command, use grep -n -m 5 / sed -n '120,180p' "
+    "instead of cat, never dump a whole file, and stop exploring after three "
+    "reads - write the change."
 )
 
 # A reasoning model spends the output budget on hidden thinking before it emits
