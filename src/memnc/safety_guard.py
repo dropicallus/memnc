@@ -22,7 +22,7 @@ from __future__ import annotations
 
 import json
 import re
-from dataclasses import dataclass, field
+from dataclasses import dataclass
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
@@ -66,7 +66,11 @@ def load_allowlists(settings: Any = None) -> dict[str, frozenset[str]]:
     ``safety_guard`` attribute (Settings), or the mapping itself.
     """
     allowlists = default_allowlists()
-    section: Any = getattr(settings, "safety_guard", None) if settings is not None else None
+    section: Any = None
+    if isinstance(settings, dict):
+        section = settings.get("safety_guard", settings)
+    elif settings is not None:
+        section = getattr(settings, "safety_guard", None)
     if isinstance(section, dict):
         section = section.get("allowlists", section)
     if isinstance(section, dict):
@@ -91,6 +95,20 @@ DESTRUCTIVE_PATTERNS: tuple[tuple[re.Pattern[str], str], ...] = (
     (re.compile(r"[>>]\s*[\"']?[\w./~-]*secrets/"), "redirect writes into secrets/"),
     (re.compile(r"\b(chmod|chown|mv|cp|tee)\b[^\n]*secrets/"), "write target under secrets/"),
 )
+
+
+def shell_command(arguments: dict[str, Any]) -> str:
+    """The command string of a shell tool call.
+
+    MCP schemas use ``cmd`` (memnc.run_shell); some callers/tests use
+    ``command``. Accept both so the classifier never sees an empty string
+    and silently allows a destructive call.
+    """
+    for key in ("cmd", "command"):
+        value = arguments.get(key)
+        if isinstance(value, str) and value.strip():
+            return value
+    return ""
 
 
 def classify_destructive(command: str) -> str | None:
@@ -147,7 +165,7 @@ class SafetyGuard:
     def __init__(self, settings: Any = None, ledger: Any = None):
         self.allowlists = load_allowlists(settings)
         self.ledger = ledger
-        self._cards: dict[str, ApprovalCard] = field(default_factory=dict) if False else {}
+        self._cards: dict[str, ApprovalCard] = {}
         self._approved: set[tuple[str, str]] = set()  # (role, command)
 
     # -- ledger ---------------------------------------------------------------
@@ -166,7 +184,10 @@ class SafetyGuard:
     # -- gates ------------------------------------------------------------------
 
     def _tool_allowed(self, role: str, tool: str) -> bool:
-        allowed = self.allowlists.get(str(role).lower())
+        role_s = str(role).lower()
+        if role_s in ("", "none"):  # no role: read-only, as roles.tool_allowed(None)
+            return tool in self.allowlists.get("planner", READ_ONLY_TOOLS)
+        allowed = self.allowlists.get(role_s)
         if allowed is None:  # unknown role: fail closed
             return False
         return tool in allowed
@@ -182,7 +203,7 @@ class SafetyGuard:
             return Decision(DENY, error=f"tool {tool!r} not allowed for role {role_s!r}")
 
         if tool in SHELL_TOOLS:
-            command = str(arguments.get("command", ""))
+            command = shell_command(arguments)
             risk = classify_destructive(command)
             if risk:
                 if (role_s, command) in self._approved:

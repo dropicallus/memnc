@@ -43,7 +43,7 @@ from .roles import (
     repo_layout_note,
     tool_allowed,
 )
-from .safety import SafetyGuard
+from .safety_guard import REQUIRE_APPROVAL, SafetyGuard
 from .scheduling import fit, placement_for, rest_split
 from .schema import (
     ROLE_OUTPUT as _OUTPUT_SCHEMA,
@@ -1611,7 +1611,7 @@ class Worker:
         """Pre-act guard (E4/T4.3), created lazily so partial workers work."""
         guard = getattr(self, "_safety", None)
         if guard is None:
-            guard = SafetyGuard()
+            guard = SafetyGuard(getattr(self.settings, "safety_guard", None))
             self._safety = guard
         return guard
 
@@ -1633,24 +1633,24 @@ class Worker:
                     "error": f"tool {name!r} is not allowed for role {envelope.role or 'unknown'}",
                 }
             )
-        # E4/T4.3: destructive shell commands wait for an approval card.
-        if name == "run_shell":
-            guard = self._safety_guard()
-            decision = guard.authorize(envelope.role, name, arguments or {})
-            if decision.action == "approval_required":
-                log.info(
-                    "destructive command blocked pending approval",
-                    extra={"task_id": envelope.task_id, "card_id": decision.card.card_id},
-                )
-                return json.dumps(
-                    {
-                        "ok": False,
-                        "error": "destructive command requires human approval",
-                        "card_id": decision.card.card_id,
-                    }
-                )
-            if decision.action == "deny":
-                return json.dumps({"ok": False, "error": decision.error})
+        # E4/T4.3: pre-act guard (config allowlists + destructive cards) runs
+        # before every tool call, not only shell ones.
+        decision = self._safety_guard().check(envelope.role, name, arguments or {})
+        if decision.action == REQUIRE_APPROVAL:
+            card = decision.card
+            log.info(
+                "destructive command blocked pending approval",
+                extra={"task_id": envelope.task_id, "card_id": card.card_id},
+            )
+            return json.dumps(
+                {
+                    "ok": False,
+                    "error": "destructive command requires human approval",
+                    "card_id": card.card_id,
+                }
+            )
+        if decision.action == "deny":
+            return json.dumps({"ok": False, "error": decision.error})
         # M11: mesh_submit is a built-in (no MCP needed) — intercept first.
         if name == "mesh_submit":
             return await self._mesh_submit(envelope, arguments)
