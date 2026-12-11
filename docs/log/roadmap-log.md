@@ -3451,27 +3451,27 @@ per-route step and timeout budgets, is not built. No live two-node run has been 
 - Die M14-Self-Pipeline umgeht BEIDE: `_command_model` (worker.py:801) liefert hart `model_override or settings.model_for(role)`.
 - **Konsequenz:** Slice C muss beide Selektoren instanzenfähig machen (oder vereinheitlichen): Capacity-Pfad für Orchestrator-dispatchte Tasks, der Roster-Selektor für M14-Re-claims — `_model_fault_recycle` (worker.py:1417) ist der natürliche Haken für den Rotations-Fallback + die reaps-Obergrenze (bisher offene Frage aus §5).
 
-## 2026-12-10 — T5.7 Consolidation: Design (Board statt neuer Datei)
+## 2026-12-10 — T5.7 Consolidation: design (board task instead of a new file)
 
-**Entscheid:** Der Consolidation-Schritt ist ab jetzt Board-Task **T5.7 (P1)**. Design-Details stehen hier im Log, nicht in einer eigenen `docs/consolidation.md` — neue Vorhaben werden als Plan-Zeile + Log-Eintrag geführt (`AGENTS.md`, „Task tracking").
+**Decision:** the consolidation step is board task **T5.7 (P1)** from now on. The design lives in this log, not in a separate `docs/consolidation.md` — new work items are tracked as a plan row plus a log entry (`AGENTS.md`, "Task tracking").
 
-**Problem:** `worktree.py` merged jeden fertigen Task per `merge_to_current()` direkt in den geteilten Checkout (`main`). Folgen: kein Review, ein globaler Index-Lock, Konflikte lassen den Task `FAILED` werden, kombinierter Tree wird nie getestet, und nichts erreicht upstream (10 unreviewed Commits auf lokalem `main`).
+**Problem:** `worktree.py` merged every finished task straight into the shared checkout (`main`) via `merge_to_current()`. Consequences: no review, one global index lock, conflicts turn the task `FAILED`, the combined tree is never tested, and nothing reaches upstream (10 unreviewed commits on local `main`).
 
-**Ziel-Flow:**
+**Target flow:**
 ```
-worker: worktree branch -> push refs/heads/mem-<task>   (mergt nie)
-consolidator (single-flight): fetch -> rebase auf origin/main -> Fast-Gate
-  -> kombinierter Diff -> Critic keep/drop/split
+worker: worktree branch -> push refs/heads/mem-<task>   (never merges)
+consolidator (single-flight): fetch -> rebase onto origin/main -> fast gate
+  -> combined diff -> critic keep/drop/split
   -> branch consolidate/<YYYYMMDD>-<n> -> gh pr create -> CI -> human merge
 ```
 
-1. **Land, don't merge.** `merge_to_current()` wird durch `publish_branch()` ersetzt (`git push <landing-remote> mem-<task>:refs/heads/mem-<task>`). DONE-Gate: Commit erreichbar aus `refs/heads/mem-<task>` plus `verify_artifacts`. Der geteilte Checkout ist für Worker nur noch lesbar.
-2. **Consolidator.** Dedizierter Mirror `.memnc/landing.git` + Wegwerf-Integration-Worktree. Pro Batch (älteste zuerst, Fanout-Subtasks in DAG-Ordnung): Rebase auf Integrations-Head (leerer Patch → `LANDED_UPSTREAM`), bei Konflikt **ein** Coder-Reparaturversuch nur mit den Konflikt-Hunks + beidseitiger Intention, sonst Branch `BLOCKED` parken (andere nicht failen). Nach jedem Branch `ruff`, `ty`, `pytest -x -q` auf dem betroffenen Subset, volle Suite einmal am Batch-Ende; rot → letzte Branch zurücknehmen. Critic über den **kombinierten** Diff: keep/drop/split mit Begründung; Drops werden gemeldet, nie still verworfen. `consolidate_max_branches` Default 8.
-3. **PR.** Ein Branch `consolidate/<YYYYMMDD>-<n>`, ein `gh pr create`; PR-Body: Task-ID, Intention, Dateien, Gate-/Testergebnis, Critic-Verdikt, „dropped"-Sektion. CI ist das zweite Gate. Lokales `main` nur per `git fetch && git merge --ff-only` nach dem Merge. Nächster Batch basiert auf dem offenen Consolidation-Branch (Stacking), sonst auf neuem `origin/main`.
-4. **Trigger/State.** Keine claimbaren Tasks **und** ≥1 gelandeter Branch, oder Batch-Limit, oder `meshctl consolidate`. Single-flight über JetStream-KV-Lock `consolidate.lock` (TTL). Neue States: `LANDED`, `CONSOLIDATING`, `IN_PR`, `LANDED_UPSTREAM`, `BLOCKED`. Eigenes Timeout — **nicht** das adaptive Coder-Budget (beobachtet: 2430 s) erben. Ein Ledger-Record pro Batch.
+1. **Land, don't merge.** `merge_to_current()` is replaced by `publish_branch()` (`git push <landing-remote> mem-<task>:refs/heads/mem-<task>`). DONE gate: commit reachable from `refs/heads/mem-<task>` plus `verify_artifacts`. The shared checkout becomes read-only for workers.
+2. **Consolidator.** Dedicated mirror `.memnc/landing.git` plus a throwaway integration worktree. Per batch (oldest first, fanout subtasks in DAG order): rebase onto the integration head (empty patch → `LANDED_UPSTREAM`); on conflict **one** coder repair attempt with only the conflict hunks and both sides' intent, otherwise park the branch as `BLOCKED` (do not fail the others). After each branch `ruff`, `ty`, `pytest -x -q` on the affected subset, the full suite once at batch end; red → take the last branch back out. Critic reviews the **combined** diff: keep/drop/split with reasons; drops are reported, never silently discarded. `consolidate_max_branches` defaults to 8.
+3. **PR.** One branch `consolidate/<YYYYMMDD>-<n>`, one `gh pr create`; PR body: task id, intent, files, gate/test results, critic verdict, "dropped" section. CI is the second gate. Local `main` only via `git fetch && git merge --ff-only` after the merge. The next batch stacks on the open consolidation branch, or on a fresh `origin/main` otherwise.
+4. **Trigger/state.** No claimable tasks **and** ≥1 landed branch, or batch limit, or `meshctl consolidate`. Single-flight via the JetStream KV lock `consolidate.lock` (TTL). New states: `LANDED`, `CONSOLIDATING`, `IN_PR`, `LANDED_UPSTREAM`, `BLOCKED`. Own timeout — do **not** inherit the adaptive coder budget (observed: 2430 s). One ledger record per batch.
 
-**Guards:** Worker-Commits laufen mit `--no-verify`; der Consolidator führt `pre-commit run --all-files` auf dem kombinierten Tree aus und schreibt das Ergebnis in den PR. Nie `--force` auf `mem-*` (append-only). PR-Body nur Diff-Zusammenfassung, gitleaks in CI. Rollback = `gh pr close` + Branch löschen; `origin/main` bleibt bis zum menschlichen Merge unberührt.
+**Guards:** worker commits run with `--no-verify`; the consolidator runs `pre-commit run --all-files` on the combined tree and writes the result into the PR. Never `--force` on `mem-*` (append-only). PR body is a diff summary only; gitleaks runs in CI. Rollback = `gh pr close` + delete the branch; `origin/main` stays untouched until a human merges.
 
-**Warum kein Lock allein:** Ein Lock behebt Index-Contention, aber nicht Review, Kombinationstests, Konfliktreparatur oder den ungereviewten Stapel auf `main`.
+**Why a lock alone is not enough:** a lock fixes index contention, but not review, combined testing, conflict repair, or the unreviewed stack on `main`.
 
-**Offen:** Auto-Merge bei grünem CI + Critic-keep? · Testauswahl pro Branch (Changed-Path-Node-IDs vs. volle Suite ~2 min)? · Ort des Landing-Mirrors bei Multi-Node (node-lokal vs. ein geteiltes Bare-Repo)?
+**Open:** auto-merge on green CI + critic keep? · test selection per branch (changed-path node ids vs. full suite ~2 min)? · location of the landing mirror across nodes (node-local vs. one shared bare repo)?
