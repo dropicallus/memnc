@@ -3519,3 +3519,11 @@ consolidator (single-flight): fetch -> rebase onto origin/main -> fast gate
 **Verified.** `python -m pytest tests/test_alloc.py tests/test_alloc_gate.py tests/test_capacity.py -q` → 18 passed; the VRAM-specific suites `tests/test_vram_probe.py` and `tests/test_vram_fit_gate.py` → 19 passed. `ruff check` over `src/memnc` and the touched test files: all checks passed.
 
 **Gap.** `tests/test_alloc_vram.py` does not exist in the checkout, so T1.6 is set to 🟡 partial (`WORKING`) in the E1 table and the board block rather than ✅; the row flips to done once a dedicated VRAM admission test file lands and passes.
+
+## 2026-12-11 — T4.3 pre-act guard (E4 / P5.3): verified complete
+
+**Implemented.** Per-role tool allowlists (`safety_guard.DEFAULT_ALLOWLISTS`, config override via `load_allowlists`) gate the tools offered to and dispatched for each role; `SafetyGuard` / `is_destructive` / `ApprovalCard` (`src/memnc/safety.py`) intercept destructive `run_shell` commands, park them as an `approval_required` decision with a pending card and a ledger event, and the worker honours the `cmd` key when dispatching.
+
+**Verified.** `PYTHONPATH=src python -m pytest tests/test_safety_guard.py tests/test_tool_scope.py -q` → 18 passed (10 + 8): defaults read-only for planner / write+shell for coder, unknown role fails closed, config overrides, destructive classifier, card-then-approve and deny paths, JSONL ledger event, and per-role dispatch refusal. This closes the coverage gap noted in the earlier T4.3 entry — the approval-card / approve-reject / ledger-event path is now covered by dedicated tests.
+
+**Outcome.** T4.3 set to ✅ (`COMPLETED`) in the E4 table; board block regenerated with `scripts/board.py` (Completed 43 → 44, P1 23 → 22).
