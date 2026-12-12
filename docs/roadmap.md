@@ -59,11 +59,10 @@ Generated from the Part I tables by `scripts/board.py`. Edit the rows, not this 
 | T11.26 | Cross-vendor agent handoff through an A2A v1.0 gateway at the edge. A2A is hosted by th... | SUBMITTED |
 | T11.27 | Observability follows the OpenTelemetry GenAI semantic conventions (agent spans, token ... | SUBMITTED |
 
-### P2 — later (12)
+### P2 — later (11)
 
 | ID | Task | State |
 |---|---|---|
-| T1.5 | Durable tasks instead of one-shot (retry, error-aware) | WORKING |
 | T3.14 | Ablation: arm V vs judge panel vs debate on one task set | SUBMITTED |
 | T9.6 | LAN model sharing and demand planning | SUBMITTED |
 | T9.7 | Model-management twin: health announce and capability matrix (MM1) | WORKING |
@@ -101,9 +100,9 @@ None.
 | T10.4 | AutoSwarm outlook (heterogeneous harnesses under one roof) | DEFERRED |
 | T11.16 | Per-task subject isolation (NATS accounts) — plan §21.4 item 4 | DEFERRED |
 
-### Completed (50)
+### Completed (51)
 
-T1.1, T1.2, T1.3, T1.6, T2.1, T2.2, T2.3, T2.4, T2.5, T2.6, T3.1, T3.2, T3.3, T3.4, T3.5, T3.6, T3.7, T3.9, T4.1, T4.3, T4.4, T4.5, T4.6, T5.2, T6.1, T7.1, T7.3, T8.1, T8.2, T8.3, T8.4, T8.5, T8.6, T8.7, T8.8, T8.9, T9.1, T9.2, T9.3, T9.4, T9.5, T10.1, T10.3, T10.6, T10.7, T11.8, T11.9, T11.10, T11.11, T11.28
+T1.1, T1.2, T1.3, T1.5, T1.6, T2.1, T2.2, T2.3, T2.4, T2.5, T2.6, T3.1, T3.2, T3.3, T3.4, T3.5, T3.6, T3.7, T3.9, T4.1, T4.3, T4.4, T4.5, T4.6, T5.2, T6.1, T7.1, T7.3, T8.1, T8.2, T8.3, T8.4, T8.5, T8.6, T8.7, T8.8, T8.9, T9.1, T9.2, T9.3, T9.4, T9.5, T10.1, T10.3, T10.6, T10.7, T11.8, T11.9, T11.10, T11.11, T11.28
 
 ### Canceled (2)
 

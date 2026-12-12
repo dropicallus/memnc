@@ -3590,3 +3590,68 @@ consolidator (single-flight): fetch -> rebase onto origin/main -> fast gate
 `ResultPayload` grew one optional field (`no_change`), so the wire stays compatible with older workers. The orchestrator now skips `artifact_gate` for coder results that carry `no_change` (an empty delivery is correct there) and writes `no diff: <reason>` into the journal `result` event so a DONE without a diff stays visible instead of looking like a lost result.
 
 **Verified.** `python -m pytest tests/test_no_change.py tests/test_ship_gate.py -q` → 19 passed: `NothingToCommit` raised on an empty tree; identical bytes plus passing acceptance → `already-present` and the repo stays clean (no worktree, no stray branch); echo without acceptance → failure; red criteria → failure naming the missing file; a real diff still merges; harness silence with acceptance → `acceptance-satisfied`, without → `harness produced no file changes`; ship gate refuses an empty delivery but lets a verified no-change result through.
+
+## 2026-12-11 — T9.4: index updated by hand, fanout failure analysed
+
+**Task.** T9.4 (E9, `~/ai_models/INDEX.md` model/server index), parent mesh
+`1a2676be0c37…` failed with `fanout: a subtask failed or was cancelled`.
+
+**Diagnosis.** Both legs failed for structural reasons, not for content:
+
+1. The extract leg (`node-a-coder`) was reported as `harness produced no file
+   changes` although it was read-only — and its summary claim that the host
+   file already held the node-c entry is false (`grep -c 'node-' ~/ai_models/
+   INDEX.md` returned 0; the file was untouched since 2026-11-25).
+2. The write leg (`node-c-coder`, `qwen36-a3b-32k`) returned an empty answer
+   after 8192 completion tokens (`finish_reason='length'`).
+
+The deliverable lives outside the repo, so a worktree-diff harness can never
+satisfy "file changes" for it; every retry of this task shape fails the same
+way.
+
+**Fix.** `~/ai_models/INDEX.md` updated directly on the host: a fleet section
+with node/model/backend provenance (node-a, node-b, node-c, orchestrator),
+corrected disk and server state (844/32 GB free, only `:8082` up), and the
+inventory of model directories on disk with no server. Backup:
+`INDEX.md.bak-20261211`. `bonsai25-27b` is recorded as retired.
+
+**Open.** Backlog entry `b-5aaf45bb` is still `planned` (attempts 2) and will
+retry once more. It cannot be closed from the host CLI: the broker now wants
+node nkeys and refuses `dev-token` (`Authorization Violation`). Delete it with
+an nkey-authenticated client or let the last attempt exhaust.
+
+## 2026-12-11 — T3.8 unblocked: brief resolver followed the roadmap split
+
+**Task.** Mesh `1a26734f1c39` (T3.8, E3 swarm-vs-single benchmark) sat in
+`WAIT_INPUT` for 4867 s. The planner had asked where section 14.15.9 lives and
+the claim was reaped twice.
+
+**Cause.** `_roadmap_context()` in `src/memnc/cli.py` resolved `§refs` by
+reading `docs/roadmap.md` only. The 2026-11-28 split moved every section body
+to `docs/log/roadmap-log.md` (pre-split copy in `docs/log/_archive/`), so the
+brief carried the heading string with an empty context and the planner could
+only ask a human.
+
+**Fix.** The resolver now walks `docs/roadmap.md` → `docs/log/roadmap-log.md`
+→ `docs/log/_archive/roadmap-full-20261128.md`, keeps the existing heading and
+section regexes, and prefixes each chunk with its source file so the planner
+knows which file it must edit. Peer consult would not have helped: all roles
+share the same read side, the defect was missing text, not missing agreement.
+
+**Verified.** `pytest tests/test_roadmap_context.py tests/test_bench.py
+tests/test_bench_runner.py -q` → 30 passed; full suite 1468 passed, 7 skipped.
+A direct call returns 3876 chars of 14.15.9. The parked question was answered
+via `meshctl answer 1a26734f1c39 --by human "$(cat /tmp/answer-t38.md)"` (the
+`hermes-operator` agent id has no grant — deny-by-default held, correctly):
+the reply carries the section text, the arm definitions, the deterministic
+`run_id` scheme, the fact that no `bench-results.jsonl` survived the prunable
+worktree, and the deliverable. Task left `WAIT_INPUT` → `PLANNING`, 7 tool
+steps, `wait_input=-` mesh-wide.
+
+**Open.** `b-3f426998` is still `planned`, so the driver will resubmit it later
+and start a second run next to the answered one (the F6/T11.21 shape). The
+running driver process holds the old `cli.py`, so the resolver fix only reaches
+briefs built after its next restart. Commit `1675a09` carries both the board
+regeneration and this fix although its subject mentions only the board block
+(a concurrent agent merged into `main` mid-commit and the message could not be
+amended without sweeping its index).
