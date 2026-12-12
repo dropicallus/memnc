@@ -37,6 +37,24 @@ class Profile:
     updated_at: float = 0.0
 
 
+def resolve_thresholds(settings=None) -> tuple[int, float, float]:
+    """(probation_tasks, z, half_life_s) from Settings, else module defaults.
+
+    Reads ``capacity_probation_tasks`` / ``capacity_wilson_z`` /
+    ``capacity_half_life_days`` (plan §6.5, E6) and converts the half-life
+    from days to seconds. When ``settings`` is None the module constants
+    (PROBATION_TRIALS, Z_95, DEFAULT_HALF_LIFE_S) are returned unchanged,
+    so behaviour is identical when the settings are unset.
+    """
+    if settings is None:
+        return PROBATION_TRIALS, Z_95, float(DEFAULT_HALF_LIFE_S)
+    return (
+        int(settings.capacity_probation_tasks),
+        float(settings.capacity_wilson_z),
+        float(settings.capacity_half_life_days) * 86400.0,
+    )
+
+
 def wilson_lower(successes: float, trials: float, z: float = Z_95) -> float:
     """Lower bound of the Wilson score interval for a success rate."""
     if trials <= 0:
@@ -57,9 +75,9 @@ def _decayed(p: Profile, now: float, half_life_s: float) -> Profile:
     return replace(p, trials=p.trials * factor, successes=p.successes * factor, updated_at=now)
 
 
-def _advanced(p: Profile) -> Profile:
-    lb = wilson_lower(p.successes, p.trials)
-    if p.phase is Phase.CANDIDATE and p.seen >= PROBATION_TRIALS and lb >= PROMOTE_LB:
+def _advanced(p: Profile, probation_trials: int = PROBATION_TRIALS, z: float = Z_95) -> Profile:
+    lb = wilson_lower(p.successes, p.trials, z)
+    if p.phase is Phase.CANDIDATE and p.seen >= probation_trials and lb >= PROMOTE_LB:
         return replace(p, phase=Phase.PROVEN)
     if p.phase is Phase.PROVEN and lb < DEGRADE_LB:
         return replace(p, phase=Phase.DEGRADED)
@@ -72,9 +90,15 @@ def new_profile(route: str, now: float) -> Profile:
     return Profile(route=route, updated_at=now)
 
 
-def current(p: Profile, now: float, half_life_s: float = DEFAULT_HALF_LIFE_S) -> Profile:
+def current(
+    p: Profile,
+    now: float,
+    half_life_s: float = DEFAULT_HALF_LIFE_S,
+    probation_trials: int = PROBATION_TRIALS,
+    z: float = Z_95,
+) -> Profile:
     """The profile as of ``now``: decayed, with its phase re-checked."""
-    return _advanced(_decayed(p, now, half_life_s))
+    return _advanced(_decayed(p, now, half_life_s), probation_trials, z)
 
 
 def record(
@@ -82,6 +106,8 @@ def record(
     ok: bool,
     now: float,
     half_life_s: float = DEFAULT_HALF_LIFE_S,
+    probation_trials: int = PROBATION_TRIALS,
+    z: float = Z_95,
 ) -> Profile:
     """Add one attempt outcome (success or failure) and re-check the phase."""
     decayed = _decayed(p, now, half_life_s)
@@ -92,7 +118,7 @@ def record(
         successes=decayed.successes + (1 if ok else 0),
         updated_at=now,
     )
-    return _advanced(updated)
+    return _advanced(updated, probation_trials, z)
 
 
 def in_roster(p: Profile) -> bool:
