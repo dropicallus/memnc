@@ -31,4 +31,15 @@ if [ -z "${NATS_NKEYS_SEED:-}" ] && [ -f "$REPO/secrets/operator.nk" ]; then
   export NATS_NKEYS_SEED="$REPO/secrets/operator.nk"
 fi
 
+# Nightly bench gate (roadmap T3.8 / §14.15.9): opt-in via MEMNC_BENCH_NIGHTLY=1.
+# Default is OFF so nightly driver runs stay cheap; when enabled, `backlog-run`
+# seeds the bench entry hard-tier-only (prompt pins --tiers hard --reps 1), so
+# no extra GPU cost beyond one hard-tier pass. Env var wins; otherwise fall
+# back to the plain-match awk extraction from .env (never source .env).
+bench_nightly="${MEMNC_BENCH_NIGHTLY:-}"
+if [ -z "$bench_nightly" ] && [ -f "$REPO/.env" ]; then
+  bench_nightly="$(awk -F= -v k=MEMNC_BENCH_NIGHTLY '$1 == k {sub(/^[^=]*=/,""); gsub(/^"|"$/,""); print; exit}' "$REPO/.env")"
+fi
+export MEMNC_BENCH_NIGHTLY="${bench_nightly:-0}"
+
 exec env -u PYTHONPATH "$MESHCTL" backlog-run

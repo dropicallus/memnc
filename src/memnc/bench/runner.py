@@ -872,7 +872,17 @@ async def _run_suite(
 
 
 def main() -> None:
-    parser = argparse.ArgumentParser(description=__doc__)
+    parser = argparse.ArgumentParser(
+        description=__doc__,
+        epilog=(
+            "Nightly selection: the backlog driver can seed this runner as a "
+            "nightly bench entry (roadmap T3.8, §14.15.9). That path is opt-in "
+            "via the environment flag MEMNC_BENCH_NIGHTLY=1 and defaults to "
+            "hard-tier only (--tiers hard) so nightly runs stay cheap; with "
+            "the flag unset no bench entry is added to the backlog."
+        ),
+        formatter_class=argparse.RawDescriptionHelpFormatter,
+    )
     parser.add_argument("--arms", default="A,B,C", help="comma list of A,B,C,D,P")
     parser.add_argument("--reps", type=int, default=5)
     parser.add_argument("--tiers", default="", help="comma list easy,medium,hard")

@@ -21,7 +21,10 @@ from .backends import make_backend
 from .backlog import (
     BARE_REF_RE,
     MAX_ATTEMPTS,
+    NIGHTLY_BENCH_PROMPT,
+    NIGHTLY_BENCH_TITLE,
     BacklogStore,
+    bench_nightly_enabled,
     decompose_plan,
     is_bare_ref,
     make_strong_retry,
@@ -1782,11 +1785,26 @@ async def _maybe_wake_idle(
     return sent
 
 
+async def _ensure_nightly_bench(store: BacklogStore) -> None:
+    """Seed the opt-in nightly bench entry (MEMNC_BENCH_NIGHTLY=1).
+
+    Hard-tier-only by design so nightly runs stay cheap (roadmap T3.8).
+    Deduplicates by title: the entry is added once, not every driver cycle.
+    """
+    for task in await store.list():
+        if task.title == NIGHTLY_BENCH_TITLE:
+            return
+    await store.add(title=NIGHTLY_BENCH_TITLE, prompt=NIGHTLY_BENCH_PROMPT)
+    print(f"nightly bench enabled: seeded {NIGHTLY_BENCH_TITLE!r}", flush=True)
+
+
 async def cmd_backlog_run(args: argparse.Namespace, settings: Settings) -> int:
     client = await _connect(settings)
     waker = WolWaker(settings.wol_mac, settings.wol_min_interval_s)
     try:
         driver = args.driver or f"driver-{settings.node_name}"
+        if bench_nightly_enabled():
+            await _ensure_nightly_bench(await _backlog_store(client))
         if args.once:
             return 0 if await _driver_cycle(client, settings, driver) else 0
         while True:
