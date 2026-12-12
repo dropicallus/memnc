@@ -114,14 +114,15 @@ def _profile_to_json(profile: Profile) -> bytes:
 
 
 def _profile_from_json(raw: bytes) -> Profile:
+    """Decode a stored profile; fields added after a profile was written fall back to defaults."""
     body = json.loads(raw)
     return Profile(
         route=str(body["route"]),
-        phase=Phase(body["phase"]),
-        seen=int(body["seen"]),
-        trials=float(body["trials"]),
-        successes=float(body["successes"]),
-        updated_at=float(body["updated_at"]),
+        phase=Phase(body.get("phase", "candidate")),
+        seen=int(body.get("seen", 0)),
+        trials=float(body.get("trials", 0.0)),
+        successes=float(body.get("successes", 0.0)),
+        updated_at=float(body.get("updated_at", 0.0)),
     )
 
 
