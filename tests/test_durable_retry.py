@@ -153,7 +153,7 @@ def test_backoff_within_bounds_and_monotonic():
     # without jitter: exactly exponential until the cap, never beyond, monotonic
     exact = [compute_backoff(i, base=base, cap=cap, jitter=0.0) for i in range(1, 8)]
     assert exact == [2.0, 4.0, 8.0, 16.0, 16.0, 16.0, 16.0]
-    assert all(a <= b for a, b in zip(exact, exact[1:]))  # non-decreasing
+    assert all(a <= b for a, b in zip(exact, exact[1:], strict=False))  # non-decreasing
     # scheduled retry windows respect the bounds too
     rec = TaskRecord(id="x")
     record_failure(rec, RuntimeError("503"), _policy(base_delay=1.0, max_delay=4.0, max_attempts=3), now=100.0)

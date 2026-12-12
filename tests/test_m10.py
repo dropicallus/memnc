@@ -330,9 +330,7 @@ def test_snapshot_fanout_defaults():
     assert snapshot.parent_task_id == ""
 
 
-async def _drive_replan(
-    orchestrator: Orchestrator, snapshot: TaskSnapshot
-) -> None:
+async def _drive_replan(orchestrator: Orchestrator, snapshot: TaskSnapshot) -> None:
     """Feed a second (replan) PLANNER result through _handle_result."""
     payload = {
         "ok": True,
@@ -397,3 +395,39 @@ def test_ledger_subject_not_in_stream_coverage():
     """mesh.ledger must stay a core request/reply subject (see bus.py note)."""
 
     assert SUBJECT_LEDGER == "mesh.ledger"
+
+
+def test_duplicate_child_submission_is_adopted():
+    """Identical active work at depth>0 must be adopted, not duplicated (storm guard)."""
+    from memnc.schema import TaskSubmission
+
+    orchestrator = Orchestrator(Settings())
+    orchestrator.bus = FakeBus()  # type: ignore[assignment]
+    first = asyncio.run(
+        orchestrator._accept_submission(
+            TaskSubmission(task="Bench arms B and C", depth=1, claimable=True)
+        )
+    )
+    second = asyncio.run(
+        orchestrator._accept_submission(
+            TaskSubmission(task="bench   arms B and   C ", depth=1, claimable=True)
+        )
+    )
+    assert second.task_id == first.task_id
+    assert len(orchestrator.bus.snapshots) == 1
+
+
+def test_root_submissions_are_still_allowed_twice():
+    """Dedupe is scoped to sub-submissions: humans/backlog may resubmit at depth 0."""
+    from memnc.schema import TaskSubmission
+
+    orchestrator = Orchestrator(Settings())
+    orchestrator.bus = FakeBus()  # type: ignore[assignment]
+    first = asyncio.run(
+        orchestrator._accept_submission(TaskSubmission(task="same root", depth=0, claimable=True))
+    )
+    second = asyncio.run(
+        orchestrator._accept_submission(TaskSubmission(task="same root", depth=0, claimable=True))
+    )
+    assert second.task_id != first.task_id
+    assert len(orchestrator.bus.snapshots) == 2

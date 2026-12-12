@@ -349,6 +349,27 @@ class Orchestrator:
             except Exception:  # noqa: BLE001
                 pass
 
+    @staticmethod
+    def _norm_task(text: str) -> str:
+        """Normalise a task text for duplicate detection."""
+        return " ".join(text.lower().split())[:400]
+
+    async def _active_duplicate(self, task: str) -> TaskSnapshot | None:
+        """Return an already active snapshot with the same normalised task text."""
+        needle = self._norm_task(task)
+        if not needle:
+            return None
+        try:
+            snapshots = await self.bus.list_tasks()
+        except Exception:  # noqa: BLE001
+            return None
+        for snap in snapshots:
+            if snap.state in TERMINAL_STATES or not snap.task:
+                continue
+            if self._norm_task(snap.task) == needle:
+                return snap
+        return None
+
     async def _accept_submission(
         self, submission: TaskSubmission, source: str = "meshctl"
     ) -> TaskSnapshot:
@@ -359,6 +380,21 @@ class Orchestrator:
                 f"submission depth {submission.depth} >= "
                 f"max_submit_depth {self.settings.max_submit_depth}"
             )
+        # Fanout-storm guard: a planner that re-emits the same step N times
+        # (or several duplicate planner runs) must not multiply the tree.
+        # Identical active work at depth > 0 is adopted instead of duplicated.
+        if submission.depth > 0:
+            duplicate = await self._active_duplicate(submission.task)
+            if duplicate is not None:
+                log.info(
+                    "duplicate submission adopted",
+                    extra={
+                        "task_id": duplicate.task_id,
+                        "state": duplicate.state.value,
+                        "task": submission.task[:160],
+                    },
+                )
+                return duplicate
         snapshot = TaskSnapshot(
             task_id=new_id(),
             trace_id=new_id(),
@@ -834,7 +870,7 @@ class Orchestrator:
             # Guard: once a parent has emitted subtasks (last_action=fanout-wait)
             # it must NOT re-fanout on later replans/critiques — that would
             # duplicate every subtask. One task fans out once.
-            already_fanned_out = (
+            already_fanned_out = bool(snapshot.subtasks) or (
                 isinstance(snapshot.last_action, dict)
                 and snapshot.last_action.get("role") == "fanout-wait"
             )
