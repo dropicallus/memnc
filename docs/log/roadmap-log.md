@@ -3792,22 +3792,22 @@ src tests` clean; volle Suite 1595 passed, 7 skipped. Die zwei bestehenden
 Gate-Tests brauchten `failed_checks=[]` in ihren SimpleNamespace-Fakes, weil der
 Snapshot echt ein Pydantic-Modell ist.
 
-## 2026-12-12 — Submit ist jetzt claimable: der Referee-Modus dispatcht nicht
+## 2026-12-12 — Submit is claimable by default: referee mode does not dispatch
 
-**Befund.** `meshctl submit` setzte `claimable=False`, sofern `--claimable` nicht
-explizit mitkam. Im M11-Referee-Modus dispatcht der Orchestrator nicht, also ging
-der Task in `PLANNING` mit leerem `claimed_by` und ohne Claimbarkeit: kein Worker
-konnte ihn nehmen. Aufgefallen an `1a26a755a20a`, das minutenlang so lag. Kein
-ewiger Zustand — `_reap_orphans` setzt nach `claim_ttl_s` (Default 900 s) wieder
-`claimable=True` —, aber der Default kostet eine Viertelstunde und sieht wie ein
-Haenger aus.
+**Finding.** `meshctl submit` set `claimable=False` unless `--claimable` was
+passed explicitly. In M11 referee mode the orchestrator does not dispatch, so the
+task sat in `PLANNING` with an empty `claimed_by` and no claimability: no worker
+could pick it up. Noticed on `1a26a755a20a`, which stayed there for minutes. Not a
+permanent state — `_reap_orphans` restores `claimable=True` after `claim_ttl_s`
+(900 s by default) — but the default costs a quarter of an hour and looks like a
+hang.
 
-**Fix.** `meshctl submit` ist jetzt per Default claimable
-(`BooleanOptionalAction`, also `--no-claimable` fuer den Push-Fall, in dem der
-Orchestrator treiben soll). `--claimable` bleibt als explizites Flag gueltig,
-damit vorhandene Skripte unveraendert laufen.
+**Fix.** `meshctl submit` is now claimable by default
+(`BooleanOptionalAction`, so `--no-claimable` covers the push case where the
+orchestrator is meant to drive). `--claimable` stays valid as an explicit flag so
+existing scripts keep working unchanged.
 
-**Verified.** `pytest tests/test_cli.py -q` -> 4 passed (Default, explizites
+**Verified.** `pytest tests/test_cli.py -q` -> 4 passed (default, explicit
 `--claimable`, `--no-claimable`); `ruff check src tests` clean.
 
 ## 2026-12-12 — T5.7 Consolidation: implemented (host-side step)
