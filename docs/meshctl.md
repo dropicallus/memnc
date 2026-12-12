@@ -133,3 +133,22 @@ Exit code: `0` when `ok=true`, `1` on failure or timeout.
 ```bash
 .venv/bin/meshctl harness-smoke --harness discuss --model qwen2.5-coder:7b --timeout 300
 ```
+## consolidate
+
+Consolidate a batch of finished worktree runs into one review artifact: a
+deterministic JSON + markdown summary (per-run status, branch, diff stat,
+conflicts, aggregate verdict) plus a suggested single squashed branch name,
+written to `reports/consolidation/` by default. Read-only with respect to git;
+no network.
+
+```bash
+meshctl consolidate --runs runs.json [--out-dir DIR] [--dry-run]
+```
+
+- `--runs`: path to a JSON file holding a list of run records (`run_id`,
+  `branch`, `worktree`, `status`, optional `diff_stat`/`conflicts`).
+- `--out-dir`: output directory (default `reports/consolidation/`).
+- `--dry-run`: compute the summary without writing any artifact.
+
+Prints the machine-readable result (verdict, per-run records, artifacts) as
+JSON; exit code `0` when the batch verdict is not `needs_attention`.

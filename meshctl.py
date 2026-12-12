@@ -148,6 +148,16 @@ def cmd_harness_smoke(args: argparse.Namespace) -> int:
     return 0 if report["ok"] else 1
 
 
+def cmd_consolidate(args: argparse.Namespace) -> int:
+    """Consolidate a batch of finished worktree runs into one review artifact."""
+    from memnc.orchestrator import consolidate_batch
+
+    runs = json.loads(Path(args.runs).read_text())
+    result = consolidate_batch(runs, out_dir=args.out_dir, dry_run=args.dry_run)
+    print(json.dumps(result, indent=2, sort_keys=True))
+    return 0 if result["ok"] else 1
+
+
 def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(prog="meshctl", description=__doc__)
     sub = parser.add_subparsers(dest="command", required=True)
@@ -164,6 +174,18 @@ def build_parser() -> argparse.ArgumentParser:
     smoke.add_argument("--model", default="default", help="model name passed to the harness")
     smoke.add_argument("--timeout", type=int, default=120, help="timeout in seconds")
     smoke.set_defaults(func=cmd_harness_smoke)
+
+    consolid = sub.add_parser(
+        "consolidate",
+        help="consolidate a batch of finished worktree runs into one review artifact",
+    )
+    consolid.add_argument("--runs", required=True,
+                          help="path to a JSON file with a list of run records")
+    consolid.add_argument("--out-dir", default=None,
+                          help="output directory (default reports/consolidation/)")
+    consolid.add_argument("--dry-run", action="store_true",
+                          help="compute the summary without writing artifacts")
+    consolid.set_defaults(func=cmd_consolidate)
     return parser
 
 

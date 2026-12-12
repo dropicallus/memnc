@@ -11,6 +11,7 @@ from datetime import datetime
 from pathlib import Path
 
 from . import acl, capacity, clarify, journal
+from . import consolidate as _consolidate
 from .acl import check_registry_write
 from .api import ApiServer
 from .bus import Bus
@@ -2226,6 +2227,23 @@ class Orchestrator:
             except Exception:  # noqa: BLE001 - the router must never die
                 log.exception("router loop error")
             await asyncio.sleep(ROUTER_INTERVAL)
+
+
+def consolidate_batch(
+    runs,
+    *,
+    out_dir: str | Path | None = None,
+    dry_run: bool = False,
+) -> dict:
+    """Consolidate a batch of finished worktree runs into one review artifact.
+
+    Thin delegation to :func:`memnc.consolidate.consolidate_runs` so the
+    orchestrator/CLI surface has a single entry point for the consolidation
+    step. ``runs`` is a list of run records (dicts or worktree paths); see
+    :mod:`memnc.consolidate` for the schema. Pure and read-only: no network,
+    no git writes.
+    """
+    return _consolidate.consolidate_runs(runs, dry_run=dry_run, out_dir=out_dir)
 
 
 async def _main() -> None:
