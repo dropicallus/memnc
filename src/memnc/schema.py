@@ -416,6 +416,33 @@ def should_stop(rounds: int, delta: EvidenceDelta, cap: int, budget: int) -> boo
     return not delta.has_evidence and rounds >= DEBATE_FRUITLESS_LIMIT
 
 
+# T3.13 ledger trigger names: the single ``debate.stop`` event names exactly
+# one cause. Budget and cap win over the evidence rule when both apply.
+STOP_TRIGGER_EVIDENCE = "evidence_delta_zero"
+STOP_TRIGGER_BUDGET = "budget"
+STOP_TRIGGER_CAP = "cap"
+
+
+def stop_trigger(
+    rounds: int, delta: EvidenceDelta, cap: int, budget: int
+) -> str | None:
+    """T3.13: the ``debate.stop`` trigger for a stopping decision, else None.
+
+    Mirrors :func:`should_stop`: returns ``STOP_TRIGGER_BUDGET`` when the
+    budget is exhausted, ``STOP_TRIGGER_CAP`` when the fruitless counter
+    reached the hard cap, otherwise ``STOP_TRIGGER_EVIDENCE``
+    (``evidence_delta_zero``). Returns None when the loop keeps running.
+    Approval, agreement and critic scores are never inputs.
+    """
+    if not should_stop(rounds, delta, cap, budget):
+        return None
+    if budget <= 0:
+        return STOP_TRIGGER_BUDGET
+    if cap > 0 and rounds >= cap:
+        return STOP_TRIGGER_CAP
+    return STOP_TRIGGER_EVIDENCE
+
+
 def plan_model_request(
     needs: TaskNeeds | None, nodes: list[NodeInfo], task_id: str = ""
 ) -> ModelRequest | None:
