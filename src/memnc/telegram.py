@@ -31,7 +31,7 @@ import httpx
 from nats.aio.msg import Msg
 
 from .bus import Bus
-from .config import Settings
+from .config import Settings, secret_text
 from .observations import TaskObservation  # noqa: F401  (format_status typing)
 from .schema import (
     SUBJECT_EVENTS,
@@ -1385,9 +1385,10 @@ async def amain() -> int:
     # httpx logs every request URL at INFO, and the Bot API URL carries the token.
     for name in ("httpx", "httpcore"):
         logging.getLogger(name).setLevel(logging.WARNING)
-    if not settings.telegram_bot_token:
+    token = secret_text(settings.telegram_bot_token)
+    if not token:
         raise SystemExit("TELEGRAM_BOT_TOKEN not set")
-    bot = BotAPI(settings.telegram_bot_token, settings.telegram_poll_s)
+    bot = BotAPI(token, settings.telegram_poll_s)
     observer = TelegramObserver(settings, bot)
     try:
         await observer.run()

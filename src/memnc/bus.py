@@ -29,7 +29,7 @@ from nats.js.errors import (
 
 from . import acl
 from .capacity import Phase, Profile
-from .config import Settings
+from .config import Settings, secret_text
 from .observations import OBSERVATIONS_BUCKET, TaskObservation
 from .pheromone import PheromoneStore
 from .revocation import (
@@ -168,7 +168,7 @@ class Bus:
                 else:
                     self.nc = await nats.connect(
                         self.settings.nats_servers,
-                        token=self.settings.nats_token or None,
+                        token=secret_text(self.settings.nats_token),
                         name=self.settings.nats_name or self.settings.node_name,
                         max_reconnect_attempts=-1,
                         reconnect_time_wait=1,

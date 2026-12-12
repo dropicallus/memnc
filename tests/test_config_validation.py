@@ -8,7 +8,7 @@ from typing import get_args
 import pytest
 from pydantic import ValidationError
 
-from memnc.config import Settings
+from memnc.config import Settings, secret_text
 from memnc.harnesses import _REGISTRY, known_harnesses
 
 
@@ -92,3 +92,12 @@ def test_env_file_may_carry_keys_the_model_does_not_own(tmp_path) -> None:
     env.write_text("NATS_BIND=127.0.0.1\nNATS_URL=nats://example:4222\n", encoding="utf-8")
     assert Settings(_env_file=env).nats_url == "nats://example:4222"
 
+
+
+def test_secrets_are_masked_in_repr_and_unwrapped_on_purpose() -> None:
+    settings = Settings(nats_token="nats-secret-value", telegram_bot_token="bot-secret-value")
+    assert "nats-secret-value" not in repr(settings)
+    assert "bot-secret-value" not in repr(settings)
+    assert secret_text(settings.nats_token) == "nats-secret-value"
+    assert secret_text(Settings(nats_token="").nats_token) is None
+    assert secret_text(None) is None

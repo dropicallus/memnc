@@ -8,7 +8,7 @@ from functools import lru_cache
 from pathlib import Path
 from typing import Literal
 
-from pydantic import Field, field_validator, model_validator
+from pydantic import Field, SecretStr, field_validator, model_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 from .schema import Role
@@ -81,7 +81,7 @@ class Settings(BaseSettings):
     node_vram_gb: float = 0.0
     node_gpu: str = ""
     nats_url: str = "nats://127.0.0.1:4222"
-    nats_token: str | None = None
+    nats_token: SecretStr | None = None
     # Topology (framework, not any specific host setup): nats_url accepts a
     # comma-separated seed list ("nats://a:4222,nats://b:4222") — the
     # client round-robins/reconnects across it. kv_replicas follows the
@@ -427,14 +427,14 @@ class Settings(BaseSettings):
     # both values to keep the client support for forward use on other hosts.
     inference_provider: Literal["ollama", "openai"] = "openai"
     inference_base_url: str = "http://localhost:8095"
-    inference_api_key: str | None = None
+    inference_api_key: SecretStr | None = None
     inference_timeout_s: float = 180.0
     inference_max_retries: int = 3
     # Fallback inference (e.g. a peer node's local runtime) used when the
     # primary is unreachable. Empty provider disables the fallback.
     inference_fallback_provider: Literal["ollama", "openai"] | None = None
     inference_fallback_base_url: str = ""
-    inference_fallback_api_key: str | None = None
+    inference_fallback_api_key: SecretStr | None = None
     # "primary=fallback,primary2=fallback2" model name remapping.
     inference_fallback_model_map: str = ""
     model_planner: str = "qwen36-a3b-32k"
@@ -507,7 +507,7 @@ class Settings(BaseSettings):
 
     # read-only Telegram observer. Empty TELEGRAM_ALLOW = mirror to nobody
     # (the observer refuses to start, so a leaked token alone does nothing).
-    telegram_bot_token: str | None = None
+    telegram_bot_token: SecretStr | None = None
     telegram_allow: str = ""
     telegram_allow_users: str = ""
     telegram_poll_s: int = 25
@@ -545,6 +545,18 @@ class Settings(BaseSettings):
 
     def models(self) -> dict[Role, str]:
         return {role: self.model_for(role) for role in Role}
+
+
+def secret_text(value: SecretStr | None) -> str | None:
+    """Plain value of a secret field; unset and empty both mean \"not set\".
+
+    Secrets stay wrapped so ``repr(Settings())`` and any log line that prints
+    the whole model cannot leak them. Call sites go through this function so
+    \"not configured\" keeps a single definition.
+    """
+    if value is None:
+        return None
+    return value.get_secret_value() or None
 
 
 @lru_cache(maxsize=1)

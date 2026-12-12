@@ -68,8 +68,12 @@ mechanical ones. Detailed, task-focused versions of these rules live in
   is fine, but a misspelled field name in `.env` is still dropped rather than
   rejected. Export the variable to catch it: unmatched process variables are
   dropped by pydantic before validation either way.
-- Secrets (`nats_token`, `telegram_bot_token`, `nats_nkeys_seed`) are read
-  from the environment; never default them to a real value.
+- Secrets (`nats_token`, `telegram_bot_token`, `inference_api_key`,
+  `inference_fallback_api_key`) are `SecretStr` fields: `repr(Settings())`
+  and any log line printing the model show `**********`. Call sites unwrap
+  with `config.secret_text(...)`, which maps unset and empty to `None` —
+  never call `get_secret_value()` at a random place, and never give a secret
+  field a real default.
 
 ## Copyright
 

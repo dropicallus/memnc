@@ -20,7 +20,7 @@ from .agent import extract_json, parse_role_output, run_agent
 from .artifacts import ArtifactError, ArtifactStore, base_manifest, deleted_since
 from .backends import make_backend
 from .bus import Bus, emit_debate
-from .config import Settings, get_settings
+from .config import Settings, get_settings, secret_text
 from .fsm import Event, done_block_reason, transition
 from .fsutil import (
     PathEscapeError,
@@ -596,7 +596,7 @@ class Worker:
             return self._backend_ok
         ok, error = await probe_backend(
             self.settings.inference_base_url,
-            api_key=self.settings.inference_api_key,
+            api_key=secret_text(self.settings.inference_api_key),
             timeout=self.settings.backend_probe_timeout_s,
         )
         self._backend_probe_at = now

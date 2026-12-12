@@ -35,7 +35,7 @@ from .backlog import (
 )
 from .backup import dump_buckets, restore_buckets
 from .bus import Bus
-from .config import Settings, get_settings
+from .config import Settings, get_settings, secret_text
 from .consolidate import consolidate_runs
 from .harnesses import get_harness
 from .roadmap import missing as missing_roadmap_rows
@@ -76,7 +76,7 @@ async def _connect(settings: Settings):
         )
     return await nats.connect(
         settings.nats_servers,
-        token=settings.nats_token or None,
+        token=secret_text(settings.nats_token),
         name=f"meshctl-{settings.node_name}",
         max_reconnect_attempts=2,
         connect_timeout=5,
