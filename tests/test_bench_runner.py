@@ -102,7 +102,7 @@ def test_wilson_interval_bounds() -> None:
 
 
 def test_build_suite_counts() -> None:
-    suite = build_suite(["A", "B"], reps=2)
+    suite = build_suite(["A", "B"], reps=2, allow_few_reps=True)
     assert len(suite) == 2 * 2 * 24
     assert all(spec["arm"] in ARMS for spec in suite)
 
@@ -217,7 +217,7 @@ def test_write_report_has_arm_rows(tmp_path: Path) -> None:
 
 def test_arms_include_d() -> None:
     assert "D" in ARMS
-    assert build_suite(["D"], 1, ["easy"])
+    assert build_suite(["D"], 1, ["easy"], allow_few_reps=True)
 
 
 def test_adversarial_verdict_evidence_gate() -> None:
