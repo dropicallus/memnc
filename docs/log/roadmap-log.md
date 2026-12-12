@@ -3755,3 +3755,36 @@ pre-existing red parameters in `tests/test_failclass_budget.py` were asserting.
 **Open.** `docs/roadmap.md` T3.13 still reads done while `stop_trigger()` has no
 caller in the worker loop; the wiring task is the one that failed. The gate is not
 yet active in the running orchestrator: it needs a restart to load.
+
+## 2026-12-12 — T3.13 wired: the stop rule now has a caller and an enforcer
+
+**Was fehlte.** `should_stop`/`stop_trigger` waren reine Funktionen mit Tests und
+einer ✅-Zeile, aber niemand rief sie auf: `grep stop_trigger src/` traf nur
+`schema.py`. Ein Debate-Loop lief also unabhängig davon weiter, ob eine Runde
+irgendeine überprüfbare Spur hinterliess — genau das, was T3.13 verhindern soll.
+
+**Fix.** Neues Modul `src/memnc/debate.py` leitet die Regel-Eingaben aus dem ab,
+was eine Runde getan hat, nicht aus dem, was ein Modell gesagt hat: `issue_ids()`
+bildet je Defekt eine stabile Id (Datei, Zeile, Text), `code_fingerprint()` hasht
+die geschriebenen Artefakte, `new_failing_checks()` vergleicht Checks mit der
+Vorrunde. `round_and_trigger()` zählt daraus die fruchtlosen Runden und liefert
+den Trigger. Die Worker-Methode `_debate_round()` läuft in beiden Critic-Pfaden
+direkt nach `_acceptance_gate`/`_test_gate`/`_verify_gate`, stempelt
+`fruitless_rounds`/`debate_stop` auf den Snapshot und schreibt bei Auslösung genau
+ein `debate.stop`-Event mit Trigger. `fsm._verdict` verweigert danach die
+Revision (`debate_stop` -> FAILED, `escalate` mit Trigger-Text); das Gate
+`always`/`fail` bleibt vorrangig, weil ein menschliches Veto kein
+Beweismangel ist. Die drei Gates melden ihre fehlgeschlagenen Checks jetzt als
+`failed_checks` (`acceptance:`, `test:`, `verify:`), damit "derselbe Test faellt
+erneut" nicht als neues Argument zaehlt.
+
+**Ehrlich dazu.** Die Zeile `T3.13` war am 2026-12-11 zu früh auf ✅ gesetzt: die
+Regel war korrekt, aber ohne Aufrufer wirkungslos. Der Eintrag von gestern bleibt
+stehen, dieser Eintrag korrigiert ihn.
+
+**Verified.** `pytest tests/test_debate_wiring.py -q` -> 19 passed (Regelgrenze
+R=2, unveraenderte Runde zaehlt weiter, neuer Defekt/neuer Diff/neuer Check
+resetten, `always`-Gate vorrangig, beide Worker-Aufrufstellen und die
+FSM-Weitergabe per Quelltext-Assertion); `ruff check src tests` clean; volle
+Suite gruen. Die zwei bestehenden Gate-Tests brauchten `failed_checks=[]` in
+ihren SimpleNamespace-Fakes, weil der Snapshot echt ein Pydantic-Modell ist.
