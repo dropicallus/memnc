@@ -1704,6 +1704,9 @@ Status (2026-11-14): stage 2 done — `memnc.bench.runner`:
     repo-own evidence for the single-agent>multi-structure finding;
     full seeded run (reps>=5) + raised inference timeout next.
 
+Status (2026-12-11): stage-3 — reps>=5 seeded ladder, raised inference
+timeout, nightly backlog wiring, first report.
+
 
 #### 14.15.10 Slice: pheromone routing (INITIALIZATION + SELECTION CONSUMPTION + WORKER-SIDE STRATEGY HONOR + DECAY TUNING SHIPPED)
 
