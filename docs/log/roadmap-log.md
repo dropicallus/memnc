@@ -3658,3 +3658,7 @@ briefs built after its next restart. Commit `1675a09` carries both the board
 regeneration and this fix although its subject mentions only the board block
 (a concurrent agent merged into `main` mid-commit and the message could not be
 amended without sweeping its index).
+
+## 2026-12-11 — T3.13 evidence-delta stop rule: debates stop on no new evidence, never on agreement
+
+**Verified.** `should_stop(rounds)` in `src/memnc/schema.py` stops a debate only when no round produced new verifiable evidence (`DEBATE_FRUITLESS_LIMIT` fruitless rounds, trigger `evidence_delta_zero`); agreement, approval and critic scores are never inputs, and cap/budget still win. Evidence: `python -m pytest tests/test_debate.py tests/test_debate_pipeline.py tests/test_done_gate.py -q` → 20 passed; `ruff check src tests` clean (import-order fix in `schema.py`); T3.13 row ticked ✅ and board regenerated via `scripts/board.py`.

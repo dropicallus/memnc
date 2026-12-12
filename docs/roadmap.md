@@ -35,12 +35,11 @@ Generated from the Part I tables by `scripts/board.py`. Edit the rows, not this 
 | T11.7 | VRAM reservation released when the task is terminal | WORKING |
 | T11.20 | Live verification of #47 on both nodes (T11.1–T11.7) and the history rewrite (owner for... | SUBMITTED |
 
-### P1 — next (19)
+### P1 — next (18)
 
 | ID | Task | State |
 |---|---|---|
 | T1.7 | Complexity hotspots: split the largest functions so each change is testable. Done: fsm.... | WORKING |
-| T3.13 | Stop debates on evidence delta, never on agreement | SUBMITTED |
 | T4.2 | Mid-turn suspension: AWAITING_HUMAN + continuation cursor | SUBMITTED |
 | T4.7 | Typed budget failures: turn limit, step limit, timeout and empty answer are distinct fa... | SUBMITTED |
 | T4.8 | Stuck work escalates through the existing ask/consult path and the review ladder (plan ... | SUBMITTED |
@@ -100,9 +99,9 @@ None.
 | T10.4 | AutoSwarm outlook (heterogeneous harnesses under one roof) | DEFERRED |
 | T11.16 | Per-task subject isolation (NATS accounts) — plan §21.4 item 4 | DEFERRED |
 
-### Completed (51)
+### Completed (52)
 
-T1.1, T1.2, T1.3, T1.5, T1.6, T2.1, T2.2, T2.3, T2.4, T2.5, T2.6, T3.1, T3.2, T3.3, T3.4, T3.5, T3.6, T3.7, T3.9, T4.1, T4.3, T4.4, T4.5, T4.6, T5.2, T6.1, T7.1, T7.3, T8.1, T8.2, T8.3, T8.4, T8.5, T8.6, T8.7, T8.8, T8.9, T9.1, T9.2, T9.3, T9.4, T9.5, T10.1, T10.3, T10.6, T10.7, T11.8, T11.9, T11.10, T11.11, T11.28
+T1.1, T1.2, T1.3, T1.5, T1.6, T2.1, T2.2, T2.3, T2.4, T2.5, T2.6, T3.1, T3.2, T3.3, T3.4, T3.5, T3.6, T3.7, T3.13, T3.9, T4.1, T4.3, T4.4, T4.5, T4.6, T5.2, T6.1, T7.1, T7.3, T8.1, T8.2, T8.3, T8.4, T8.5, T8.6, T8.7, T8.8, T8.9, T9.1, T9.2, T9.3, T9.4, T9.5, T10.1, T10.3, T10.6, T10.7, T11.8, T11.9, T11.10, T11.11, T11.28
 
 ### Canceled (2)
 
@@ -188,7 +187,7 @@ Plan-level queue, claims, routing by evidence.
 | T3.8 | Swarm-vs-single benchmark | 🟡 | §14.15.9 · **P0**: decides whether E5 and E6 go ahead (§22). Partial: arm A hard tier 31/32 over 32 runs, paused; arms B and C not run; judges differ between arms (see T3.11). stage-3 (2026-12-11): reps>=5 seeded ladder, raised inference timeout, nightly backlog wiring, first report |
 | T3.11 | Benchmark rerun with one judge model for arms B and C, and a task set that is not at ceiling | ☐ | **P0** · needed before T3.8 can conclude; resume the saved results (same run ids) |
 | T3.12 | Arm V: verifier baseline (one model, deterministic checks, one repair round) | ☐ | **P0** · `bench/runner.py`: add arm `V` to `ARMS` and `_produce_files`. One solution pass, run the task's deterministic checkers on the files, feed only the failing checker output back in exactly one repair round, verify again; record tokens and rounds. No critic, no second model, no debate. `--arms V` must work and the report must list V like any other arm. Acceptance: `pytest tests/test_bench_runner.py -q` green with tests for first-pass green, repaired, still failing; one real `--arms V --reps 1 --limit 3` run whose JSONL is cited in the log. Why: the verifier, not the second model round, carries the gain (Huang, ICLR 2024: self-correction without external feedback drops GSM8K 95.5 → 89.0; Two Calls 2607.26922: 86.2 % comes from the checker). Log: 2026-12-11 |
-| T3.13 | Stop debates on evidence delta, never on agreement | ☐ | **P1** · pure `should_stop(rounds)` beside the critic loop (grep `critic_streak`), counting rounds since the last new verifiable evidence: a new failing check, a new defect id, a changed diff hunk. Approval, agreement and the critic score must not be inputs. Stop after `R=2` fruitless rounds, still honouring cap and budget. One ledger event `debate.stop` with trigger `evidence_delta_zero` or `budget`/`cap`. Acceptance: tests for (1) unchanged diff plus repeated approval stops only at R and names `evidence_delta_zero`, (2) a new failing check resets the counter, (3) budget and cap still win; `pytest -q` green. Why: agreement is anti-correlated with correctness (Cost of Consensus: 90.1 % consensus at lower accuracy). Log: 2026-12-11 |
+| T3.13 | Stop debates on evidence delta, never on agreement | ✅ | **P1** · pure `should_stop(rounds)` beside the critic loop (grep `critic_streak`), counting rounds since the last new verifiable evidence: a new failing check, a new defect id, a changed diff hunk. Approval, agreement and the critic score must not be inputs. Stop after `R=2` fruitless rounds, still honouring cap and budget. One ledger event `debate.stop` with trigger `evidence_delta_zero` or `budget`/`cap`. Acceptance: tests for (1) unchanged diff plus repeated approval stops only at R and names `evidence_delta_zero`, (2) a new failing check resets the counter, (3) budget and cap still win; `pytest -q` green. Why: agreement is anti-correlated with correctness (Cost of Consensus: 90.1 % consensus at lower accuracy). Log: 2026-12-11 |
 | T3.14 | Ablation: arm V vs judge panel vs debate on one task set | ☐ | **P2** · gated: start only when T3.12 (arm V) and T6.9 (panel) are on `main`; if either is missing, park and report, do not substitute. Run arms A, V, V plus panel and the T3.13 debate arm on the same tasks, reps and temperature ladder with one judge model for all arms. Report accuracy, tokens in/out, wall-clock and cost per solved task in the JSONL, the report and one dated log entry. The panel becomes default only if it beats arm V at equal or lower cost; on a tie keep arm V and say so. Log: 2026-12-11 |
 | T3.9 | Pheromone routing: init, selection, worker honouring, decay | ✅ | **P2** · §14.15.10 — `pheromone.py` (ACO score τ^α·η^β, seeded from the rescue matrix), selection via `route_strategy`, terminal-state deposits, periodic decay loop in the orchestrator |
 | T3.10 | Swarm-to-human legibility (discussion first) | ⏸ | §14.15.11 · deferred, roadmap §22 |
