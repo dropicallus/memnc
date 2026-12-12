@@ -107,6 +107,8 @@ INSTANCE_KEY = "instance.{instance_id}"
 # either, the request falls back to a "pull" proposal (T7 path).
 SUBJECT_MODEL_DECISION = "mesh.model.decision"
 SUBJECT_MODEL_INTENT = "mesh.model.intent"  # plain NATS core: mesh states demand, node executes
+# Roadmap E9: twin collected by the orchestrator; request/reply resource view.
+SUBJECT_RESOURCES_VIEW = "mesh.resources.view"
 MODEL_REQUESTS_BUCKET = "model_requests"
 MODEL_REQUEST_KEY = "mreq.{request_id}"
 
