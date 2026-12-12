@@ -11,7 +11,7 @@ tick:
 
 Dispatch modes:
 
-* ``pull`` — the task is submitted claimable (M11), so a worker CAS-claims it
+* ``pull`` — the task is submitted claimable, so a worker CAS-claims it
   itself. This is the "mesh holt sich die Tasks selber" mode.
 * ``push`` — the orchestrator dispatches it like any other task.
 

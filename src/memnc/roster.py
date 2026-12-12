@@ -1,4 +1,4 @@
-"""Roster-based role fallback with an escalation path (roadmap #5 / #2).
+"""Roster-based role fallback with an escalation path.
 
 A *roster* is an ordered priority list per role. Selection is
 reputation-weighted, retired/paused/failed models are filtered, and when no
@@ -40,7 +40,7 @@ class RosterPlan:
     reason: str = ""
 
 
-# Default escalation model for the planner role (roadmap #2): a larger,
+# Default escalation model for the planner role: a larger,
 # higher-active-parameter model used only after the primary planner fails.
 DEFAULT_ESCALATION_PLANNER = "hf.co/nvidia/NVIDIA-Nemotron-3.5-Bolt-74B-A9B-24GB-GGUF:latest"
 

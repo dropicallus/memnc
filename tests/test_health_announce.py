@@ -1,7 +1,6 @@
-"""E9/MM1: health announce carries the full capability-matrix fields.
+"""Health announce carries the full capability-matrix fields.
 
-Covers tests/test_health_announce.py scope: a NodeHealth built with every
-required capability field (loaded models, vram_total, vram_used, vram_free,
+A NodeHealth built with every required capability field (loaded models, vram_total, vram_used, vram_free,
 roles, healthy, timestamp) serializes round-trip, the publisher emits every
 required field on mesh.node.health.<node>, and the degraded case (the
 /api/ps probe fails) still publishes with healthy=False instead of crashing.
@@ -157,7 +156,7 @@ async def test_publisher_degraded_when_api_ps_probe_fails(monkeypatch, settings)
 
 
 def test_model_entry_capability_fields_roundtrip():
-    """MM1 additions (context_length, quantization) serialize optionally."""
+    """Capability additions (context_length, quantization) serialize optionally."""
     entry = ModelEntry(
         loaded=True,
         vram_mb=5120.0,

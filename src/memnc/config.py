@@ -53,7 +53,7 @@ class Settings(BaseSettings):
     wol_mac: str = ""
     wol_min_interval_s: float = 300.0
 
-    # T6: node capabilities advertised into the roster KV (roster.<node>).
+    # node capabilities advertised into the roster KV (roster.<node>).
     # node_vram_gb = VRAM the mesh may plan around (0 = unknown/none);
     # node_gpu = free-form label (e.g. "test-gpu-a").
     node_vram_gb: float = 0.0
@@ -144,12 +144,12 @@ class Settings(BaseSettings):
     kv_bucket: str = "workflow_state"
     nats_name: str | None = None
 
-    # M9: capability gate. When enabled, registry writes require an
+    # capability gate. When enabled, registry writes require an
     # orchestrator-issued grant (deny-by-default, see memnc/acl.py).
     # Default off so local dev/test meshes stay friction-free; compose
     # and any multi-node deployment set MESH_GATE=1.
     mesh_gate: bool = False
-    # M9 grant bootstrap: comma-separated glob patterns of node names whose
+    # Grant bootstrap: comma-separated glob patterns of node names whose
     # heartbeat automatically earns their agents a CHAIN grant (e.g.
     # "node-b-*"). Empty = no auto-grant; manual `meshctl grant` only.
     grant_nodes: str = ""
@@ -203,7 +203,7 @@ class Settings(BaseSettings):
 
     # workspace / tools
     workspace_root: Path = Path("/workspace")
-    # T5.2 worktree sandbox: when on, the in-proc coder writes its artifacts
+    # Worktree sandbox: when on, the in-proc coder writes its artifacts
     # into a fresh git worktree (a real checkout from WORKTREE_REPO_ROOT),
     # commits them on a per-task branch and merges --no-ff back into the
     # repo's current branch. DONE is only reported once the task commit is
@@ -212,6 +212,12 @@ class Settings(BaseSettings):
     # legacy direct-write behaviour.
     worktree_sandbox: bool = False
     worktree_repo_root: Path | None = None
+    # Timeout for the ``git show`` that reads a baselined file when artifacts
+    # are imported, per file. A slow NFS checkout shows up here.
+    git_show_timeout_s: float = 30.0
+    # Parent directory for task worktrees. None keeps the historical default
+    # (``/tmp``) so an existing deploy is unchanged.
+    worktree_root: Path | None = None
     mcp_enabled: bool = True
     allow_shell: bool = True
     shell_timeout_s: int = 120
@@ -226,7 +232,7 @@ class Settings(BaseSettings):
     max_concurrency: int = 1
     max_revisions: int = 3
     max_attempts: int = 3
-    # M16 mesh-clarify: consult the peer roles once before a question goes
+    # mesh-clarify: consult the peer roles once before a question goes
     # to the human; peers that do not answer within the timeout are declined.
     max_clarify_rounds: int = 1
     clarify_timeout_s: int = 120
@@ -249,7 +255,7 @@ class Settings(BaseSettings):
     discuss_models: list[str] = []
     # Judge for the debate; empty uses the first discuss model.
     judge_model: str = ""
-    # E6 score panel: independent blind judges with log-odds pooling and
+    # Score panel: independent blind judges with log-odds pooling and
     # ledger weights. Off by default; opt-in per node.
     judge_panel: bool = False
     critic_timeout_s: int = 180
@@ -259,7 +265,7 @@ class Settings(BaseSettings):
     # must comfortably exceed the longest legitimate step
     # (critic_timeout_s + orchestrator_grace_s).
     claim_ttl_s: float | None = None
-    # P5.1 lease by liveness: a claim whose node has been silent this long is
+    # Lease by liveness: a claim whose node has been silent this long is
     # released immediately instead of waiting for claim_ttl_s. Workers beat
     # every 20 s, so 90 s = three missed beats.
     heartbeat_stale_s: float = 90.0
@@ -280,7 +286,7 @@ class Settings(BaseSettings):
     artifact_transfer: bool = True
     artifact_bucket: str = "memnc-artifacts"
 
-    # M11: agents as submitters + ledger-based self-claiming
+    # agents as submitters + ledger-based self-claiming
     # max_submit_depth = how deep agent-initiated resubmissions may nest
     # (depth 0 = top task; a submission is rejected when depth >= limit).
     max_submit_depth: int = 2
@@ -288,7 +294,7 @@ class Settings(BaseSettings):
     # tasks themselves instead of waiting for orchestrator dispatch.
     mesh_claim: bool = False
     claim_poll_s: float = Field(default=5.0, gt=0)
-    # M14: claimed tasks run their pipeline worker-driven — the finishing
+    # claimed tasks run their pipeline worker-driven — the finishing
     # worker advances the snapshot itself; the orchestrator is a spectator.
     self_pipeline: bool = True
     # Structured message tuples (docs/roadmap.md): when on, the
@@ -324,19 +330,18 @@ class Settings(BaseSettings):
     # advertised model from the roster instead of re-picking the broken one.
     # Human retry intent (model_override) always wins.
     model_rotate_on_fail: bool = True
-    # Baustein 2 (E9 T9.7-T9.9): wenn aktiv, filtert die Rotation gewaehlte
-    # Modelle gegen den Serving-Twin (ModelManager->NodeHealth). Ein Modell ist
-    # nur dann waehlbar, wenn ein frischer Node es schon geladen hat ODER seine
-    # (bekannte) Groesse in den freien VRAM eines frischen Nodes passt. Ohne
-    # frischen Twin (keine Health-Meldungen) wird nichts blockiert -> identisches
-    # Verhalten wie ohne Flag, damit der Wechsel ohne Serving-Infra lauffaehig bleibt.
+    # Rotation gate: filters rotation picks against the serving twin
+    # (ModelManager -> NodeHealth). A model is selectable only if a fresh node
+    # has already loaded it OR its (known) size fits the free VRAM of a fresh
+    # node. Without a fresh twin (no health reports) nothing is blocked, which
+    # is the same behaviour as with the flag off, so a deploy without serving
+    # infrastructure keeps working.
     model_rotate_serve_aware: bool = True
-    # Baustein 3 (E9 T9.10): wenn aktiv, sendet die Rotation nach dem
-    # serve-aware-Gate einen ENSURE-Intent (mesh.model.intent) aus, falls
-    # das Gate keine Kandidaten uebrig laesst, damit ein ModelManager ein
-    # passendes Modell zur Laufzeit hochfahren kann. Failsoft: fehlt der
-    # Intent-Kanal (kein publish_model_intent), wird nichts gesendet und die
-    # Rotation verhaelt sich wie ohne das Flag.
+    # Rotation escalation: after this many ensure attempts the rotation
+    # publishes an ENSURE intent (mesh.model.intent) when the serve-aware gate
+    # leaves no candidate, so a ModelManager can start a matching model at
+    # runtime. Fail-soft: without the intent channel (no publish_model_intent)
+    # nothing is sent and the rotation behaves as with the flag off.
     model_rotate_ensure_on_stall: bool = True
     # Ship-gate V2 (docs/roadmap.md): mechanical deliverable
     # checks, opt-in like done_requires_activity. 0 = check off.
@@ -403,7 +408,7 @@ class Settings(BaseSettings):
     model_critic: str = "llama3.1:8b"
     num_ctx: int = 8192
     num_predict: int = 4096
-    # T7: model pull whitelist. fnmatch patterns ("qwen*", "gemma-4-31b").
+    # model pull whitelist. fnmatch patterns ("qwen*", "gemma-4-31b").
     # Empty list = the pull path is closed (pull decisions are acknowledged
     # but refused); loaded/disk models keep working without any entry.
     model_pull_whitelist: list[str] = Field(default_factory=list)
@@ -412,19 +417,19 @@ class Settings(BaseSettings):
     vram_fit_gate: bool = True
     moe_hot_cache_capable: bool = False
     moe_hot_cache_models: list[str] = Field(default_factory=list)
-    # T7: consecutive critic rejections before a retirement proposal is raised.
+    # consecutive critic rejections before a retirement proposal is raised.
     retire_threshold: int = 3
-    # T4.8 (plan §6.4): critic-coder deadlock streak. When the streak of
+    # critic-coder deadlock streak. When the streak of
     # consecutive rejections reaches this many, the task escalates through the
     # review ladder (ask/consult) instead of a silent retry. 0 keeps the
     # current behavior: retirement proposals only, no escalation.
     deadlock_streak_threshold: int = 0
-    # T4.8: stuck-work escalation on no-progress requeue. Off by default;
+    # stuck-work escalation on no-progress requeue. Off by default;
     # when on, a task reaped for requeue more than once records a
     # stuck_escalation ledger event and parks on the ask path instead of
     # being requeued silently.
     stuck_escalation: bool = False
-    # T4.8: review-ladder knobs (plan §6.4). Cloud is opt-in and only ever
+    # review-ladder knobs. Cloud is opt-in and only ever
     # the last rung; an empty model name keeps the default delegate target.
     escalation_max_revisions: int = 2
     escalation_cloud_model: str = ""
@@ -436,21 +441,27 @@ class Settings(BaseSettings):
     # planner_max_tool_steps are the *initial* values only; the mesh learns
     # the actual budget from outcome feedback and persists it.
     adaptive_budgets: bool = True
-    # T6.8: capacity routing (plan §6.5). When on, every step records one
-    # outcome against its node:model route, and model rotation, the failure
-    # card suggestion and dispatch-time model choice read the profiles
-    # (Thompson over proven routes, a 5 % candidate share). Off by default:
-    # routing is unchanged until a node opts in.
+    # When on, every step records one outcome against its node:model route;
+    # model rotation, failure card suggestion and dispatch-time model choice
+    # read the profiles (Thompson over proven routes, a 5 % candidate share).
+    # Off by default: routing is unchanged until a node opts in.
     capacity_routing: bool = False
-    # E6 tuning knobs (plan §6.5): candidate probation length, Wilson-bound
-    # confidence and evidence half-life. Probation (20 tasks) and z (1.96) match
+    # Capacity tuning knobs: candidate probation length, Wilson-bound
+    # confidence and evidence half-life. Probation (20) and z (1.96) match
     # capacity.py's module constants; the half-life default is 30 days here,
-    # longer than the seven-day module default in plan §6.5. Unset env vars
-    # keep behaviour unchanged: the resolver then falls back to the module
-    # constants rather than to these defaults.
+    # longer than the seven-day module default. These values reach the
+    # lifecycle through ``capacity.Policy.from_settings``; unset env vars keep
+    # the module constants.
     capacity_probation_tasks: int = Field(default=20, ge=1, le=10000)
     capacity_wilson_z: float = Field(default=1.96, gt=0.0, le=10.0)
     capacity_half_life_days: float = Field(default=30.0, gt=0.0, le=3650.0)
+    # Thompson prior units: one pseudo-count unit per this many role steps
+    # and per this many seconds of role timeout.
+    routing_prior_steps_per_unit: float = Field(default=4.0, gt=0.0)
+    routing_prior_timeout_unit_s: float = Field(default=600.0, gt=0.0)
+    # Reaper escalation: a task whose worker died this many times is parked
+    # for a human instead of being retried again.
+    reap_escalation_after: int = Field(default=2, ge=1, le=100)
 
     log_level: Literal[
         "CRITICAL", "FATAL", "ERROR", "WARN", "WARNING", "INFO", "DEBUG", "NOTSET"
@@ -460,7 +471,7 @@ class Settings(BaseSettings):
     # child process with a minimal environment and a wall-clock limit.
     bench_isolate: bool = False
 
-    # T1: read-only Telegram observer. Empty TELEGRAM_ALLOW = mirror to nobody
+    # read-only Telegram observer. Empty TELEGRAM_ALLOW = mirror to nobody
     # (the observer refuses to start, so a leaked token alone does nothing).
     telegram_bot_token: str | None = None
     telegram_allow: str = ""
@@ -473,7 +484,7 @@ class Settings(BaseSettings):
     telegram_quiet_progress: bool = True
     telegram_roster_updates: bool = False
     telegram_pending_requests: bool = False
-    # E8/§14.10: escalate parked work as a DM once it has waited longer than
+    # Escalate parked work as a DM once it has waited longer than
     # console_view.PARK_ALERT_AFTER_S (10 min). On by default -- this is the
     # one push the operator cannot afford to miss; deduped per task.
     telegram_park_alerts: bool = True

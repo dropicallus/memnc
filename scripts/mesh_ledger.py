@@ -161,62 +161,62 @@ def render(snap: dict, previous: dict | None, interventions: list[dict]) -> str:
 
     ratio = snap["success_ratio"]
     infra_share = obs["infra_share"]
-    verdict = "mesh trägt" if ratio >= 0.6 and infra_share < 0.2 else "mesh hängt an Infra/Mensch"
+    verdict = "mesh carries itself" if ratio >= 0.6 and infra_share < 0.2 else "mesh depends on infra/humans"
 
     lines = [
-        f"# Mesh-Ledger {day}",
+        f"# Mesh ledger {day}",
         "",
-        f"Stand {snap['captured_at']} — **{verdict}**",
+        f"State {snap['captured_at']}: **{verdict}**",
         "",
-        "## Was das Mesh allein geschafft hat",
+        "## What the mesh did on its own",
         "",
-        f"- Tasks gesamt: **{tasks['total']}**{delta('total')}",
-        f"- davon DONE: **{tasks['done']}**{delta('done')} · FAILED: **{tasks['failed']}**{delta('failed')} · offen: **{tasks['active']}**{delta('active')}",
-        f"- Erfolgsquote (DONE / DONE+FAILED): **{ratio:.0%}**",
-        f"- Observations: {obs['total']} · Modellfehler: {obs['failed_model']} · Infra-Fehler: {obs['failed_infra']} (**{infra_share:.0%}** aller Versuche)",
-        f"- Median-Zeit bis DONE: {snap['median_done_seconds']}s" if snap["median_done_seconds"] else "- Median-Zeit bis DONE: —",
-        f"- Revisionen gesamt: {snap['attempts']['revisions_total']} · Reaps (Worker-Tod): {snap['attempts']['reaps_total']}",
-        f"- Heute abgeschlossen: {len(today_done)}",
+        f"- Tasks total: **{tasks['total']}**{delta('total')}",
+        f"- DONE: **{tasks['done']}**{delta('done')} · FAILED: **{tasks['failed']}**{delta('failed')} · active: **{tasks['active']}**{delta('active')}",
+        f"- Success rate (DONE / DONE+FAILED): **{ratio:.0%}**",
+        f"- Observations: {obs['total']} · model failures: {obs['failed_model']} · infra failures: {obs['failed_infra']} (**{infra_share:.0%}** of attempts)",
+        f"- Median time to DONE: {snap['median_done_seconds']}s" if snap["median_done_seconds"] else "- Median time to DONE: n/a",
+        f"- Revisions: {snap['attempts']['revisions_total']} · reaps (worker died): {snap['attempts']['reaps_total']}",
+        f"- Completed today: {len(today_done)}",
         "",
-        "### Pro Rolle",
+        "### Per role",
         "",
     ]
     for role, row in snap["per_role"].items():
-        lines.append(f"- **{role}**: {row['done']}/{row['n']} erfolgreich ({row['ratio']:.0%})")
+        lines.append(f"- **{role}**: {row['done']}/{row['n']} successful ({row['ratio']:.0%})")
     if not snap["per_role"]:
-        lines.append("- keine Beobachtungen")
+        lines.append("- no observations")
 
     lines += [
         "",
-        "## Was der Mensch machen musste",
+        "## What the human had to do",
         "",
-        f"- Eingriffe heute: **{touches_today}** · letzte 7 Tage: **{touches_7d}**",
+        f"- Interventions today: **{touches_today}** · last 7 days: **{touches_7d}**",
         "",
     ]
     for entry in [i for i in interventions if (ts := parse_ts(i.get("ts", ""))) and ts >= day_start][-12:]:
         evidence = f" — {entry['evidence']}" if entry.get("evidence") else ""
         lines.append(f"- `{entry['ts'][11:16]}` **{entry['kind']}/{entry['area']}**: {entry['summary']}{evidence}")
     if not touches_today:
-        lines.append("- keine")
+        lines.append("- none")
 
     if previous:
         lines += [
             "",
-            "## Trend vs. letzter Snapshot",
+            "## Trend vs. previous snapshot",
             "",
-            f"- vorher: DONE {previous['tasks']['done']} / FAILED {previous['tasks']['failed']} / offen {previous['tasks']['active']}"
-            f" · Quote {previous['success_ratio']:.0%} · Infra {previous['observations']['infra_share']:.0%}",
-            f"- jetzt:  DONE {tasks['done']} / FAILED {tasks['failed']} / offen {tasks['active']}"
-            f" · Quote {ratio:.0%} · Infra {infra_share:.0%}",
+            f"- before: DONE {previous['tasks']['done']} / FAILED {previous['tasks']['failed']} / active {previous['tasks']['active']}"
+            f" · rate {previous['success_ratio']:.0%} · infra {previous['observations']['infra_share']:.0%}",
+            f"- now:    DONE {tasks['done']} / FAILED {tasks['failed']} / active {tasks['active']}"
+            f" · rate {ratio:.0%} · infra {infra_share:.0%}",
         ]
 
     lines += [
         "",
-        "## Lesart",
+        "## How to read this",
         "",
-        "`Infra-Fehler` sind NATS-/Server-Ausfälle, keine Modellqualität. Steigt der Anteil,",
-        "kippt die Quote aus einem Grund, den das Mesh nicht verantwortet — dann erst Infra",
-        "reparieren, bevor an Prompts oder Routing geschraubt wird.",
+        "`infra failures` are NATS/server outages, not model quality. When their share",
+        "grows, the success rate drops for a reason the mesh does not own: fix the infra",
+        "before touching prompts or routing.",
         "",
     ]
     return "\n".join(lines)

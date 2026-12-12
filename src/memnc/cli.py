@@ -91,14 +91,14 @@ async def cmd_submit(args: argparse.Namespace, settings: Settings) -> int:
             context=args.context or "",
             fanout=args.fanout,
             claimable=getattr(args, "claimable", True),
-            # T6: optional capability constraints for the claim gate.
+            # optional capability constraints for the claim gate.
             needs=_needs_from_args(args),
             gate=args.gate,  # type: ignore[arg-type]
             harness=getattr(args, "harness", "") or "",
             prefer_node=getattr(args, "prefer", "") or "",
         )
         response = await client.request(
-            # M15: owner-routed submission — default to this machine's node
+            # owner-routed submission — default to this machine's node
             # name so any node's meshctl submits to its own orchestrator.
             SUBJECT_SUBMIT_NODE.format(node=getattr(args, "node", None) or settings.node_name),
             submission.model_dump_json().encode(),
@@ -235,7 +235,7 @@ async def cmd_state(args: argparse.Namespace, settings: Settings) -> int:
 
 
 async def cmd_trace(args: argparse.Namespace, settings: Settings) -> int:
-    """T5: replay the coder/critic debate from the task snapshot history."""
+    """replay the coder/critic debate from the task snapshot history."""
     from .telegram import format_trace
 
     bus = Bus(settings)
@@ -252,7 +252,7 @@ async def cmd_trace(args: argparse.Namespace, settings: Settings) -> int:
 
 
 async def cmd_consolidate(args: argparse.Namespace, settings: Settings) -> int:
-    """T5.7: consolidate a batch of finished worktree runs into one review artifact."""
+    """consolidate a batch of finished worktree runs into one review artifact."""
     runs = json.loads(Path(args.runs).read_text())
     result = consolidate_runs(runs, dry_run=args.dry_run, out_dir=args.out_dir)
     print(json.dumps(result, indent=2, sort_keys=True))
@@ -747,7 +747,7 @@ async def cmd_update(args: argparse.Namespace, settings: Settings) -> int:
 
 
 async def cmd_roster(_: argparse.Namespace, settings: Settings) -> int:
-    """T6: list live node roster entries (capabilities + presence)."""
+    """list live node roster entries (capabilities + presence)."""
     bus = Bus(settings)
     await bus.connect()
     try:
@@ -773,7 +773,7 @@ async def cmd_roster(_: argparse.Namespace, settings: Settings) -> int:
 
 
 async def cmd_mreqs(args: argparse.Namespace, settings: Settings) -> int:
-    """T7.5: list model requests (pending first)."""
+    """list model requests (pending first)."""
     bus = Bus(settings)
     await bus.connect()
     try:
@@ -815,7 +815,7 @@ async def cmd_mreqs(args: argparse.Namespace, settings: Settings) -> int:
 
 
 async def cmd_decide(args: argparse.Namespace, settings: Settings) -> int:
-    """T7.5: approve or reject a model request (human gate)."""
+    """approve or reject a model request (human gate)."""
     bus = Bus(settings)
     await bus.connect()
     try:
@@ -832,7 +832,7 @@ async def cmd_decide(args: argparse.Namespace, settings: Settings) -> int:
         if request.status != "pending":
             print(f"{request.request_id} already {request.status}")
             return 1
-        # T7: an approved pull is refused when the model is not whitelisted.
+        # an approved pull is refused when the model is not whitelisted.
         if (
             status == "approved"
             and request.action == "pull"
@@ -852,7 +852,7 @@ async def cmd_decide(args: argparse.Namespace, settings: Settings) -> int:
 
 
 async def cmd_gate(args: argparse.Namespace, settings: Settings) -> int:
-    """T3: approve or reject a task parked at the approval gate."""
+    """approve or reject a task parked at the approval gate."""
     client = await _connect(settings)
     cmd = ControlCommand(
         action="decide",
@@ -907,7 +907,7 @@ async def cmd_answer(args: argparse.Namespace, settings: Settings) -> int:
 
 
 async def cmd_pause(args: argparse.Namespace, settings: Settings) -> int:
-    """T4: pause or resume a node's claim loop."""
+    """pause or resume a node's claim loop."""
     client = await _connect(settings)
     cmd = ControlCommand(action=args.verb, agent_id=args.by, node=args.node)
     try:
@@ -944,7 +944,7 @@ async def cmd_registry(_: argparse.Namespace, settings: Settings) -> int:
 
 
 async def cmd_ledger(args: argparse.Namespace, settings: Settings) -> int:
-    """M10: read the queryable mesh ledger.
+    """read the queryable mesh ledger.
 
     Preferred path is the agent-facing request/reply on mesh.ledger (any
     granted agent can do this); if no orchestrator answers, fall back to
@@ -1019,7 +1019,7 @@ async def cmd_revoke_grant(args: argparse.Namespace, settings: Settings) -> int:
 
 
 async def cmd_revoke_node(args: argparse.Namespace, settings: Settings) -> int:
-    """M7: revoke a whole node — roster cut + capability withdrawal + claim gate."""
+    """revoke a whole node — roster cut + capability withdrawal + claim gate."""
     bus = Bus(settings)
     await bus.connect()
     try:
@@ -1138,7 +1138,7 @@ async def cmd_doctor(_: argparse.Namespace, settings: Settings) -> int:
     try:
         # Wrap so an unresolvable NATS host (e.g. the Docker service name `nats`
         # from .env used from the host shell) degrades to FAILED instead of
-        # hanging in the reconnect/DNS loop. Plan §9/§12: warn, don't block.
+        # hanging in the reconnect/DNS loop: warn, don't block.
         await asyncio.wait_for(bus.connect(attempts=3), timeout=8)
         assert bus.js is not None
         info = await bus.js.stream_info(settings.stream_name)
@@ -1213,7 +1213,7 @@ def _roadmap_context(
     The roadmap was split on 2026-11-28: docs/roadmap.md keeps the plan tables,
     the section bodies moved to docs/log/roadmap-log.md, and the pre-split file
     is archived. Searching only roadmap.md left references that moved with no
-    text at all (2026-12-11: T3.8 sat in WAIT_INPUT asking where \u00a714.15.9 is),
+    text at all (2026-12-11: a task sat in WAIT_INPUT asking for a section that had moved),
     so every source is searched in that order.
     """
     from .board import ROADMAP
@@ -1282,9 +1282,9 @@ def _roadmap_context(
     if not chunks:
         return ""
     return (
-        "AUSZUG AUS DER ROADMAP (per Abschnittsnummer aufgeloest). Das ist die "
-        "Referenz fuer diese Aufgabe - der Evidence-Text im Task ist nur ein "
-        "Auszug, nicht die ganze Datei. Nicht die komplette roadmap.md lesen.\n\n"
+        "ROADMAP EXCERPT (resolved by section number). This is the reference "
+        "for the task: the evidence text on the task is only an excerpt, not "
+        "the whole file. Do not read the complete roadmap.md.\n\n"
         + "\n\n".join(chunks)
     )
 
@@ -1834,7 +1834,7 @@ async def _maybe_wake_idle(
 async def _ensure_nightly_bench(store: BacklogStore) -> None:
     """Seed the opt-in nightly bench entry (MEMNC_BENCH_NIGHTLY=1).
 
-    Hard-tier-only by design so nightly runs stay cheap (roadmap T3.8).
+    Hard-tier-only by design so nightly runs stay cheap.
     Deduplicates by title: the entry is added once, not every driver cycle.
     """
     for task in await store.list():
@@ -2037,23 +2037,23 @@ def build_parser() -> argparse.ArgumentParser:
         "--watch", action="store_true", help="follow the task's events until it finishes"
     )
     submit.add_argument(
-        "--fanout", action="store_true", help="M10: split the plan into independent subtasks"
+        "--fanout", action="store_true", help="split the plan into independent subtasks"
     )
     submit.add_argument(
         "--claimable",
         action=argparse.BooleanOptionalAction,
         default=True,
         help=(
-            "M11: leave the task claimable in RECEIVED so an agent can pick it up "
+            "leave the task claimable in RECEIVED so an agent can pick it up "
             "(default). --no-claimable makes the orchestrator drive it instead, "
             "which only works when dispatch is enabled."
         ),
     )
     submit.add_argument(
-        "--node", default=None, help="M15: target orchestrator node (default: local node)"
+        "--node", default=None, help="target orchestrator node (default: local node)"
     )
     submit.add_argument(
-        "--needs-vram", type=float, default=0.0, help="T6: VRAM (GB) the claiming node must have"
+        "--needs-vram", type=float, default=0.0, help="VRAM (GB) the claiming node must have"
     )
     submit.add_argument(
         "--prefer",
@@ -2061,16 +2061,16 @@ def build_parser() -> argparse.ArgumentParser:
         help="Weak->strong routing: node_name prefix the task prefers",
     )
     submit.add_argument(
-        "--needs-model", default="", help="T6: model name the claiming node must serve"
+        "--needs-model", default="", help="model name the claiming node must serve"
     )
     submit.add_argument(
-        "--needs-role", action="append", default=None, help="T6: allowed claiming role (repeatable)"
+        "--needs-role", action="append", default=None, help="allowed claiming role (repeatable)"
     )
     submit.add_argument(
         "--gate",
         default="never",
         choices=["always", "fail", "never"],
-        help="T3: human approval gate at the critique step",
+        help="human approval gate at the critique step",
     )
     submit.add_argument(
         "--harness", default="", help="14.14: coder harness for this task (e.g. pi); empty = node default"
@@ -2078,7 +2078,7 @@ def build_parser() -> argparse.ArgumentParser:
     submit.set_defaults(func=cmd_submit)
 
     gate = subparsers.add_parser(
-        "gate", help="T3: approve/reject a task parked at the approval gate"
+        "gate", help="approve/reject a task parked at the approval gate"
     )
     gate.add_argument("action", choices=["approve", "reject"])
     gate.add_argument("task_id", help="parked task id (prefix not supported)")
@@ -2093,17 +2093,17 @@ def build_parser() -> argparse.ArgumentParser:
     answer.add_argument("--by", default="meshctl")
     answer.set_defaults(func=cmd_answer)
 
-    pause = subparsers.add_parser("pause", help="T4: stop a node from claiming work")
+    pause = subparsers.add_parser("pause", help="stop a node from claiming work")
     pause.add_argument("node")
     pause.add_argument("--by", default="meshctl")
     pause.set_defaults(func=cmd_pause, verb="pause_node")
 
-    resume = subparsers.add_parser("resume", help="T4: let a paused node claim again")
+    resume = subparsers.add_parser("resume", help="let a paused node claim again")
     resume.add_argument("node")
     resume.add_argument("--by", default="meshctl")
     resume.set_defaults(func=cmd_pause, verb="resume_node")
 
-    roster = subparsers.add_parser("roster", help="T6: list live node capabilities")
+    roster = subparsers.add_parser("roster", help="list live node capabilities")
     roster.set_defaults(func=cmd_roster)
 
     update = subparsers.add_parser(
@@ -2257,7 +2257,7 @@ def build_parser() -> argparse.ArgumentParser:
     state = subparsers.add_parser("state", help="print a task snapshot")
     state.add_argument("task_id")
     state.set_defaults(func=cmd_state)
-    trace = subparsers.add_parser("trace", help="T5: replay a task's coder/critic debate")
+    trace = subparsers.add_parser("trace", help="replay a task's coder/critic debate")
     trace.add_argument("task_id")
     trace.set_defaults(func=cmd_trace)
 
@@ -2267,7 +2267,7 @@ def build_parser() -> argparse.ArgumentParser:
 
     consolid = subparsers.add_parser(
         "consolidate",
-        help="T5.7: consolidate finished worktree runs into one review artifact",
+        help="consolidate finished worktree runs into one review artifact",
     )
     consolid.add_argument("--runs", required=True,
                           help="path to a JSON file with a list of run records")
@@ -2277,12 +2277,12 @@ def build_parser() -> argparse.ArgumentParser:
                           help="compute the summary without writing artifacts")
     consolid.set_defaults(func=cmd_consolidate)
 
-    mreqs = subparsers.add_parser("mreqs", help="T7.5: list model requests (pending first)")
+    mreqs = subparsers.add_parser("mreqs", help="list model requests (pending first)")
     mreqs.add_argument("--json", action="store_true", help="machine-readable output")
     mreqs.set_defaults(func=cmd_mreqs)
 
     decide = subparsers.add_parser(
-        "decide", help="T7.5: approve/reject a model request (human gate)"
+        "decide", help="approve/reject a model request (human gate)"
     )
     decide.add_argument("action", choices=["approve", "reject"])
     decide.add_argument("request_id", help="request id (prefix match)")
@@ -2293,11 +2293,11 @@ def build_parser() -> argparse.ArgumentParser:
     registry.set_defaults(func=cmd_registry)
 
     ledger = subparsers.add_parser(
-        "ledger", help="M10: query the mesh ledger (registry+grants+trust+tasks)"
+        "ledger", help="query the mesh ledger (registry+grants+trust+tasks)"
     )
     ledger.set_defaults(func=cmd_ledger)
 
-    grant = subparsers.add_parser("grant", help="issue a capability grant (M9 permission chain)")
+    grant = subparsers.add_parser("grant", help="issue a capability grant")
     grant.add_argument("agent_id")
     grant.add_argument("--level", default="chain", choices=[lv.value for lv in GrantLevel])
     grant.add_argument("--granted-by", default="orchestrator")
@@ -2311,14 +2311,14 @@ def build_parser() -> argparse.ArgumentParser:
     revoke.add_argument("agent_id")
     revoke.set_defaults(func=cmd_revoke_grant)
     revoke_node = subparsers.add_parser(
-        "revoke-node", help="M7: revoke a whole node (roster cut, caps withdrawn, claims denied)"
+        "revoke-node", help="revoke a whole node (roster cut, caps withdrawn, claims denied)"
     )
     revoke_node.add_argument("node_id")
     revoke_node.add_argument("--reason", default="")
     revoke_node.add_argument("--by", default="meshctl")
     revoke_node.set_defaults(func=cmd_revoke_node)
     reinstate = subparsers.add_parser(
-        "reinstate", help="M7: remove a node revocation tombstone (node rejoins on next heartbeat)"
+        "reinstate", help="remove a node revocation tombstone (node rejoins on next heartbeat)"
     )
     reinstate.add_argument("node_id")
     reinstate.set_defaults(func=cmd_reinstate_node)

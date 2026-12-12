@@ -32,11 +32,11 @@ _EPIC = re.compile(r"^##\s+(E\d+)\s+(.+?)\s*$")
 class RoadmapTask:
     """One open table row of the roadmap."""
 
-    task_id: str  # T1.6
+    task_id: str
     title: str
     status: str  # ☐ or 🟡
     evidence: str
-    epic: str  # "E1 Substrate and mesh core"
+    epic: str  # e.g. "Substrate and mesh core"
 
     @property
     def marker(self) -> str:

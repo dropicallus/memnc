@@ -1,4 +1,4 @@
-"""Unit tests for the deterministic confidence-trigger evaluation (E4 v1)."""
+"""Unit tests for the deterministic confidence-trigger evaluation (v1)."""
 
 import pytest
 

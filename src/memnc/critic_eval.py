@@ -1,4 +1,4 @@
-"""Measurement of critic quality (roadmap #4).
+"""Measurement of critic quality.
 
 A critic's worth is not "approved or rejected" but *how often its verdict
 matches an independent ground truth*. This module carries a small corpus of

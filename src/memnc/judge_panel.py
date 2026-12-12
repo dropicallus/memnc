@@ -1,4 +1,4 @@
-"""E6 score panel: independent blind judges, log-odds pooling, ledger weights.
+"""Score panel: independent blind judges, log-odds pooling, ledger weights.
 
 Deterministic, dependency-free module (no RNG, no network, no LLM calls).
 Four pieces:
@@ -11,7 +11,7 @@ Four pieces:
 * :func:`pool_log_odds` / :func:`pool_verdicts` \u2014 the flat scalar path and
   the one-judge fallback.
 * :func:`decayed_weight` / :func:`ledger_weight` \u2014 half-life decay of ledger
-  weights. :func:`ledger_weight` reuses the T6.7 math (decay the hit/miss
+  weights. :func:`ledger_weight` reuses the capacity math (decay the hit/miss
   counters, then take the Wilson lower bound), so a judge is weighted by its
   verified hit rate, never by its self-reported confidence.
 """
@@ -21,6 +21,7 @@ from __future__ import annotations
 import json
 import math
 from dataclasses import dataclass, field
+from enum import StrEnum
 
 from .capacity import Z_95, wilson_lower
 
@@ -32,6 +33,23 @@ SCORE_MAX = 1.0 - 1e-6
 # The only keys a blind verdict may carry. Anything else (prose, reasoning,
 # judge identity, self-reported confidence) is a schema violation.
 VERDICT_KEYS = frozenset({"score", "criteria", "defects", "note"})
+
+# Artifact keys the panel reads. They are shared with the ledger report script,
+# so they live here instead of being spelled as literals at every call site.
+JUDGE_SCORES_KEY = "judge_scores"
+ARTIFACT_ID_KEY = "artifact_id"
+
+
+class PanelVerdict(StrEnum):
+    """Gate shorthand derived from the pooled decision.
+
+    ``REVISE`` is a pass that still carries scrapes, so the coder revises
+    instead of shipping as-is.
+    """
+
+    APPROVE = "approve"
+    REVISE = "revise"
+    REJECT = "reject"
 
 
 @dataclass(frozen=True)
@@ -65,8 +83,8 @@ class PanelResult:
     otherwise, and ``None`` when the panel abstains (no usable verdict).
     ``criteria`` holds the pooled per-criterion scores, ``defects`` the union
     of the defect ids the judges named, and ``verdict`` the gate shorthand:
-    ``approve`` (pass, no defects), ``revise`` (pass with scrapes) or
-    ``reject``.
+    :class:`PanelVerdict` ``approve`` (pass, no defects), ``revise`` (pass
+    with scrapes) or ``reject``.
     """
 
     decision: bool | None
@@ -74,7 +92,7 @@ class PanelResult:
     n_judges: int
     criteria: dict[str, float] = field(default_factory=dict)
     defects: tuple[str, ...] = ()
-    verdict: str | None = None
+    verdict: PanelVerdict | None = None
 
 
 def clip_score(score: float) -> float:
@@ -111,7 +129,7 @@ def ledger_weight(
     half_life: float,
     z: float = Z_95,
 ) -> float:
-    """Judge weight from its verified ledger hit rate, T6.7 math.
+    """Judge weight from its verified ledger hit rate.
 
     The hit/miss counters are decayed by age (``0.5 ** (age / half_life)``)
     and the Wilson lower bound of the decayed hit rate becomes the weight.
@@ -216,11 +234,11 @@ def pool_panel(verdicts: list[tuple[JudgeVerdict, float]]) -> PanelResult:
 
     decision = pooled > 0.5
     if not decision:
-        verdict_word = "reject"
+        verdict_word = PanelVerdict.REJECT
     elif defects:
-        verdict_word = "revise"
+        verdict_word = PanelVerdict.REVISE
     else:
-        verdict_word = "approve"
+        verdict_word = PanelVerdict.APPROVE
     return PanelResult(
         decision=decision,
         score=pooled,
@@ -246,7 +264,11 @@ def pool_verdicts(verdicts: list[tuple[JudgeVerdict, float]]) -> PanelResult:
         if score is None or weight <= 0:
             return PanelResult(decision=None, score=None, n_judges=0)
         p = to_probability(weight * to_log_odds(score))
-        word = "reject" if p <= 0.5 else ("revise" if verdict.defects else "approve")
+        word = (
+            PanelVerdict.REJECT
+            if p <= 0.5
+            else (PanelVerdict.REVISE if verdict.defects else PanelVerdict.APPROVE)
+        )
         return PanelResult(
             decision=p > 0.5,
             score=p,
@@ -259,7 +281,19 @@ def pool_verdicts(verdicts: list[tuple[JudgeVerdict, float]]) -> PanelResult:
 
 
 def _criterion_scores(raw: object) -> dict[str, float]:
-    """Validate a ``criteria`` object: 1..N named scores in [0, 1]."""
+    """Normalise one judge's criterion scores to ``{criterion: 0..1}``.
+
+    Accepts a mapping of criterion to a bare score or to ``{score|value: n}``;
+    anything else (a list, a string, a missing key) contributes no score rather
+    than raising, because a judge may omit criteria it cannot assess.
+    """
+    """Validate a ``criteria`` object: 1..N named scores in [0, 1].
+
+    Expected shape: ``{"correctness": 0.8, "tests": 1.0}`` — a flat JSON
+    object with non-empty string names and finite numeric values. Raises
+    ``ValueError`` for any other shape, so a malformed verdict fails at parse
+    time instead of poisoning the pooled score.
+    """
     if not isinstance(raw, dict) or not raw:
         raise ValueError("verdict 'criteria' must be a non-empty JSON object")
     criteria: dict[str, float] = {}

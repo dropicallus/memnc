@@ -1,4 +1,4 @@
-"""M15: symmetric orchestration — owner routing and origin stamping."""
+"""symmetric orchestration — owner routing and origin stamping."""
 
 import asyncio
 

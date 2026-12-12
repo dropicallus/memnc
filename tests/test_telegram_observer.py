@@ -1,4 +1,4 @@
-"""T1 Telegram observer: pure-logic tests (no network, no NATS)."""
+"""Telegram observer: pure-logic tests (no network, no NATS)."""
 
 from __future__ import annotations
 

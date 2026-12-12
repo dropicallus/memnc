@@ -1,4 +1,4 @@
-"""Capacity profile per node:model: probation, Wilson promotion, demotion and decay (plan §6.5)."""
+"""Capacity profile per node:model: probation, Wilson promotion, demotion and decay."""
 
 import random
 
@@ -11,6 +11,7 @@ from memnc.capacity import (
     PROBATION_TRIALS,
     PROMOTE_LB,
     Phase,
+    Policy,
     Profile,
     choose_route,
     current,
@@ -26,7 +27,7 @@ from memnc.capacity import (
 
 def _run(profile, outcomes, now=0.0, half_life_s=DEFAULT_HALF_LIFE_S):
     for ok in outcomes:
-        profile = record(profile, ok, now, half_life_s)
+        profile = record(profile, ok, now, Policy(half_life_s=half_life_s))
     return profile
 
 
@@ -152,11 +153,11 @@ def test_promotion_requires_the_configurable_minimum_trial_count():
     # 15/20 clears the Wilson bound, but with min_trials above 20 the route
     # stays a candidate until enough (decayed) trials accumulated.
     p = Profile(route="r", seen=20, trials=20.0, successes=15.0, updated_at=0.0)
-    assert current(p, 0.0, min_trials=MIN_TRIALS).phase is Phase.PROVEN
-    assert current(p, 0.0, min_trials=30).phase is Phase.CANDIDATE
-    assert not in_roster(current(p, 0.0, min_trials=30))
+    assert current(p, 0.0, Policy(min_trials=MIN_TRIALS)).phase is Phase.PROVEN
+    assert current(p, 0.0, Policy(min_trials=30)).phase is Phase.CANDIDATE
+    assert not in_roster(current(p, 0.0, Policy(min_trials=30)))
     # record() honours the same knob.
-    blocked = record(p, True, 0.0, min_trials=30)
+    blocked = record(p, True, 0.0, Policy(min_trials=30))
     assert blocked.phase is Phase.CANDIDATE
 
 
@@ -190,7 +191,7 @@ def test_to_dict_profile_from_dict_round_trip():
 
 
 def test_profile_from_dict_legacy_file_loads_with_defaults():
-    # A pre-T6.7 file: only route/phase/seen present. Missing fields default.
+    # An older file: only route/phase/seen present. Missing fields default.
     legacy = {"route": "node-b:llama", "phase": "proven", "seen": 42}
     p = profile_from_dict(legacy)
     assert p.route == "node-b:llama"

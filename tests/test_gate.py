@@ -1,4 +1,4 @@
-"""T3: approval gate — FSM parking + human decide via mesh.control."""
+"""approval gate — FSM parking + human decide via mesh.control."""
 
 from __future__ import annotations
 

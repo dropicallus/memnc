@@ -6,6 +6,7 @@ import asyncio
 import json
 import logging
 import random
+import re
 import time
 from dataclasses import asdict
 from datetime import datetime
@@ -66,6 +67,9 @@ from .version import code_version
 
 log = logging.getLogger(__name__)
 
+# mesh.node.<node>.heartbeat, anchored: the node id is exactly one segment.
+_HEARTBEAT_SUBJECT = re.compile(r"^mesh\.node\.([^.]+)\.heartbeat$")
+
 
 def _diagnosis_as_issues(raw: list[dict]) -> list[CriticIssue]:
     """Turn the coder-run tool-cause record into blocker issues the critic
@@ -102,21 +106,21 @@ def now_iso_age_s(ts: str, now: float) -> float:
         return 0.0
 
 
-# M8: live router cadence + subject for published rankings.
+# live router cadence + subject for published rankings.
 ROUTER_INTERVAL = 10.0
 ROUTER_SUBJECT = "mesh.router.scores"
 
 
 def _route_rng() -> random.Random:
-    """T6.8: a fresh rng per routing decision; tests replace it to pin the draw."""
+    """a fresh rng per routing decision; tests replace it to pin the draw."""
     return random.Random()
 
 
 def _role_budget(settings: Settings, role: str) -> tuple[int, int]:
-    """Cold-start (steps, timeout_s) budget for one role (plan §7).
+    """Cold-start (steps, timeout_s) budget for one role.
 
     These fixed per-role budgets are the prior for the Thompson sampler and
-    the fallback budget for routes without evidence yet (T6.8).
+    the fallback budget for routes without evidence yet.
     """
     try:
         r = Role(role)
@@ -126,9 +130,9 @@ def _role_budget(settings: Settings, role: str) -> tuple[int, int]:
     return steps, settings.timeout_for(r)
 
 
-# --- T5: planner allocation over the health twin -----------------------------
+# --- planner allocation over the health twin -----------------------------
 
-# MM3 (E9 T9.9): view permission on the model-management twin. The twin is
+# view permission on the model-management twin. The twin is
 # read-only serving knowledge for the plan path: only the planner role holds
 # 'view' permission, so only the planner may read the twin and claim a node
 # for a model. Every other role is denied (deny-by-default).
@@ -149,7 +153,6 @@ def parse_planner_alloc(output: dict) -> dict | None:
     worker alloc gate consumes: {"model", "node"} | None. Malformed or
     absent structured output degrades to None (best effort) and is logged.
     """
-    log = logging.getLogger(__name__)
     raw = output.get("alloc") if isinstance(output, dict) else None
     if raw is None:
         return None
@@ -157,15 +160,14 @@ def parse_planner_alloc(output: dict) -> dict | None:
         try:
             raw = json.loads(raw)
         except json.JSONDecodeError:
-            log.warning("planner structured alloc is not valid JSON; ignoring")
-            return None
+            raw = None
     if not isinstance(raw, dict):
-        log.warning("planner structured alloc is not a JSON object; ignoring")
+        log.warning("planner structured alloc ignored", extra={"reason": "not_a_json_object"})
         return None
     model = raw.get("model")
     node = raw.get("node")
     if not isinstance(model, str) or not isinstance(node, str) or not model or not node:
-        log.warning("planner structured alloc missing model/node; ignoring")
+        log.warning("planner structured alloc ignored", extra={"reason": "missing_model_or_node"})
         return None
     return {"model": model, "node": node}
 
@@ -237,7 +239,7 @@ class Allocator:
         return self._claim(AllocResult(ok=True, model=model, node=node), task_id, size_mb)
 
     def serving_ok(self, model: str) -> bool:
-        """Serving-twin gate for model choice (Baustein 2, E9 T9.7-T9.9).
+        """Serving-twin gate for model choice.
 
         A candidate model is acceptable to the rotation/advisory only if a
         fresh node has it loaded, or (when we know its size) it fits into the
@@ -310,9 +312,9 @@ class Orchestrator:
         # last_action on a real transition. Remember the at_epoch we already
         # escalated per task so each stalled step warns exactly once.
         self._timeout_notified: dict[str, float] = {}
-        # MM3: structured-output allocation claims from the planner, per task.
+        # structured-output allocation claims from the planner, per task.
         self._planner_claims: dict[str, dict] = {}
-        # P5.1 lease by liveness: heartbeat time per worker identity
+        # Lease by liveness: heartbeat time per worker identity
         # (node_name, e.g. "node-a-coder"), which is exactly the part of
         # `claimed_by` before the colon.
         self._last_seen: dict[str, float] = {}
@@ -323,20 +325,20 @@ class Orchestrator:
         Path(self.settings.workspace_root).mkdir(parents=True, exist_ok=True)
         assert self.bus.nc is not None
         self._submit_sub = await self.bus.nc.subscribe(
-            # M15: wildcard — every orchestrator sees all submissions but only
+            # wildcard — every orchestrator sees all submissions but only
             # handles those addressed to its own node (target = last token).
             SUBJECT_SUBMIT_NODE.format(node="*"),
             cb=self._on_submit,
         )
-        # M10: queryable ledger — any granted agent can read the mesh state.
+        # queryable ledger — any granted agent can read the mesh state.
         self._ledger_sub = await self.bus.nc.subscribe(SUBJECT_LEDGER, cb=self._on_ledger)
         self._heartbeat_sub = await self.bus.nc.subscribe(
             SUBJECT_HEARTBEAT.format(node="*"), cb=self._on_heartbeat
         )
-        # T2: human intervention commands (submit/cancel/retry/stop_worker)
+        # human intervention commands (submit/cancel/retry/stop_worker)
         # from approved channels — grant-checked, then ledger-recorded.
         self._control_sub = await self.bus.nc.subscribe(SUBJECT_CONTROL, cb=self._on_control)
-        # T5: model-management twin + planner allocation server.
+        # model-management twin + planner allocation server.
         self._allocator = Allocator(twin_stale_s=self.settings.twin_stale_s)
         self._health_sub = await self.bus.nc.subscribe(SUBJECT_HEALTH_ALL, cb=self._on_health)
         self._alloc_sub = await self.bus.nc.subscribe(SUBJECT_ALLOC, cb=self._on_alloc)
@@ -377,19 +379,19 @@ class Orchestrator:
 
     # -- submission --------------------------------------------------------
     def _owns(self, snapshot: TaskSnapshot) -> bool:
-        """M15: only the origin node's orchestrator acts on a task.
+        """only the origin node's orchestrator acts on a task.
 
-        Snapshots created before M15 have an empty origin_node; those legacy
+        Snapshots created before origin_node existed have an empty value; those legacy
         tasks are handled only by the default orchestrator node.
         """
-        # Snapshots created before M15 have an empty origin_node; those
+        # Snapshots created before origin_node existed have an empty value; those
         # legacy tasks stay visible to every orchestrator (claim-guard in
         # bus.try_claim already prevents double-claiming).
         return snapshot.origin_node in ("", self.settings.node_name)
 
     async def _on_submit(self, message) -> None:
         try:
-            # M15: only the addressed node's orchestrator handles a
+            # only the addressed node's orchestrator handles a
             # submission; the others stay silent (no double task creation).
             # Legacy: the default orchestrator (node_name "orchestrator")
             # also accepts "node-a" (the default NODE_NAME in .env).
@@ -434,7 +436,7 @@ class Orchestrator:
         self, submission: TaskSubmission, source: str = "meshctl"
     ) -> TaskSnapshot:
         """Create the snapshot and start the pipeline (shared by submit paths)."""
-        # M11: recursion limit for agents-as-submitters.
+        # recursion limit for agents-as-submitters.
         if submission.depth >= self.settings.max_submit_depth:
             raise ValueError(
                 f"submission depth {submission.depth} >= "
@@ -472,9 +474,9 @@ class Orchestrator:
             gate=submission.gate,
             changes=submission.changes,
             acceptance=submission.acceptance,
-            # M14: worker-driven pipeline for claimable tasks
+            # worker-driven pipeline for claimable tasks
             next_role=("planner" if submission.claimable and self.settings.self_pipeline else ""),
-            # M15: the orchestrator that accepted the submission owns it.
+            # the orchestrator that accepted the submission owns it.
             origin_node=self.settings.node_name,
             state=TaskState.RECEIVED,
         )
@@ -486,7 +488,7 @@ class Orchestrator:
             extra={"task_id": snapshot.task_id, "task": submission.task[:200]},
         )
         if submission.claimable:
-            # M11: referee mode — the orchestrator does NOT dispatch.
+            # referee mode — the orchestrator does NOT dispatch.
             # The task waits in RECEIVED until an agent CAS-claims it
             # (bus.try_claim); _timeout_loop then dispatches claimed ones.
             await self.bus.emit_event(snapshot, "task.claimable", "waiting for claim")
@@ -496,7 +498,7 @@ class Orchestrator:
         await self._maybe_request_model(snapshot)
         return snapshot
 
-    # -- T5: health twin + planner allocation ---------------------------------
+    # -- health twin + planner allocation ---------------------------------
 
     async def _on_health(self, message) -> None:
         """Consume NodeHealth announces into the MODEL_MATRIX twin."""
@@ -522,7 +524,7 @@ class Orchestrator:
         result = self._allocator.select(request.model, request.task_id)
         await message.respond(result.model_dump_json().encode())
 
-    # -- T2: human intervention over approved channels -----------------------
+    # -- human intervention over approved channels -----------------------
 
     async def _on_control(self, message) -> None:
         """Grant-checked human commands: submit / cancel / retry / stop_worker /
@@ -578,7 +580,7 @@ class Orchestrator:
                 await self._maybe_request_model(snapshot)
                 await message.respond(json.dumps({"ok": True}).encode())
             elif cmd.action == "decide":
-                # T3 approval gate: approve/reject a parked task.
+                # approval gate: approve/reject a parked task.
                 snapshot = await self._human_task_op(cmd)
                 if not snapshot.needs_human:
                     raise ValueError(
@@ -635,7 +637,7 @@ class Orchestrator:
                     ).encode()
                 )
             elif cmd.action in ("pause_node", "resume_node"):
-                # T4: human pause — the node's claim loop stops pulling work
+                # human pause — the node's claim loop stops pulling work
                 # until resume (heartbeat refreshes keep the flag).
                 if not cmd.node.strip():
                     raise ValueError(f"{cmd.action} needs a node name")
@@ -655,7 +657,7 @@ class Orchestrator:
                     raise ValueError("stop_worker needs a node name")
                 # Withdraw every capability record on that node so it receives
                 # no further work; the process itself keeps running until the
-                # operator stops it on the host (plan §14.6 T2 scope note).
+                # operator stops it on the host.
                 caps = await self.bus.list_capabilities()
                 withdrawn = [cap.agent_id for cap in caps if cap.node == cmd.node.strip()]
                 for agent_id in sorted(set(withdrawn)):
@@ -694,11 +696,11 @@ class Orchestrator:
         await self.bus.put_snapshot(snapshot)
         return snapshot
 
-    # -- T7.5: model demand planning (plan §14.7) ----------------------------
+    # -- model demand planning ----------------------------
     async def _maybe_request_model(self, snapshot: TaskSnapshot) -> None:
         """Raise a human-gated ModelRequest when needs.model is unmet everywhere.
 
-        Loaded nowhere → "load" if some node has it on disk, else "pull" (T7).
+        Loaded nowhere → "load" if some node has it on disk, else "pull".
         One pending request per model, ever — no request spam on resubmits.
         Best effort: a failure here must never break submission.
         """
@@ -729,7 +731,7 @@ class Orchestrator:
         except Exception:  # noqa: BLE001 - model planning is best effort
             log.debug("model request planning failed", exc_info=True)
 
-    # -- M10: queryable ledger ----------------------------------------------
+    # -- queryable ledger ----------------------------------------------
     async def _on_ledger(self, message) -> None:
         """Answer mesh.ledger requests with the consolidated mesh state."""
         try:
@@ -741,7 +743,7 @@ class Orchestrator:
             except Exception:  # noqa: BLE001
                 pass
 
-    # -- M9 grant bootstrap --------------------------------------------------
+    # -- grant bootstrap --------------------------------------------------
     def _agent_silence(self, claimed_by: str, now: float) -> float | None:
         """Seconds since the claiming worker's last heartbeat (None = unseen).
 
@@ -766,20 +768,22 @@ class Orchestrator:
         """
         try:
             payload = Envelope.model_validate_json(message.data).payload or {}
-            # T11.2: the node id comes exclusively from the reply subject
+            # The node id comes exclusively from the reply subject
             # (mesh.node.<node>.heartbeat), never from the payload body, so a
-            # forged ``node`` field grants nothing. Parse from the subject.
+            # forged ``node`` field grants nothing. The pattern is anchored: an
+            # extra segment (a node id containing a dot) does not match instead
+            # of being silently truncated to its first part.
             subject = str(message.subject or "")
-            parts = subject.split(".")
-            node = parts[2] if len(parts) >= 4 and parts[0] == "mesh" and parts[1] == "node" else ""
+            match = _HEARTBEAT_SUBJECT.match(subject)
+            node = match.group(1) if match else ""
             if not node:
                 return
-            # M7: a node carrying a revocation tombstone skips grant
-            # bootstrapping entirely (same check as the bus roster gate).
+            # A node carrying a revocation tombstone skips grant bootstrapping
+            # entirely (same check as the bus roster gate).
             if await self.bus.revocation_of(node) is not None:
                 log.warning("skipping heartbeat grant bootstrap for revoked node %s", node)
                 return
-            # P5.1: liveness bookkeeping happens before the grant bootstrap so
+            # liveness bookkeeping happens before the grant bootstrap so
             # a heartbeat counts even when no grant pattern matches.
             self._last_seen[node] = time.time()
             patterns = [p for p in self.settings.grant_nodes.split(",") if p.strip()]
@@ -826,12 +830,12 @@ class Orchestrator:
         if snapshot.state in TERMINAL_STATES:
             log.info("ignoring result for terminal task", extra={"task_id": snapshot.task_id})
             return
-        if not self._owns(snapshot):  # M15: another node's orchestrator owns it
+        if not self._owns(snapshot):  # another node's orchestrator owns it
             return
-        if snapshot.needs_human:  # T3: parked at the approval gate
+        if snapshot.needs_human:  # parked at the approval gate
             log.info("ignoring result for parked task", extra={"task_id": snapshot.task_id})
             return
-        # M16 mesh-clarify: consult results from peers feed the clarify round
+        # mesh-clarify: consult results from peers feed the clarify round
         # and must not pass through the normal result handling.
         if envelope.payload and (envelope.payload.get("output") or {}).get("consult"):
             consult = envelope.payload["output"]["consult"]
@@ -839,7 +843,7 @@ class Orchestrator:
             return
         if envelope.id in snapshot.seen_result_ids:
             return
-        # M14: worker-driven pipeline — the claiming worker advances the
+        # worker-driven pipeline — the claiming worker advances the
         # snapshot itself; do not double-handle its results.
         if snapshot.next_role:
             return
@@ -870,7 +874,7 @@ class Orchestrator:
             return
         # 15.4.5 gap 3 + ship-gate V2: missing artifacts, thin stub files and
         # empty deliveries fail the step mechanically (results.artifact_gate).
-        # T4.9: a verified no-change result carries no new artifacts by design
+        # a verified no-change result carries no new artifacts by design
         # (HEAD already satisfies the step), so the ship gate must not read it
         # as an empty delivery.
         if envelope.role is Role.CODER and not payload.no_change:
@@ -882,11 +886,11 @@ class Orchestrator:
 
         snapshot.seen_result_ids.append(envelope.id)
         snapshot.seen_result_ids = snapshot.seen_result_ids[-50:]
-        # T4 (model-routing-visible): record which node:model ran this step.
+        # (model-routing-visible): record which node:model ran this step.
         if envelope.role is not None and payload.model:
             snapshot.route[envelope.role.value] = f"{envelope.node or '?'}:{payload.model}"
 
-        # T4.9: a DONE without a diff says why in the journal, so a silent
+        # a DONE without a diff says why in the journal, so a silent
         # "nothing changed" pass stays distinguishable from a lost result.
         event = Event(
             "result",
@@ -941,7 +945,7 @@ class Orchestrator:
                     ok=True,
                     approved=snapshot.critique.approved,
                 )
-            # M10 hive fan-out: a multi-step plan on a fanout task is split
+            # Fan-out: a multi-step plan on a fanout task is split
             # into independent subtasks; the parent waits and aggregates.
             # Guard: once a parent has emitted subtasks (last_action=fanout-wait)
             # it must NOT re-fanout on later replans/critiques — that would
@@ -967,7 +971,7 @@ class Orchestrator:
                     extra={"task_id": snapshot.task_id},
                 )
             if event.ok and event.type == "result":
-                # T5: stream the coder/critic debate as events + history so
+                # stream the coder/critic debate as events + history so
                 # the negotiation is readable live (Telegram observer) and
                 # replayable via /trace or `meshctl trace`.
                 await self._emit_debate(snapshot, envelope.role)
@@ -993,7 +997,7 @@ class Orchestrator:
             # re-dispatches the retry.
             await self._maybe_rotate_model(snapshot, envelope.role, payload, event.reason)
         await self._apply(snapshot, event)
-        if event.type == "ask":  # M16 mesh-clarify: consult peers first
+        if event.type == "ask":  # mesh-clarify: consult peers first
             await clarify.start(self.bus, self.settings, snapshot)
         if envelope.node:
             # visibility for meshctl tail: which node executed this stage
@@ -1002,7 +1006,7 @@ class Orchestrator:
     async def _record_capacity(
         self, envelope: Envelope, payload: ResultPayload, event: Event
     ) -> None:
-        """T6.8: one capacity outcome for the node:model route that ran this step.
+        """One capacity outcome for the node:model route that ran this step.
 
         A step is a success when the worker returned ok and the critic did not
         reject it. A clarifying question (ask) is neither, so it records nothing.
@@ -1016,12 +1020,14 @@ class Orchestrator:
         try:
             existing = await self.bus.get_capacity(route)
             profile = existing if existing is not None else capacity.new_profile(route, now)
-            await self.bus.record_capacity(route, capacity.record(profile, ok, now))
+            await self.bus.record_capacity(
+                route, capacity.record(profile, ok, now, self._capacity_policy())
+            )
         except Exception:  # noqa: BLE001 - capacity bookkeeping is best effort
             log.warning("capacity record failed", extra={"route": route}, exc_info=True)
 
     async def _emit_debate(self, snapshot: TaskSnapshot, role: Role) -> None:
-        """T5: delegate the debate stream to the shared bus helper."""
+        """delegate the debate stream to the shared bus helper."""
         from .bus import emit_debate
 
         await emit_debate(self.bus, snapshot, role)
@@ -1035,7 +1041,7 @@ class Orchestrator:
     ) -> None:
         if role is Role.PLANNER:
             snapshot.plan = PlannerOutput.model_validate(output)
-            # MM3: the planner's allocation is structured output — parse the
+            # the planner's allocation is structured output — parse the
             # {"model", "node"} object into the alloc claim format. Only the
             # planner holds twin 'view' permission, so only its claim counts;
             # malformed output degrades to no claim (best effort).
@@ -1238,7 +1244,7 @@ class Orchestrator:
                 "model.rotate",
                 f"no alternative for {role.value} (was {failed or 'unknown'}, {kind})",
             )
-            # Baustein 3 (E9 T9.10): the gate left nothing servable here, but
+            # Baustein 3: the gate left nothing servable here, but
             # roster alternatives exist. Ask a ModelManager (via its llauncher
             # MCP) to boot the best-ranked of them on some node, so the next
             # rotation finds a serving twin. Failsoft: missing intent channel
@@ -1291,7 +1297,18 @@ class Orchestrator:
             extra={"task_id": snapshot.task_id, "role": role.value, "from": failed, "to": pick},
         )
 
-    # -- T6.8: capacity-driven model choice ----------------------------------
+    # -- capacity-driven model choice ---------------------------------------
+    def _capacity_policy(self) -> capacity.Policy:
+        """Lifecycle thresholds for this process.
+
+        ``capacity.Policy.from_settings`` reads the ``capacity_*`` settings;
+        with capacity routing off the module defaults apply unchanged, so a
+        deploy that never opts in sees identical numbers.
+        """
+        if not self.settings.capacity_routing:
+            return capacity.DEFAULT_POLICY
+        return capacity.Policy.from_settings(self.settings)
+
     async def _capacity_model(
         self, role: str, *, exclude: str = "", proven_only: bool = False
     ) -> str | None:
@@ -1316,22 +1333,30 @@ class Orchestrator:
             return None
         profiles = {p.route: p for p in await self.bus.list_capacity()}
         now = time.time()
+        policy = self._capacity_policy()
         if proven_only:
             weighted = [
                 r
                 for r in routes
-                if r in profiles and capacity.in_roster(capacity.current(profiles[r], now))
+                if r in profiles
+                and capacity.in_roster(capacity.current(profiles[r], now, policy))
             ]
             if not weighted:
                 return None
         steps, timeout_s = _role_budget(self.settings, role)
+        prior = routing.role_prior(
+            steps,
+            timeout_s,
+            steps_per_unit=self.settings.routing_prior_steps_per_unit,
+            timeout_unit_s=self.settings.routing_prior_timeout_unit_s,
+        )
         route, _kind = routing.select_route(
-            profiles, routes, now, _route_rng(), prior=routing.role_prior(steps, timeout_s)
+            profiles, routes, now, _route_rng(), prior=prior, policy=policy
         )
         return route.partition(":")[2] if route else None
 
     async def _select_model(self, snapshot: TaskSnapshot, role: Role) -> None:
-        """T6.8: stamp a capacity-chosen model for the role before dispatch.
+        """stamp a capacity-chosen model for the role before dispatch.
 
         Skipped when something already pins the role (a human override, a
         rotation or an earlier selection) or the task requires a model. Only a
@@ -1355,7 +1380,7 @@ class Orchestrator:
         snapshot.record("model.select", f"{role.value}: {model} (capacity)")
 
     async def _route_budget_for_role(self, role: Role, model: str) -> routing.RouteBudget | None:
-        """T6.8: per-route step/timeout budget for the stamped model.
+        """Per-route step/timeout budget for the stamped model.
 
         The route's own successful runs set the budget (high end); without a
         profile the per-role cold-start budget is returned. Best effort: any
@@ -1372,7 +1397,13 @@ class Orchestrator:
         # A model may run on several nodes; use the richest evidence.
         best = max(matches, key=lambda p: p.trials)
         steps, timeout_s = _role_budget(self.settings, role.value)
-        return routing.route_budget(best, now, role_steps=steps, role_timeout_s=timeout_s)
+        return routing.route_budget(
+            best,
+            now,
+            role_steps=steps,
+            role_timeout_s=timeout_s,
+            policy=self._capacity_policy(),
+        )
 
     async def _apply(self, snapshot: TaskSnapshot, event: Event) -> None:
         result = transition(
@@ -1514,7 +1545,7 @@ class Orchestrator:
         )
 
     async def _park_task(self, snapshot: TaskSnapshot, reason: str, event: Event) -> None:
-        # T3 approval gate: park at CRITIQUE for a human decision.
+        # approval gate: park at CRITIQUE for a human decision.
         snapshot.needs_human = True
         snapshot.record("task.parked", reason)
         await self.bus.put_snapshot(snapshot)
@@ -1638,13 +1669,13 @@ class Orchestrator:
         route_budget = None
         if self.settings.capacity_routing:
             await self._select_model(snapshot, role)
-            # T6.8: per-route step/timeout budget from the capacity profile.
+            # Per-route step/timeout budget from the capacity profile.
             stamped = snapshot.model_overrides.get(role.value) or snapshot.model_override
             if stamped:
                 route_budget = await self._route_budget_for_role(role, stamped)
             if route_budget is not None:
                 timeout_s = route_budget.timeout_s
-        # T7/MM3: best-effort planner allocation — the planner's structured
+        # best-effort planner allocation — the planner's structured
         # output claim (parsed at intake) wins when present; otherwise fall
         # back to mesh.alloc.request. The claim keeps the {"model", "node"}
         # | None format the worker alloc gate consumes.
@@ -1703,9 +1734,9 @@ class Orchestrator:
                 "strategy": snapshot.routing_edge,
                 # 15.4.3: compact per-attempt checkpoint notes.
                 "attempt_journal": snapshot.attempt_journal,
-                # T7: planner allocation claim ({"model", "node"} | None).
+                # planner allocation claim ({"model", "node"} | None).
                 "alloc": alloc,
-                # T6.8: per-route step/timeout budget (None = role default).
+                # per-route step/timeout budget (None = role default).
                 "route_budget": asdict(route_budget) if route_budget else None,
             },
         )
@@ -1722,7 +1753,7 @@ class Orchestrator:
         await self.bus.publish_envelope(SUBJECT_CMD.format(role=role.value), command)
         await self.bus.emit_event(snapshot, "dispatch", f"{role.value} command {command.id}")
 
-    # -- T7: planner allocation client ---------------------------------------
+    # -- planner allocation client ---------------------------------------
 
     async def _alloc_for(self, model: str, task_id: str) -> dict | None:
         """Ask the allocator for a node for `model`; returns {model, node}."""
@@ -1737,7 +1768,7 @@ class Orchestrator:
             return {"model": model, "node": result["node"]}
         return None
 
-    # -- M10: fan-out (hive run_worker shape) -------------------------------
+    # -- fan-out (hive run_worker shape) -------------------------------
     async def _fanout(self, snapshot: TaskSnapshot) -> None:
         """Emit plan steps as independent subtasks on mesh.task.submit.
 
@@ -2063,7 +2094,7 @@ class Orchestrator:
                 log.exception("timeout reap failed", extra={"task_id": snapshot.task_id})
 
     async def _reap_stale_claims(self) -> None:
-        """P5.1 lease by liveness: free CAS claims whose worker is gone.
+        """Lease by liveness: free CAS claims whose worker is gone.
 
         Two triggers:
         * liveness — the claiming node has been silent for
@@ -2119,12 +2150,13 @@ class Orchestrator:
                 extra={"task_id": reaped.task_id, "reaps": reaped.reaps},
             )
             return
-        # T4.8 (plan §6.4): a task reaped for requeue more than once is stuck
-        # work, not a transient failure. With stuck escalation enabled, route
-        # it through the review ladder (ledger event + ask/consult parking)
-        # instead of requeueing it silently. Off by default: the requeue stays
-        # exactly as before.
-        if self.settings.stuck_escalation and reaped.reaps >= 2:
+        # A task reaped for requeue more than ``reap_escalation_after`` times
+        # is stuck work, not a transient failure. With stuck escalation
+        # enabled, route it through the review ladder (ledger event +
+        # ask/consult parking) instead of requeueing it silently. Off by
+        # default: the requeue stays exactly as before.
+        reap_threshold = self.settings.reap_escalation_after
+        if self.settings.stuck_escalation and reaped.reaps >= reap_threshold:
             await escalation.escalate_stuck(
                 self.bus,
                 reaped,
@@ -2247,7 +2279,7 @@ class Orchestrator:
                 log.exception("orphan reap failed", extra={"task_id": listed.task_id})
 
     async def _dispatch_claimed(self) -> None:
-        """M11 referee: dispatch claimable tasks that have been CAS-claimed.
+        """Referee: dispatch claimable tasks that have been CAS-claimed.
 
         Agents claim via bus.try_claim (CAS on the KV entry). The orchestrator
         does not assign — it only validates a claim and starts the pipeline.
@@ -2261,7 +2293,7 @@ class Orchestrator:
                     and snapshot.claimable
                     and snapshot.claimed_by
                     and not snapshot.last_action
-                    and not snapshot.next_role  # M14: worker-driven, not ours
+                    and not snapshot.next_role  # worker-driven, not ours
                 ):
                     log.info(
                         "claim accepted",
@@ -2270,7 +2302,7 @@ class Orchestrator:
                             "claimed_by": snapshot.claimed_by,
                         },
                     )
-                    # M8: attribution is written by bus.try_claim at CAS win.
+                    # attribution is written by bus.try_claim at CAS win.
                     snapshot.record("task.claimed", snapshot.claimed_by)
                     await self.bus.put_snapshot(snapshot)
                     await self._apply(snapshot, Event("start"))
@@ -2333,9 +2365,9 @@ class Orchestrator:
                 )
 
     async def _router_loop(self) -> None:
-        """M8: live utility router over NATS.
+        """live utility router over NATS.
 
-        Every ROUTER_INTERVAL: build the Candidate list from the T6 roster
+        Every ROUTER_INTERVAL: build the Candidate list from the roster
         (presence) + trust ledger, score it with the SwarmHarness scorer
         and publish the ranking on ROUTER_SUBJECT. LLM-free (DEALS-style):
         routing evidence comes from presence + trust metadata only.

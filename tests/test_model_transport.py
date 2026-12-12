@@ -1,4 +1,4 @@
-"""T6: model transport roundtrip against a real NATS (integration).
+"""model transport roundtrip against a real NATS (integration).
 
 Enabled only when MEMNC_TEST_NATS is set (see tests/test_integration.py
 for how to run a throwaway container).

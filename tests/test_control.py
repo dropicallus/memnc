@@ -1,4 +1,4 @@
-"""T2: human intervention via mesh.control — grant gate, submit/cancel/retry/stop."""
+"""human intervention via mesh.control — grant gate, submit/cancel/retry/stop."""
 
 from __future__ import annotations
 

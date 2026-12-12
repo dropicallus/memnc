@@ -1,4 +1,4 @@
-"""T4: human pause/resume of nodes via mesh.control."""
+"""human pause/resume of nodes via mesh.control."""
 
 from __future__ import annotations
 

@@ -150,7 +150,7 @@ def test_gate_refuses_empty_delivery(tmp_path) -> None:
 
 
 def test_gate_lets_verified_no_change_through(tmp_path) -> None:
-    """T4.9: a no-change DONE has no new artifacts by design - proof came
+    """a no-change DONE has no new artifacts by design - proof came
     from the acceptance criteria on HEAD, so the ship gate must not fire."""
     snap = _coding_snapshot("t-ship-8")
     _run_gate(

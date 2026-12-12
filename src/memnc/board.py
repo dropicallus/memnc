@@ -1,6 +1,6 @@
 """Roadmap board: parse the plan rows, render the short board, change a task's state.
 
-The epic rows (## E1–E11) of docs/roadmap.md are the source of truth. The board
+The epic rows (## headings) of docs/roadmap.md are the source of truth. The board
 block at the top of the roadmap is generated from them. States follow the A2A task
 lifecycle (v1.0, TASK_STATE_*) where one exists. DEFERRED has no A2A equivalent:
 the task is kept but not scheduled.
@@ -14,7 +14,7 @@ from pathlib import Path
 ROADMAP = Path(__file__).resolve().parents[2] / "docs" / "roadmap.md"
 START = "<!-- board:start -->"
 END = "<!-- board:end -->"
-PLAN = re.compile(r"^## E\d")  # the plan section (## E1..) starts here; the log lives elsewhere
+PLAN = re.compile(r"^## E\d")  # the plan section (## headings) starts here; the log lives elsewhere
 
 GLYPH_TO_STATE = {"☐": "SUBMITTED", "🟡": "WORKING", "✅": "COMPLETED", "🗑": "CANCELED", "⏸": "DEFERRED"}
 STATE_TO_GLYPH = {state: glyph for glyph, state in GLYPH_TO_STATE.items()}
@@ -35,7 +35,7 @@ def _plan_split(text: str) -> tuple[str, str]:
 
 
 def _part_one(text: str) -> str:
-    """The plan section (## E1 .. end of file)."""
+    """The plan section (## headings .. end of file)."""
     return _plan_split(text)[1]
 
 

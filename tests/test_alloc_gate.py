@@ -1,4 +1,4 @@
-"""T7: worker refuses commands allocated to another node (naks)."""
+"""worker refuses commands allocated to another node (naks)."""
 
 from __future__ import annotations
 

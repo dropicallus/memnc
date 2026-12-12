@@ -51,7 +51,7 @@ def test_is_bare_ref_recognises_backlog_and_mesh_ids():
 
 def test_reference_follows_to_roadmap_row():
     store = FakeStore({"b-d82a4399": _entry("[T5.2] Worktree sandboxing", "p")})
-    roadmap = _roadmap("| T5.2 | Worktree sandboxing | ☐ | **P1** · roadmap §14.10 |\n")
+    roadmap = _roadmap("| T5.2 | Worktree sandboxing | ☐ | **P1** ·  |\n")
     resolved = _resolve(store, "b-d82a4399", "b-d82a4399", roadmap)
     assert resolved is not None
     title, prompt = resolved

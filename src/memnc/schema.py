@@ -53,11 +53,11 @@ class TaskState(StrEnum):
 TERMINAL_STATES = {TaskState.DONE, TaskState.FAILED, TaskState.CANCELLED}
 
 SUBJECT_SUBMIT = "mesh.task.submit"
-# M15: owner-routed submissions — each orchestrator only handles submissions
+# owner-routed submissions — each orchestrator only handles submissions
 # addressed to its own node, so two symmetric orchestrators never double-handle.
 SUBJECT_SUBMIT_NODE = "mesh.task.submit.{node}"
 SUBJECT_EVENTS = "mesh.task.{task_id}.events"
-# P5.1: a reaped claim announces itself on its own subject so any worker (and
+# a reaped claim announces itself on its own subject so any worker (and
 # the ledger tail) sees the requeue without replaying the event stream.
 SUBJECT_REQUEUE = "mesh.task.{task_id}.requeue"
 SUBJECT_CMD = "mesh.agent.{role}.cmd"
@@ -67,12 +67,12 @@ SUBJECT_AUCTION = "mesh.auction.{task_id}.{step_id}"
 SUBJECT_BID = "mesh.bid.{task_id}.{step_id}"
 SUBJECT_HEARTBEAT = "mesh.node.{node}.heartbeat"
 SUBJECT_DLQ = "mesh.dlq"
-# T3: per-node health announce; twin aggregates these into MODEL_MATRIX.
+# per-node health announce; twin aggregates these into MODEL_MATRIX.
 SUBJECT_HEALTH = "mesh.node.health.{node}"
 SUBJECT_HEALTH_ALL = "mesh.node.health.*"
-# T5: planner asks for a node for one model (core request/reply).
+# planner asks for a node for one model (core request/reply).
 SUBJECT_ALLOC = "mesh.alloc.request"
-# --- M10: queryable mesh ledger (hive tracker, plan §0.5 D5) ---
+# --- queryable mesh ledger (hive tracker) ---
 # Core-NATS request/reply, intentionally NOT covered by the JetStream stream
 # (same reason as mesh.task.submit: a stream-covered request would be answered
 # with the JS PubAck instead of the handler's reply). Any granted agent can
@@ -80,7 +80,7 @@ SUBJECT_ALLOC = "mesh.alloc.request"
 # when no orchestrator is answering.
 SUBJECT_LEDGER = "mesh.ledger"
 
-# --- M7: heterogeneous capability registry ---
+# --- heterogeneous capability registry ---
 # External agents (Hermes/pi/Claude Code) advertise what they can do into a
 # TTL KV bucket so the mesh can route by capability instead of fixed role.
 SUBJECT_CAP_REGISTER = "mesh.registry.register"
@@ -89,7 +89,7 @@ SUBJECT_AGENT_WORK = "mesh.agent.work"
 # Registry KV bucket lives next to the workflow_state bucket (see bus.py).
 REGISTRY_BUCKET = "registry"
 
-# T6: node roster — one live NodeInfo per node in a TTL KV bucket. TTL gives
+# node roster — one live NodeInfo per node in a TTL KV bucket. TTL gives
 # presence: a node that stops heartbeating falls out of the roster on its own.
 ROSTER_BUCKET = "roster"
 ROSTER_KEY = "roster.{node_id}"
@@ -99,22 +99,22 @@ ROSTER_TTL = 60  # seconds; worker heartbeats refresh every ~20s
 # so the same TTL lifecycle applies.
 INSTANCE_KEY = "instance.{instance_id}"
 
-# --- T7.5: model demand planning (plan §14.7) -------------------------------
+# --- model demand planning -------------------------------------
 # When a task's needs.model is loaded nowhere but present on a node's local
 # disk (Ollama blob store), the orchestrator raises a ModelRequest. A human
 # approves it (meshctl approve, later the Telegram gate) and the owning node
 # loads the model from disk — no network download. If no node has it on disk
-# either, the request falls back to a "pull" proposal (T7 path).
+# either, the request falls back to a "pull" proposal.
 SUBJECT_MODEL_DECISION = "mesh.model.decision"
 SUBJECT_MODEL_INTENT = "mesh.model.intent"  # plain NATS core: mesh states demand, node executes
-# Roadmap E9: twin collected by the orchestrator; request/reply resource view.
+# twin collected by the orchestrator; request/reply resource view.
 SUBJECT_RESOURCES_VIEW = "mesh.resources.view"
 MODEL_REQUESTS_BUCKET = "model_requests"
 MODEL_REQUEST_KEY = "mreq.{request_id}"
 
-# T7: per-model reputation from critic verdicts (hard numbers only).
+# per-model reputation from critic verdicts (hard numbers only).
 REPUTATION_KEY = "model_rep.{model}"
-# T6.8: capacity profile per node:model route (plan §6.5).
+# capacity profile per node:model route.
 CAPACITY_PREFIX = "capacity."
 
 # Learned per-model+role execution budget. The key is partitioned by model so
@@ -150,7 +150,7 @@ def capacity_key(route: str) -> str:
     return CAPACITY_PREFIX + re.sub(r"[^A-Za-z0-9_=.-]", "_", route)
 
 
-# T2: human intervention over an approved channel (Telegram observer). The
+# human intervention over an approved channel (Telegram observer). The
 # orchestrator is the only subscriber; every command carries the acting
 # agent_id and is granted-checked (deny-by-default, acl.check_registry_write)
 # before it touches the mesh. Response is request-reply JSON.
@@ -163,7 +163,7 @@ SUBJECT_SHUTDOWN = "mesh.shutdown"
 
 
 class ControlCommand(BaseModel):
-    """T2: one human intervention command, issued via an approved channel."""
+    """one human intervention command, issued via an approved channel."""
 
     action: Literal[
         "submit",
@@ -176,7 +176,7 @@ class ControlCommand(BaseModel):
         "resume_node",
         "shutdown",
     ]
-    agent_id: str  # who acts — grant-checked against the M9 registry
+    agent_id: str  # who acts — grant-checked against the grant registry
     task: str = ""  # submit only
     task_id: str = ""  # cancel / retry / decide / answer only
     node: str = ""  # stop_worker / pause_node / resume_node only
@@ -192,7 +192,7 @@ class ControlCommand(BaseModel):
 
 
 class TaskNeeds(BaseModel):
-    """T6: capability constraints a node must satisfy to claim a task."""
+    """capability constraints a node must satisfy to claim a task."""
 
     vram_gb: float = 0.0  # 0 = no VRAM requirement
     model: str = ""  # exact model name ("" = any)
@@ -200,15 +200,15 @@ class TaskNeeds(BaseModel):
 
 
 class NodeInfo(BaseModel):
-    """T6: a node's advertised capabilities (refreshed by its workers)."""
+    """a node's advertised capabilities (refreshed by its workers)."""
 
     node_id: str
     version: str = "dev"
     roles: list[str] = Field(default_factory=list)
     models: list[str] = Field(default_factory=list)
-    disk_models: list[str] = Field(default_factory=list)  # T7.5: loadable, not loaded
+    disk_models: list[str] = Field(default_factory=list)  # loadable, not loaded
     vram_gb: float = 0.0
-    # T2 live numbers (vram_probe): measured, not configured. vram_free_mb is
+    # live numbers (vram_probe): measured, not configured. vram_free_mb is
     # the conservative value the twin allocates against; loaded_models is the
     # /api/ps truth of what is really resident in VRAM.
     vram_free_mb: float = 0.0
@@ -219,7 +219,7 @@ class NodeInfo(BaseModel):
     # stays possible via TaskSubmission.harness).
     harness: str = ""
     load: float = 0.0
-    paused: bool = False  # T4: human pause — claim loop skips this node
+    paused: bool = False  # human pause — claim loop skips this node
     # 14.14: liveness is not readiness. A worker process can heartbeat while
     # its inference backend is down; such a node must neither claim nor be
     # routed to. healthy is the worker's own probe of its model endpoint.
@@ -250,7 +250,7 @@ class NodeInfo(BaseModel):
             loaded_models=sorted(set(self.loaded_models) | set(other.loaded_models)),
             gpu=self.gpu or other.gpu,
             load=max(self.load, other.load),
-            # T4: a pause must survive heartbeat refreshes; only resume_node
+            # a pause must survive heartbeat refreshes; only resume_node
             # (or the node's own restart) clears it again.
             paused=self.paused or other.paused,
             # 14.14: one dead instance makes the host unready for dispatch.
@@ -283,7 +283,7 @@ class InstanceInfo(BaseModel):
 
 
 def satisfies(needs: TaskNeeds | None, node: NodeInfo | None, role: str) -> bool:
-    """Pure claim-gate predicate for T6.
+    """Pure claim-gate predicate for the roster.
 
     A task without needs is unconstrained. A task WITH needs is fail-closed:
     no live roster entry for the claiming node means the claim is denied.
@@ -307,7 +307,7 @@ def satisfies(needs: TaskNeeds | None, node: NodeInfo | None, role: str) -> bool
 
 
 class ModelRequest(BaseModel):
-    """T7.5: a human-gated proposal to make a model available for a task."""
+    """a human-gated proposal to make a model available for a task."""
 
     request_id: str
     model: str
@@ -315,7 +315,7 @@ class ModelRequest(BaseModel):
     action: Literal["load", "pull", "retire"] = "load"
     status: Literal["pending", "approved", "rejected"] = "pending"
     nodes_disk: list[str] = Field(default_factory=list)  # nodes holding it on disk
-    reason: str = ""  # T7: human-readable why (pull request / retirement proposal)
+    reason: str = ""  # human-readable why (pull request / retirement proposal)
     created_at: str = Field(default_factory=now_iso)
     decided_by: str = ""
     decided_at: str = ""
@@ -325,7 +325,7 @@ class ModelRequest(BaseModel):
 
 
 class ModelReputation(BaseModel):
-    """T7: per-model reputation, written from critic verdicts only.
+    """per-model reputation, written from critic verdicts only.
 
     Hard numbers, no narratives: consecutive_rejections >= threshold makes a
     model eligible for a retirement proposal (human-gated).
@@ -337,25 +337,25 @@ class ModelReputation(BaseModel):
     consecutive_rejections: int = 0
     retired: bool = False
     updated_at: str = Field(default_factory=now_iso)
-    # Feedback loop (roadmap #3): when a verdict is rejected, both the coder
+    # Feedback loop: when a verdict is rejected, both the coder
     # model and *this* model (the critic that produced the verdict) get a
     # penalty. ``unreliable`` counts how often a critic's verdicts were
     # themselves judged wrong (e.g. rejected by a stronger judge / discuss
     # disagree), and ``critic_streak`` is its current consecutive-fail run.
     unreliable: int = 0
     critic_streak: int = 0
-    # T3.13 evidence-delta bookkeeping: only observable evidence (a new
+    # evidence-delta bookkeeping: only observable evidence (a new
     # failing check, a new defect id, a changed diff hunk) moves these.
     # Agreement, approval and critic scores never count as evidence.
     fruitless_rounds: int = 0
     last_evidence_round: int = 0
-    # Last outcome applied for the adaptive budget (roadmap #1): the raw
+    # Last outcome applied for the adaptive budget: the raw
     # outcome name (success | timeout | step_limit) this model last observed.
     critic_rejects: int = 0
 
 
 def should_propose_retirement(rep: ModelReputation, threshold: int) -> bool:
-    """Pure T7 rule: is this model due for a retirement proposal?"""
+    """is this model due for a retirement proposal?"""
     return threshold > 0 and rep.consecutive_rejections >= threshold and not rep.retired
 
 
@@ -370,7 +370,7 @@ def should_separate_critic(rep: ModelReputation, threshold: int) -> bool:
     return threshold > 0 and rep.critic_streak >= threshold and not rep.retired
 
 
-# T3.13: debates stop on evidence delta, never on agreement. A round that
+# debates stop on evidence delta, never on agreement. A round that
 # produced no new verifiable evidence is fruitless; after
 # DEBATE_FRUITLESS_LIMIT consecutive fruitless rounds the debate stops.
 # Agreement is anti-correlated with correctness (Cost of Consensus), so it
@@ -380,7 +380,7 @@ DEBATE_FRUITLESS_LIMIT = 2
 
 @dataclass(frozen=True)
 class EvidenceDelta:
-    """T3.13: observable signals from one debate round.
+    """observable signals from one debate round.
 
     Booleans only, no text and no scores — these are facts about checks,
     defect ids and diffs, never about what a model *said*. Approval,
@@ -398,7 +398,7 @@ class EvidenceDelta:
 
 
 def should_stop(rounds: int, delta: EvidenceDelta, cap: int, budget: int) -> bool:
-    """Pure T3.13 rule: should a debate stop?
+    """should a debate stop?
 
     ``rounds`` counts the rounds since the last new verifiable evidence
     (the fruitless counter). Stop when:
@@ -418,7 +418,7 @@ def should_stop(rounds: int, delta: EvidenceDelta, cap: int, budget: int) -> boo
     return not delta.has_evidence and rounds >= DEBATE_FRUITLESS_LIMIT
 
 
-# T3.13 ledger trigger names: the single ``debate.stop`` event names exactly
+# ledger trigger names: the single ``debate.stop`` event names exactly
 # one cause. Budget and cap win over the evidence rule when both apply.
 STOP_TRIGGER_EVIDENCE = "evidence_delta_zero"
 STOP_TRIGGER_BUDGET = "budget"
@@ -428,7 +428,7 @@ STOP_TRIGGER_CAP = "cap"
 def stop_trigger(
     rounds: int, delta: EvidenceDelta, cap: int, budget: int
 ) -> str | None:
-    """T3.13: the ``debate.stop`` trigger for a stopping decision, else None.
+    """the ``debate.stop`` trigger for a stopping decision, else None.
 
     Mirrors :func:`should_stop`: returns ``STOP_TRIGGER_BUDGET`` when the
     budget is exhausted, ``STOP_TRIGGER_CAP`` when the fruitless counter
@@ -448,12 +448,12 @@ def stop_trigger(
 def plan_model_request(
     needs: TaskNeeds | None, nodes: list[NodeInfo], task_id: str = ""
 ) -> ModelRequest | None:
-    """Pure T7.5 planner: decide whether a model request must be raised.
+    """Pure planner: decide whether a model request must be raised.
 
     Returns None when nothing is needed: no model constraint, or the model is
     already loaded on some live node (the claim market serves the task).
     Otherwise the request proposes "load" (model on some node's disk) or
-    "pull" (nowhere on disk — T7 download path).
+    "pull" (nowhere on disk).
     """
     if needs is None or not needs.model:
         return None
@@ -470,7 +470,7 @@ def plan_model_request(
 
 
 def model_pull_allowed(model: str, patterns: list[str]) -> bool:
-    """T7: is `model` covered by the pull whitelist?
+    """is `model` covered by the pull whitelist?
 
     fnmatch patterns ("qwen*", "gemma-4-31b"); an empty whitelist closes the
     pull path entirely (approved pull decisions are then refused).
@@ -479,7 +479,7 @@ def model_pull_allowed(model: str, patterns: list[str]) -> bool:
 
 
 # Capability key layout inside the registry KV:
-#   registry.<agent_id>.<skill>  ->  Capability JSON, expires by bucket TTL.
+# registry.<agent_id>.<skill>  ->  Capability JSON, expires by bucket TTL.
 CAPABILITY_KEY = "registry.{agent_id}.{skill}"
 
 # Which role prompt a worker uses when it wins a step for a given skill.
@@ -495,7 +495,7 @@ def role_for_skill(skill: str) -> Role:
     return SKILL_ROLES.get(skill, Role.CODER)
 
 
-# --- M8: trust ledger ---
+# --- trust ledger ---
 TRUST_BUCKET = "mesh_trust"
 TRUST_DEFAULT = 1.0
 TRUST_MIN = 0.0
@@ -505,7 +505,7 @@ TRUST_DECAY = 0.95
 
 
 class TrustEntry(BaseModel):
-    """M8: A record in the trust ledger for an agent."""
+    """A record in the trust ledger for an agent."""
 
     subject: str
     rating: str
@@ -514,7 +514,7 @@ class TrustEntry(BaseModel):
     attribution: list[str] = Field(default_factory=list)
 
 
-# --- M9: identity, ACLs, capability gate ---
+# --- identity, ACLs, capability gate ---
 # Grants live in their own KV bucket (no TTL entry per record: expiry is a
 # field on the record, checked by acl.check_registry_write, so revocation is
 # a write, not a TTL race).
@@ -535,7 +535,7 @@ class GrantLevel(StrEnum):
 
 
 class GrantRecord(BaseModel):
-    """M9: an orchestrator-issued capability grant for one agent."""
+    """an orchestrator-issued capability grant for one agent."""
 
     agent_id: str
     level: GrantLevel = GrantLevel.CHAIN
@@ -557,6 +557,8 @@ class Envelope(BaseModel):
     v: int = 1
     id: str = Field(default_factory=new_id)
     task_id: str
+    # Opaque runtime id, not an enum: minted per task by ``new_id()`` and carried
+    # through every message. Only emptiness is rejected.
     trace_id: str
     correlation_id: str | None = None
     kind: Kind
@@ -652,7 +654,7 @@ class WorkerProfile(BaseModel):
 
 
 class Capability(BaseModel):
-    """M7: a skill an external agent advertises into the capability registry.
+    """a skill an external agent advertises into the capability registry.
 
     Unlike ``WorkerProfile`` (native mesh worker bidding in the auction), a
     ``Capability`` is a static, TTL-expiring declaration of what a
@@ -827,7 +829,7 @@ class ResultPayload(BaseModel):
     # Lets the orchestrator refuse thin stub files mechanically, without
     # trusting the coder narrative.
     artifact_lines: dict[str, int] = Field(default_factory=dict)
-    # T4 (model-routing-visible): the model the worker actually ran, so the
+    # (model-routing-visible): the model the worker actually ran, so the
     # orchestrator can record node:model per role on the task snapshot.
     model: str | None = None
     # Slice A (fallback-by-rotation): hard model fault marker — "model" means
@@ -835,7 +837,7 @@ class ResultPayload(BaseModel):
     # budget failure). Lets the self-pipeline recycle the claim instead of
     # failing the task terminal. "" = no model fault.
     fault: str = ""
-    # T4.9: a step can finish DONE without a diff when the state on HEAD
+    # a step can finish DONE without a diff when the state on HEAD
     # already satisfies it (retried step, or acceptance criteria already hold).
     # Non-empty = why: "already-present" (returned bytes are identical to HEAD)
     # or "acceptance-satisfied" (the plan's criteria pass on HEAD). Empty = the
@@ -844,14 +846,14 @@ class ResultPayload(BaseModel):
 
 
 class ConsultRequest(BaseModel):
-    """M16 mesh-clarify: a parked agent's question, sent to its peers."""
+    """mesh-clarify: a parked agent's question, sent to its peers."""
 
     question: str
     from_role: str
 
 
 class ConsultAnswer(BaseModel):
-    """M16 mesh-clarify: one peer's reply — an answer or a decline."""
+    """mesh-clarify: one peer's reply — an answer or a decline."""
 
     answer: str = ""
     cannot_answer: str = ""
@@ -875,21 +877,21 @@ class TaskSubmission(BaseModel):
     task: str = Field(max_length=MAX_TASK_CHARS)
     context: str = Field(default="", max_length=MAX_CONTEXT_CHARS)
     max_revisions: int | None = Field(default=None, ge=0, le=MAX_REVISIONS_CEILING)
-    # M10 fan-out: the orchestrator decomposes the planner's multi-step plan
+    # fan-out: the orchestrator decomposes the planner's multi-step plan
     # into independent subtasks on mesh.task.submit and returns immediately.
     fanout: bool = False
-    # M11: agents-as-submitters recursion depth. depth 0 = human/meshctl top
+    # agents-as-submitters recursion depth. depth 0 = human/meshctl top
     # task; an agent re-submitting from inside a task passes depth+1, and the
     # orchestrator rejects anything at or above Settings.max_submit_depth.
     depth: int = Field(default=0, ge=0, le=MAX_SUBMIT_DEPTH_CEILING)
-    # M11 ledger-based self-claiming: claimable tasks are NOT dispatched by
+    # Ledger-based self-claiming: claimable tasks are NOT dispatched by
     # the orchestrator. They sit in RECEIVED until an agent CAS-claims them
     # (bus.try_claim); the orchestrator only referees the claim.
     claimable: bool = False
-    # T6 resource-aware claim: capability constraints a claiming node must
+    # resource-aware claim: capability constraints a claiming node must
     # satisfy (see satisfies() below). None = unconstrained (legacy tasks).
     needs: TaskNeeds | None = None
-    # T3 human approval gate carried over from the submission.
+    # human approval gate carried over from the submission.
     gate: Literal["always", "fail", "never"] = "never"
     # Weak->strong routing: when set, workers on other nodes nak the command
     # (skip it) so only this node's worker picks it up. "" = any node.
@@ -898,9 +900,9 @@ class TaskSubmission(BaseModel):
     # this task's coder role ("" = fall back to the node default).
     harness: str = ""
     # Declared by the planner before the work starts (fan-out: per step):
-    #   changes — the task must write files (False = read-only, no worktree
-    #             round-trip, no merge); None = unknown, behave like today.
-    #   acceptance — machine-checkable criteria the merged tree must satisfy.
+    # changes — the task must write files (False = read-only, no worktree
+    # round-trip, no merge); None = unknown, behave like today.
+    # acceptance — machine-checkable criteria the merged tree must satisfy.
     changes: bool | None = None
     acceptance: str = Field(default="", max_length=MAX_CONTEXT_CHARS)
 
@@ -931,11 +933,11 @@ class TaskSnapshot(BaseModel):
     revisions: int = 0
     max_revisions: int = 3
     self_assign: bool = False
-    # M10 fan-out: parent task that spawned subtasks and aggregates them.
+    # fan-out: parent task that spawned subtasks and aggregates them.
     fanout: bool = False
     subtasks: dict[str, str] = Field(default_factory=dict)  # subtask_id -> step id
     parent_task_id: str = ""
-    # M11: recursion depth (mirrors TaskSubmission.depth) + self-claiming.
+    # recursion depth (mirrors TaskSubmission.depth) + self-claiming.
     depth: int = 0
     claimable: bool = False
     claimed_by: str = ""  # agent that CAS-claimed this task ("" = unclaimed)
@@ -943,16 +945,16 @@ class TaskSnapshot(BaseModel):
     # Drives the orchestrator's stale-claim reaper: a claim whose worker died
     # (restart, crash) must not orphan the task forever.
     claimed_at_epoch: float = 0.0
-    # P5.1: number of times a dead claim was released and the task requeued.
+    # number of times a dead claim was released and the task requeued.
     # Separate from `attempt` on purpose: an infra death must not burn the
     # model's attempt budget (weak->strong routing keys off attempt).
     reaps: int = 0
-    # M14: when set, the task pipeline is worker-driven — only this role may
+    # when set, the task pipeline is worker-driven — only this role may
     # claim it and the finishing worker advances the snapshot itself.
     next_role: str = ""
-    # M15: node whose orchestrator owns this task (submit routing + reaping).
+    # node whose orchestrator owns this task (submit routing + reaping).
     origin_node: str = ""
-    # T6: carried over from TaskSubmission so the claim gate sees the needs.
+    # carried over from TaskSubmission so the claim gate sees the needs.
     needs: TaskNeeds | None = None
     # Weak->strong routing: carried over from TaskSubmission.prefer_node.
     prefer_node: str = ""
@@ -973,7 +975,7 @@ class TaskSnapshot(BaseModel):
     # model_override so a rotated coder does not leak into the next planner
     # hop; a human retry intent keeps winning (rotation never overwrites it).
     model_overrides: dict[str, str] = Field(default_factory=dict)
-    # T6.8: roles whose model_overrides entry was chosen by capacity routing
+    # roles whose model_overrides entry was chosen by capacity routing
     # (not by a human or a rotation). A failure on such an entry may rotate it.
     selected_roles: list[str] = Field(default_factory=list)
     # 14.15.10 selection consumption: strategy edge the orchestrator picked
@@ -982,19 +984,19 @@ class TaskSnapshot(BaseModel):
     # step, recorded from the worker's result payloads. Shows which model
     # actually handled each pipeline stage.
     route: dict[str, str] = Field(default_factory=dict)
-    # T3 human approval gate: when the critic's verdict should park the task
+    # human approval gate: when the critic's verdict should park the task
     # for a human decision instead of auto-advancing.
-    #   always — every critique verdict parks the task
-    #   fail   — only a rejection parks it (instead of auto-revise)
-    #   never  — fully automatic (legacy behavior, default)
+    # always — every critique verdict parks the task
+    # fail   — only a rejection parks it (instead of auto-revise)
+    # never  — fully automatic (legacy behavior, default)
     gate: Literal["always", "fail", "never"] = "never"
-    # T3: set while the task sits parked at the CRITIQUE gate awaiting a
+    # set while the task sits parked at the CRITIQUE gate awaiting a
     # human approve/reject (meshctl gate or Telegram /approve /reject).
     needs_human: bool = False
     # WAIT_INPUT: the agent's clarifying question and the role that asked it.
     question: str = ""
     question_role: Role | None = None
-    # M16 mesh-clarify: peer consult bookkeeping for the parked question.
+    # mesh-clarify: peer consult bookkeeping for the parked question.
     clarify_started: bool = False
     # Epoch seconds when the open round started (0 = not recorded).
     clarify_started_at: float = 0.0
@@ -1010,7 +1012,7 @@ class TaskSnapshot(BaseModel):
     code_failures: list[dict] = Field(default_factory=list)
     critique: CriticOutput | None = None
     acceptance: str = ""  # 15.4.5 gap 2: deterministic acceptance-check evidence
-    # T3.13 debate wiring: what the last critic rounds actually produced.
+    # debate wiring: what the last critic rounds actually produced.
     # ``fruitless_rounds`` counts consecutive rounds without new verifiable
     # evidence; ``debate_stop`` is the trigger once the rule fired (empty while
     # the debate may continue). Written by the worker, read by the FSM.
@@ -1057,7 +1059,7 @@ class TaskSnapshot(BaseModel):
         self.updated_at = now_iso()
 
 
-# --- digital twin + model management (T1) ------------------------------------
+# --- digital twin + model management ------------------------------------
 
 
 class GpuCardHealth(BaseModel):
@@ -1091,7 +1093,7 @@ class ModelEntry(BaseModel):
     load_s: float = 0.0
     tok_s: float = 0.0
     roles: list[str] = Field(default_factory=list)
-    # MM1 capability matrix: served-model facts as reported by the backend
+    # capability matrix: served-model facts as reported by the backend
     # (/api/ps). Optional so older announces stay valid.
     context_length: int | None = None
     quantization: str | None = None
@@ -1100,7 +1102,7 @@ class ModelEntry(BaseModel):
 class LoadedModel(BaseModel):
     """One model as served on a node, as reported by the backend (/api/ps).
 
-    MM1 capability-matrix field set: the served name plus the facts the
+    capability matrix field set: the served name plus the facts the
     routing cost model needs (context length, quantization). The remaining
     fields mirror ModelEntry so a LoadedModel can be merged into the twin
     without loss.
@@ -1117,9 +1119,9 @@ class LoadedModel(BaseModel):
 class NodeHealth(BaseModel):
     """mesh.node.health payload: one node's live serving state.
 
-    Carries the full MM1 capability matrix (docs/model-management.md):
+    Carries the full capability matrix (docs/model-management.md):
     node id, roles, loaded models (name/context-length/quantization from
-    /api/ps), VRAM totals, health flag/error and a timestamp. All MM1
+    /api/ps), VRAM totals, health flag/error and a timestamp. All
     additions are optional with defaults, so announces stay backward-
     compatible for subscribers that only read the original fields.
     """
@@ -1131,7 +1133,7 @@ class NodeHealth(BaseModel):
     queue_depth: int = 0
     serving: str = "llauncher"
     healthy: bool = True
-    # MM1 capability matrix additions (optional; announce stays backward-
+    # capability matrix additions (optional; announce stays backward-
     # compatible for subscribers that only read the fields above).
     node_id: str | None = None
     roles: list[str] = Field(default_factory=list)

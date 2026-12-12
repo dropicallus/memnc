@@ -1,4 +1,4 @@
-"""T5: debate streaming — coder/critic negotiation as events + history."""
+"""debate streaming — coder/critic negotiation as events + history."""
 
 import asyncio
 

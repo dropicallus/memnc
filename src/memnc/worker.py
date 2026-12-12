@@ -132,7 +132,7 @@ DISK_MODELS_REFRESH_LOOPS = 12  # refresh disk-model list every ~60s of heartbea
 
 
 async def fetch_disk_models(base_url: str) -> list[str]:
-    """T7.5: list models present in the local Ollama store (loadable, not loaded).
+    """list models present in the local Ollama store (loadable, not loaded).
 
     Best effort: any failure returns [] and the roster simply shows fewer
     disk models. Runs the blocking HTTP call in a thread.
@@ -233,7 +233,7 @@ async def fetch_model_sizes(base_url: str) -> dict[str, int]:
 
 
 async def load_model(base_url: str, model: str, keep_alive: str = "30m") -> bool:
-    """T7.5: load a model from the local Ollama store into VRAM (approved request).
+    """load a model from the local Ollama store into VRAM (approved request).
 
     An empty prompt on /api/generate makes Ollama load the model and keep it
     resident for `keep_alive` without generating anything. Best effort: the
@@ -262,7 +262,7 @@ async def load_model(base_url: str, model: str, keep_alive: str = "30m") -> bool
 
 
 async def pull_model(base_url: str, model: str) -> bool:
-    """T7: pull a model from the Ollama registry onto local disk (approved).
+    """pull a model from the Ollama registry onto local disk (approved).
 
     Uses stream=false so the call returns one JSON status object instead of an
     ndjson progress stream. Potentially long (multi-GB) — generous timeout.
@@ -291,7 +291,7 @@ async def pull_model(base_url: str, model: str) -> bool:
 
 
 async def unload_model(base_url: str, model: str) -> bool:
-    """T7: unload a model from VRAM (retirement approved, keep_alive=0).
+    """unload a model from VRAM (retirement approved, keep_alive=0).
 
     The model stays on disk — retirement only frees VRAM and stops the mesh
     from planning around it.
@@ -319,12 +319,12 @@ async def unload_model(base_url: str, model: str) -> bool:
 
 
 HEARTBEAT_INTERVAL_S = 5
-# P5.1: must match pull_commands(max_deliver=...) — the last delivery is the
+# must match pull_commands(max_deliver=...) — the last delivery is the
 # one that dead-letters instead of nak'ing into a silent drop.
 MAX_DELIVER = 3
 
 
-# M11: mesh_submit — the agent-facing tool that throws a task back into the
+# mesh_submit — the agent-facing tool that throws a task back into the
 # mesh. This is the core of self-orchestration: a coder inside task X can
 # submit an independent sub-task itself instead of the orchestrator doing it.
 MESH_SUBMIT_TOOL = {
@@ -463,7 +463,7 @@ class Worker:
         self._written_files: dict[str, str] = {}
         self._heartbeat_loops = 0
         self._disk_models: list[str] = []
-        # T7: models currently loaded in the local inference backend
+        # models currently loaded in the local inference backend
         # (refreshed in the heartbeat loop; used by the alloc gate).
         self._loaded_models: set[str] = set()
         # Slice A: epoch until which this worker stands down from claiming
@@ -575,7 +575,7 @@ class Worker:
             await asyncio.gather(*pending, return_exceptions=True)
 
     async def _paused(self) -> bool:
-        """T4: True while this node is human-paused (no claims)."""
+        """True while this node is human-paused (no claims)."""
         node = await self.bus.get_node(self.settings.node_name)
         return node is not None and node.paused
 
@@ -730,7 +730,7 @@ class Worker:
         except Exception:  # noqa: BLE001 - post-load check is best effort
             log.debug("post-load rest-split check failed", exc_info=True)
 
-    # -- T7.5: model decisions (plan §14.7) ----------------------------------
+    # -- model decisions ----------------------------------
     async def _model_decision_loop(self) -> None:
         """Watch approve/reject decisions; on approve, load the model from disk.
 
@@ -764,7 +764,7 @@ class Worker:
             return
         base_url = self.settings.inference_base_url
         if request.action == "pull":
-            # T7: approved pull — whitelist was checked by the approver's side
+            # approved pull — whitelist was checked by the approver's side
             # as a guard, but re-check locally; never pull unlisted models.
             if not model_pull_allowed(request.model, self.settings.model_pull_whitelist):
                 log.warning("approved pull %s refused: not whitelisted", request.model)
@@ -789,7 +789,7 @@ class Worker:
             await message.ack()
             return
         if request.action == "retire":
-            # T7: approved retirement — unload from VRAM; the model stays on
+            # approved retirement — unload from VRAM; the model stays on
             # disk. Mark the reputation entry so the claim gate skips it.
             ok = await unload_model(base_url, request.model)
             try:
@@ -865,13 +865,13 @@ class Worker:
                 )
             except Exception:  # noqa: BLE001 - heartbeat is best effort
                 log.debug("heartbeat failed", exc_info=True)
-            # T6: refresh this node's roster entry (models/VRAM/GPU merged in).
-            # T7.5: also advertise models present on local disk (loadable but
+            # refresh this node's roster entry (models/VRAM/GPU merged in).
+            # also advertise models present on local disk (loadable but
             # not loaded), refreshed every DISK_MODELS_REFRESH_LOOPS beats.
             try:
                 if self._heartbeat_loops % DISK_MODELS_REFRESH_LOOPS == 0:
                     self._disk_models = await fetch_disk_models(self.settings.inference_base_url)
-                    # T7: also refresh locally loaded models (alloc gate).
+                    # also refresh locally loaded models (alloc gate).
                     self._loaded_models = {
                         entry["model"]
                         for entry in await asyncio.to_thread(
@@ -918,7 +918,7 @@ class Worker:
     async def _retry_or_dead_letter(
         self, message, envelope: Envelope, reason: str, delay: float = 2.0
     ) -> None:
-        """P5.1: explicit DLQ instead of silent redelivery exhaustion.
+        """Explicit DLQ instead of silent redelivery exhaustion.
 
         A command we refuse to run (wrong node, stale code, alloc elsewhere)
         is naked back onto the stream so a matching worker can take it. After
@@ -954,7 +954,7 @@ class Worker:
         # Revocation is not a scheduler hint: commands are broadcast, so a
         # worker whose node was revoked would still execute them even though
         # the roster no longer lists it. Refuse before any side effect and
-        # nak, so a live node takes the command instead (M7 roster cut).
+        # nak, so a live node takes the command instead (roster cut).
         revocation_of = getattr(self.bus, "revocation_of", None)
         if revocation_of is not None:
             try:
@@ -1025,7 +1025,7 @@ class Worker:
                     "artifact import failed",
                     extra={"task_id": envelope.task_id, "error": str(exc)},
                 )
-        # T7: planner allocation gate — a command with an alloc claim is for
+        # planner allocation gate — a command with an alloc claim is for
         # the claimed node only, unless the claimed model is loaded here.
         alloc = envelope.payload.get("alloc") or None
         if alloc and alloc.get("node") and not self.settings.node_name.startswith(alloc["node"]):
@@ -1094,7 +1094,7 @@ class Worker:
         )
 
     async def _run(self, envelope: Envelope, snapshot: TaskSnapshot) -> ResultPayload:
-        """Run one role step; stamp the executed model onto the result (T4)."""
+        """Run one role step; stamp the executed model onto the result."""
         result = await self._run_impl(envelope, snapshot)
         result.model = self._command_model(envelope, envelope.role or self.role)
         return result
@@ -1106,7 +1106,7 @@ class Worker:
     async def _run_consult(
         self, envelope: Envelope, role: Role, model: str, consult: dict
     ) -> ResultPayload:
-        """M16 mesh-clarify: answer a peer's question as a consult."""
+        """mesh-clarify: answer a peer's question as a consult."""
         try:
             request = ConsultRequest.model_validate(consult)
         except ValidationError as exc:
@@ -1238,7 +1238,7 @@ class Worker:
         # Retry-with-intent: an explicit model override on the snapshot wins
         # over the worker's role default.
         model = self._command_model(envelope, role)
-        # M16 mesh-clarify: this command is a peer consult, not a role run.
+        # mesh-clarify: this command is a peer consult, not a role run.
         consult = (envelope.payload or {}).get("consult")
         if consult:
             return await self._run_consult(envelope, role, model, consult)
@@ -1255,7 +1255,7 @@ class Worker:
             )
         self._written_files = {}
         tools = self._role_tools(role)
-        # M11: agents as submitters — every role may throw sub-tasks back
+        # agents as submitters — every role may throw sub-tasks back
         # into the mesh (bounded by max_submit_depth in the orchestrator).
         tools.append(MESH_SUBMIT_TOOL)
         user_prompt = build_user_prompt(role, envelope.payload or {}, self._message_tuple(envelope))
@@ -1394,13 +1394,13 @@ class Worker:
         )
 
     def _with_layout_note(self, prompt: str) -> str:
-        """T11: tell the model that workspace_root *is* the repo checkout."""
+        """tell the model that workspace_root *is* the repo checkout."""
         return with_layout_note(prompt, str(self.settings.workspace_root))
 
     async def _no_change_verdict(
         self, repo: Path, files: dict[str, str], acceptance: str
     ) -> tuple[str, str]:
-        """Decide whether a clean worktree is a satisfied step (T4.9).
+        """Decide whether a clean worktree is a satisfied step.
 
         Returns ``(reason, "")`` when the state on ``repo``'s HEAD already
         satisfies the step, else ``("", detail)`` naming what is missing. Only
@@ -1443,14 +1443,14 @@ class Worker:
     async def _run_in_worktree(
         self, output, tool_steps: int, acceptance: str = "", task_id: str | None = None
     ) -> ResultPayload:
-        """T5.2: write coder artifacts into a git worktree, commit, publish.
+        """Write coder artifacts into a git worktree, commit and publish.
 
         The interface is unchanged (a CoderOutput comes back), but the files
-        land in a real git checkout created from WORKTREE_REPO_ROOT instead of
-        the (possibly gitignored, non-repo) workspace_root. One task owns one
-        branch (``mem-<task8>``); every step commits onto it and the shared
-        checkout is never touched. DONE is only reported once the commit is
-        reachable from that task branch.
+        land in a real git checkout created from ``settings.worktree_repo_root``
+        instead of the (possibly gitignored, non-repo) ``workspace_root``.
+        Every step commits onto the task branch and the shared checkout is
+        never touched. DONE is only reported once the commit is reachable
+        from that branch.
         """
         repo = self.settings.worktree_repo_root
         if repo is None:
@@ -1459,7 +1459,9 @@ class Worker:
                 error="worktree_sandbox requires worktree_repo_root",
                 tool_steps=tool_steps,
             )
-        task = WorktreeTask(Path(repo), task_id=task_id)
+        task = WorktreeTask(
+            Path(repo), task_id=task_id, root=getattr(self.settings, "worktree_root", None)
+        )
         sizes: dict[str, int] = {}
         lines: dict[str, int] = {}
         claimed = claimed_contents(output)
@@ -1469,7 +1471,7 @@ class Worker:
             try:
                 commit = await task.commit("memnc task artifacts")
             except NothingToCommit as exc:
-                # A clean tree is not automatically a failure (T4.9). One
+                # A clean tree is not automatically a failure. One
                 # plausible cause is a retried step whose earlier attempt
                 # already committed the same bytes - but "plausible" is not a
                 # verdict, so _no_change_verdict demands evidence: acceptance
@@ -1478,7 +1480,7 @@ class Worker:
                 if not reason:
                     return ResultPayload(
                         ok=False,
-                        error=f"{exc}: {detail}",
+                        error=f"{exc.code}: {detail}",
                         tool_steps=tool_steps,
                     )
                 return ResultPayload(
@@ -1568,7 +1570,7 @@ class Worker:
         else:
             harness = get_harness(harness_name, model=model)
         workspace = Path(self.settings.workspace_root)
-        # T5.2: harness runs edit files directly, so give them a real checkout
+        # harness runs edit files directly, so give them a real checkout
         # too — same rule as the in-proc tool loop, one worktree per run.
         task: WorktreeTask | None = None
         if self.settings.worktree_sandbox and self.settings.worktree_repo_root:
@@ -1661,8 +1663,7 @@ class Worker:
             # write the module."). Without this check the empty diff surfaces
             # later as "worktree sandbox failed: worktree has no changes to
             # commit", which names the sandbox instead of the model.
-            #
-            # T4.9: an empty diff is also what a retried step produces when its
+            #             # an empty diff is also what a retried step produces when its
             # work is already on HEAD, so ask the acceptance criteria before
             # blaming the harness.
             reason, detail = await self._no_change_verdict(workspace, {}, acceptance)
@@ -1704,7 +1705,7 @@ class Worker:
                         "memnc harness artifacts", paths=sorted(changed)
                     )
                 except NothingToCommit as exc:
-                    # Same rule as the in-proc path (T4.9): identical bytes in
+                    # Same rule as the in-proc path: identical bytes in
                     # the worktree mean the harness re-derived work that is
                     # already on HEAD, which is a satisfied step, not a fault.
                     files = {
@@ -1826,7 +1827,7 @@ class Worker:
             return ""
 
     def _safety_guard(self) -> SafetyGuard:
-        """Pre-act guard (E4/T4.3), created lazily so partial workers work."""
+        """Pre-act guard (pre-act guard), created lazily so partial workers work."""
         guard = getattr(self, "_safety", None)
         if guard is None:
             guard = SafetyGuard(getattr(self.settings, "safety_guard", None))
@@ -1851,7 +1852,7 @@ class Worker:
                     "error": f"tool {name!r} is not allowed for role {envelope.role or 'unknown'}",
                 }
             )
-        # E4/T4.3: pre-act guard (config allowlists + destructive cards) runs
+        # pre-act guard: pre-act guard (config allowlists + destructive cards) runs
         # before every tool call, not only shell ones.
         decision = self._safety_guard().check(envelope.role, name, arguments or {})
         if decision.action == REQUIRE_APPROVAL:
@@ -1869,7 +1870,7 @@ class Worker:
             )
         if decision.action == "deny":
             return json.dumps({"ok": False, "error": decision.error})
-        # M11: mesh_submit is a built-in (no MCP needed) — intercept first.
+        # mesh_submit is a built-in (no MCP needed) — intercept first.
         if name == "mesh_submit":
             return await self._mesh_submit(envelope, arguments)
 
@@ -1902,7 +1903,7 @@ class Worker:
             await self.bus.put_snapshot(snapshot)
         return output
 
-    # -- M11: agents as submitters ------------------------------------------
+    # -- agents as submitters ------------------------------------------
     async def _mesh_submit(self, envelope: Envelope, arguments: dict) -> str:
         """Throw an independent task back into the mesh (one nesting level)."""
         assert self.bus.nc is not None
@@ -1926,7 +1927,7 @@ class Worker:
         if not submission.task:
             return json.dumps({"ok": False, "error": "task is required"})
         response = await self.bus.nc.request(
-            # M15: submit to the owning orchestrator (this worker's node).
+            # submit to the owning orchestrator (this worker's node).
             SUBJECT_SUBMIT_NODE.format(node=self.settings.node_name),
             submission.model_dump_json().encode(),
             timeout=10,
@@ -1936,9 +1937,9 @@ class Worker:
             return json.dumps({"ok": False, "error": data.get("error") or "no task_id in reply"})
         return json.dumps({"ok": True, "task_id": data["task_id"], "depth": depth})
 
-    # -- M11: ledger-based self-claiming -------------------------------------
+    # -- ledger-based self-claiming -------------------------------------
     async def _propose_retirement(self, model: str, rep) -> None:
-        """T7: raise a human-gated retirement proposal for a rejected model."""
+        """raise a human-gated retirement proposal for a rejected model."""
         request = ModelRequest(
             request_id=new_id(),
             model=model,
@@ -1958,7 +1959,7 @@ class Worker:
 
     @staticmethod
     def _claim_permitted(snapshot: TaskSnapshot, node_name: str, withdrawn: bool) -> bool:
-        """Weak->strong routing on the M14 claim path.
+        """Weak->strong routing on the claim path.
 
         A snapshot with prefer_node set may only be claimed by the preferred
         host (prefix match: worker node_names are role-suffixed while
@@ -1991,11 +1992,11 @@ class Worker:
     async def _claim_loop(self) -> None:
         """Poll the ledger and CAS-claim tasks matching our next role.
 
-        M11: claim = CAS update of task snapshot (bus.try_claim); on conflict
+        Claim = CAS update of task snapshot (bus.try_claim); on conflict
         (someone was faster) we simply move on.
-        M13: a busy worker must not swallow its own sub-tasks — leaving them
+        A busy worker must not swallow its own sub-tasks — leaving them
         to the other node is the point of the mesh.
-        M14: when the task carries a next_role, only that role may claim it
+        When the task carries a next_role, only that role may claim it
         and the claiming worker runs the whole pipeline itself (self_pipeline).
         Slice B: claims carry the instance id (host~role~model~harness), not
         the plain node:role — two instances of the same role on one host are
@@ -2005,7 +2006,7 @@ class Worker:
         while not self._stop.is_set():
             await asyncio.sleep(self.settings.claim_poll_s)
             try:
-                # T4: a paused node pulls no work (flag survives heartbeat
+                # a paused node pulls no work (flag survives heartbeat
                 # refreshes; cleared by resume_node or a process restart).
                 if await self._paused():
                     continue
@@ -2055,7 +2056,7 @@ class Worker:
                         continue
                     if self._at_capacity():
                         continue
-                    # M14: role gate — only the scheduled next role claims.
+                    # role gate — only the scheduled next role claims.
                     if snapshot.next_role and snapshot.next_role != self.role.value:
                         continue
                     # Weak->strong routing on the claim path: prefer_node
@@ -2064,7 +2065,7 @@ class Worker:
                     # driver deliberately picked that node).
                     if not self._claim_permitted(snapshot, self.settings.node_name, withdrawn):
                         continue
-                    # T7: a retired model is not claimable through — the node
+                    # a retired model is not claimable through — the node
                     # that retired it unloads it, so planning around it would
                     # hand the task to a node that cannot run it.
                     needs = snapshot.needs
@@ -2097,7 +2098,7 @@ class Worker:
             except Exception:  # noqa: BLE001
                 log.exception("claim loop failed")
 
-    # -- M14: worker-driven pipeline ---------------------------------------
+    # -- worker-driven pipeline ---------------------------------------
     async def _self_pipeline(self, snapshot: TaskSnapshot) -> None:
         """Run our own role on a claimed task, then advance the pipeline.
 
@@ -2107,7 +2108,7 @@ class Worker:
         """
         try:
             # RECEIVED -> PLANNING without a dispatch action: we ARE the
-            # dispatcher now (M14 worker-driven pipeline).
+            # dispatcher now (worker-driven pipeline).
             if snapshot.state is TaskState.RECEIVED:
                 start = transition(snapshot.state, Event("start"))
                 snapshot.state = start.state
@@ -2225,13 +2226,13 @@ class Worker:
     async def _advance(
         self, snapshot: TaskSnapshot, envelope: Envelope, result: ResultPayload
     ) -> None:
-        """Worker-side mirror of the orchestrator result handling (M14)."""
+        """Worker-side mirror of the orchestrator result handling ."""
         if snapshot.state in {TaskState.DONE, TaskState.FAILED, TaskState.CANCELLED}:
             return
         if envelope.id not in snapshot.seen_result_ids:
             snapshot.seen_result_ids.append(envelope.id)
             snapshot.seen_result_ids = snapshot.seen_result_ids[-50:]
-        # T4 (model-routing-visible): record which node:model ran this step.
+        # (model-routing-visible): record which node:model ran this step.
         if envelope.role is not None and result.model:
             node = envelope.node or self.settings.node_name
             snapshot.route[envelope.role.value] = f"{node}:{result.model}"
@@ -2243,7 +2244,7 @@ class Worker:
                 output = output_model.model_validate(result.output)
                 self._store_output(snapshot, envelope.role, output)
                 if envelope.role is Role.PLANNER:
-                    # tuple schema: persist the shared Background (plan update)
+                    # tuple schema: persist the shared Background
                     save = getattr(self.bus, "save_background", None)
                     if save is not None:
                         try:
@@ -2263,7 +2264,7 @@ class Worker:
                         ok=True,
                         reason=snapshot.plan.notes or "planner reported nothing to do",
                     )
-                # T5: stream the coder/critic debate as events + history
+                # Stream the coder/critic debate as events + history.
                 await emit_debate(self.bus, snapshot, envelope.role)
             except Exception as exc:  # noqa: BLE001
                 log.warning("bad output in self pipeline: %s", exc)
@@ -2273,13 +2274,15 @@ class Worker:
                 and snapshot.critique is not None
                 and not snapshot.critique.question
             ):
-                # T7 + roadmap #3: record the verdict against the coder model
-                # AND the critic model. When the critic rejects k times in a
-                # row (k = retire_threshold), both take a reputation hit;
-                # a consistently wrong critic is separated out of the role.
+                # Record the verdict against the coder model AND the critic
+                # model. When the critic rejects k times in a row
+                # (k = retire_threshold), both take a reputation hit; a
+                # consistently wrong critic is separated out of the role.
                 coder_model = self.settings.model_coder
                 critic_model = self.settings.model_critic
-                parked_reason = ""
+                # None means "no question was raised on this critic turn";
+                # a string here decides that the task parks asking it.
+                parked_reason: str | None = None
                 try:
                     rejected = not snapshot.critique.approved
                     coder_rep, critic_rep = await self.bus.record_critic_feedback(
@@ -2288,12 +2291,12 @@ class Worker:
                         verdict_rejected=rejected,
                     )
                     # Coder: propose retirement once its rejection streak
-                    # reaches the threshold (T7).
+                    # reaches the threshold.
                     if rejected and should_propose_retirement(
                         coder_rep, self.settings.retire_threshold
                     ):
                         await self._propose_retirement(coder_model, coder_rep)
-                    # Critic (roadmap #3): a critic whose verdicts keep being
+                    # Critic: a critic whose verdicts keep being
                     # overturned is itself unreliable; separate it once its
                     # streak reaches the threshold.
                     if (
@@ -2301,7 +2304,7 @@ class Worker:
                         and should_separate_critic(critic_rep, self.settings.retire_threshold)
                     ):
                         await self._propose_retirement(critic_model, critic_rep)
-                    # T4.8 (plan §6.4): a critic-coder deadlock streak
+                    # A critic-coder deadlock streak
                     # (consecutive rejections up to deadlock_streak_threshold)
                     # escalates through the review ladder instead of a silent
                     # retry. Additive: the retirement semantics above are
@@ -2407,7 +2410,7 @@ class Worker:
         critique = snapshot.critique
         if critique is None:  # defensive: _store_output just stored it
             return Event("result", ok=False, reason="self-critique stored no verdict")
-        # T7: same reputation path as a claimed critic verdict.
+        # same reputation path as a claimed critic verdict.
         try:
             rep = await self.bus.record_reputation(self.settings.model_coder, critique.approved)
             if should_propose_retirement(rep, self.settings.retire_threshold):
@@ -2486,7 +2489,7 @@ class Worker:
         record_observation_locked(self.settings.experience_store_path, observation)
 
     async def _debate_round(self, snapshot: TaskSnapshot) -> None:
-        """T3.13: fold this critic round into evidence facts, and stop on zero.
+        """fold this critic round into evidence facts, and stop on zero.
 
         ``stop_trigger`` is the rule; this is its only caller on the worker
         side. The inputs come from what the round *did* — failing checks, the
@@ -2661,7 +2664,7 @@ class Worker:
         snapshot.failed_checks.append("test:" + ",".join(targets))
 
     async def _verify_gate(self, snapshot: TaskSnapshot) -> None:
-        """M14 deterministic verification gate.
+        """Deterministic verification gate.
 
         Small-model critics hallucinate blockers on correct code. This gate
         runs mechanical checks on the written artifacts: py_compile every
@@ -2788,7 +2791,7 @@ class Worker:
             snapshot.critique = output
 
     async def _fanout_local(self, snapshot: TaskSnapshot) -> None:
-        """M16: split a multi-step plan into claimable subtasks (worker-side).
+        """split a multi-step plan into claimable subtasks (worker-side).
 
         Mirrors the orchestrator's ``_fanout`` but runs inside the claiming
         planner worker. Subtasks go to the parent's origin node; the owner
@@ -2871,7 +2874,7 @@ class Worker:
 
         for action in result.actions:
             if action.type == "dispatch" and action.role is not None:
-                # M14 handoff: instead of a command, the next role becomes
+                # Handoff: instead of a command, the next role becomes
                 # claimable — any matching worker on any node can pick it up.
                 snapshot.next_role = action.role.value
                 snapshot.claimed_by = ""
@@ -2900,7 +2903,7 @@ class Worker:
                 snapshot.claimable = False
                 snapshot.record("task.cancelled", action.reason)
             elif action.type == "ask":
-                # M14 handoff: park until a human answers via meshctl answer.
+                # Handoff: park until a human answers via meshctl answer.
                 snapshot.next_role = ""
                 snapshot.claimable = False
                 snapshot.question = action.reason
@@ -2911,16 +2914,16 @@ class Worker:
                     "task.question",
                     f"question: {action.reason} — /answer {snapshot.task_id} <text>",
                 )
-                # M16 mesh-clarify: consult the peers before the human.
+                # mesh-clarify: consult the peers before the human.
                 await clarify.start(self.bus, self.settings, snapshot)
             elif action.type == "park":
-                # T3 approval gate: park at CRITIQUE for a human decision.
+                # approval gate: park at CRITIQUE for a human decision.
                 snapshot.needs_human = True
                 snapshot.next_role = ""
                 snapshot.claimable = False
                 snapshot.record("task.parked", action.reason)
 
-        # M16 worker-driven fan-out: the planning worker splits the plan into
+        # Worker-driven fan-out: the planning worker splits the plan into
         # claimable subtasks itself instead of handing the parent back to an
         # orchestrator. Aggregation stays with the owner orchestrator.
         if (

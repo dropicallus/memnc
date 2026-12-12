@@ -2,7 +2,7 @@
 
 Implements the memory described in arXiv 2611.18856 (Self-Improvement Memory
 Enables Continual Recursive Self-Improvement) on top of the observation ledger
-we already deposit (§14.12/14.13): the ledger records *what happened*, SIM adds
+we already deposit: the ledger records *what happened*, SIM adds
 *which harness problem it was, what we changed for it, why, what we predicted,
 and what the change actually did*.
 

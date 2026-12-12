@@ -1,4 +1,4 @@
-"""T5.2 wiring: worker._run_in_worktree writes artifacts into a git worktree
+"""Wiring: worker._run_in_worktree writes artifacts into a git worktree
 and only reports DONE once the task commit is reachable from repo HEAD."""
 
 from __future__ import annotations

@@ -1,6 +1,6 @@
 """Worktree sandboxing: one git worktree per task, merged back to the repo.
 
-T5.2 (P6.2) — why this exists:
+Why this exists:
 
 The harness contract is *workspace state*: the git diff of the workspace IS the
 change. But up to now the coder wrote into a plain ``workspace/`` directory that
@@ -16,6 +16,10 @@ Every function here is a thin, verifiable git wrapper with timeouts; all risky
 steps (worktree add, merge, cleanup) are controllable by the caller. Nothing here
 runs automatically — the worker/orchestrator decides when to create, commit and
 merge a tree.
+
+Deliberately no worktree/pygit library: GitPython and pygit2 wrap the same git
+binary (or need a native libgit2 build) while adding a dependency and an extra
+async bridge for calls that already have to be subprocesses with timeouts.
 """
 
 from __future__ import annotations
@@ -33,6 +37,7 @@ import uuid
 from collections.abc import Awaitable, Callable
 from contextlib import asynccontextmanager
 from dataclasses import dataclass
+from enum import StrEnum
 from pathlib import Path
 
 _GIT_TIMEOUT_S = 60
@@ -59,6 +64,14 @@ class WorktreeResult:
     clean: bool  # no local modifications left in the worktree
 
 
+class WorktreeErrorCode(StrEnum):
+    """Stable codes for the failures callers branch on."""
+
+    NOTHING_COMMITTED = "WORKTREE_NOTHING_COMMITTED"
+    NO_REPORTED_PATHS = "WORKTREE_NO_REPORTED_PATHS"
+    NO_CHANGES_IN_REPORTED_PATHS = "WORKTREE_NO_CHANGES_IN_REPORTED_PATHS"
+
+
 class _GitError(RuntimeError):
     pass
 
@@ -66,11 +79,19 @@ class _GitError(RuntimeError):
 class NothingToCommit(_GitError):
     """The worktree is clean: the step produced no diff.
 
-    Not automatically a failure (T4.9): the work may already be on HEAD (a
+    Not automatically a failure: the work may already be on HEAD (a
     retried step whose earlier attempt merged) or the plan's acceptance
     criteria may already hold. The worker decides with evidence instead of
     turning every clean tree into a dead task.
+
+    Carries a :class:`WorktreeErrorCode` so callers branch on the code and
+    never on the wording of a message.
     """
+
+    def __init__(self, code: WorktreeErrorCode, detail: str = "") -> None:
+        self.code = code
+        self.detail = detail
+        super().__init__(f"{code}: {detail}" if detail else str(code))
 
 
 class MergeLockTimeout(RuntimeError):
@@ -272,11 +293,20 @@ async def current_branch(repo: Path) -> str:
     return await _git("branch", "--show-current", cwd=repo)
 
 
+def _temp_parent(root: Path | None) -> Path:
+    """Parent directory for a new worktree, honouring the configured root."""
+    if root is None:
+        return Path(tempfile.mkdtemp(prefix="mtree-"))
+    root.mkdir(parents=True, exist_ok=True)
+    return Path(tempfile.mkdtemp(prefix="mtree-", dir=root))
+
+
 async def create_worktree(
     repo: Path,
     base_ref: str | None = None,
     prefix: str = "mem-",
     branch: str | None = None,
+    root: Path | None = None,
 ) -> tuple[Path, str]:
     """Create a worktree on a per-task branch under the system temp dir.
 
@@ -285,12 +315,15 @@ async def create_worktree(
     explicitly, which is how one task keeps a single branch across its steps;
     without it a throwaway name is generated.
 
+    ``root`` is the parent directory for the checkout (``settings.worktree_root``);
+    without it the tree lands in the system temp dir.
+
     Returns ``(worktree_path, branch)``.
     """
     await _git_bin()
     base = base_ref or (await current_branch(repo) or "HEAD")
     branch = branch or f"{prefix}{uuid.uuid4().hex[:10]}"
-    path = Path(tempfile.mkdtemp(prefix="mtree-")) / branch
+    path = _temp_parent(root) / branch
     await _git("worktree", "add", "-b", branch, str(path), base, cwd=repo)
     return path, branch
 
@@ -337,7 +370,9 @@ async def commit_worktree(
     """
     stdout = await _git("status", "--porcelain", cwd=worktree)
     if not stdout:
-        raise NothingToCommit("worktree has no changes to commit (task produced nothing)")
+        raise NothingToCommit(
+            WorktreeErrorCode.NOTHING_COMMITTED, "no changes in the worktree"
+        )
     if paths is None:
         await _git("add", "-A", cwd=worktree)
         await _git("commit", "-m", message, "--no-verify", cwd=worktree, check=True)
@@ -355,11 +390,17 @@ async def commit_worktree(
             if rel and rel not in allowed:
                 allowed.append(rel)
         if not allowed:
-            raise NothingToCommit("harness reported no writable paths")
+            # Every path the harness named lies outside this worktree, so there is
+            # nothing this task may commit: fail instead of committing the tree.
+            raise NothingToCommit(
+                WorktreeErrorCode.NO_REPORTED_PATHS, "all reported paths outside the worktree"
+            )
         await _git("add", "-A", "--", *allowed, cwd=worktree)
         staged = await _git("diff", "--cached", "--name-only", "--", *allowed, cwd=worktree)
         if not staged:
-            raise NothingToCommit("worktree has no changes in the reported files")
+            raise NothingToCommit(
+                WorktreeErrorCode.NO_CHANGES_IN_REPORTED_PATHS, "no diff in the reported files"
+            )
         # Everything else stays uncommitted: it is not this task's work and
         # must not reach main under the harness' commit message.
         extra = await _git("status", "--porcelain", cwd=worktree)
@@ -628,8 +669,11 @@ class WorktreeTask:
         await task.close()                    # drop the tree, keep the branch
     """
 
-    def __init__(self, repo: Path, task_id: str | None = None) -> None:
+    def __init__(
+        self, repo: Path, task_id: str | None = None, root: Path | None = None
+    ) -> None:
         self.repo = repo
+        self.root = root
         self.task_id = task_id
         self.worktree: Path | None = None
         self.branch: str | None = None
@@ -642,13 +686,13 @@ class WorktreeTask:
             return self.worktree, self.branch  # type: ignore[return-value]
         branch = self.branch_name
         if branch is None:
-            self.worktree, self.branch = await create_worktree(self.repo)
+            self.worktree, self.branch = await create_worktree(self.repo, root=self.root)
         else:
             existing = await attach_worktree(self.repo, branch)
             if existing is not None:
                 self.worktree = existing
             elif await branch_exists(self.repo, branch):
-                path = Path(tempfile.mkdtemp(prefix="mtree-")) / branch
+                path = _temp_parent(self.root) / branch
                 await _git("worktree", "add", str(path), branch, cwd=self.repo)
                 self.worktree = path
             else:
@@ -657,7 +701,9 @@ class WorktreeTask:
                 base = f"origin/{branch}"
                 if not await _git("rev-parse", "--verify", "--quiet", base, cwd=self.repo, check=False):
                     base = ""
-                self.worktree, _ = await create_worktree(self.repo, base_ref=base or None, branch=branch)
+                self.worktree, _ = await create_worktree(
+                    self.repo, base_ref=base or None, branch=branch, root=self.root
+                )
             self.branch = branch
         # The commit this branch was cut from. Artifact consumers compare
         # against it to tell "file untouched since the task started" from

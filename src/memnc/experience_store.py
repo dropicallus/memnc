@@ -1,4 +1,4 @@
-"""ACE-style automated experience store (roadmap 15.3 item 5).
+"""ACE-style automated experience store.
 
 DESIGN (before code, per repo rule): docs/roadmap.md.
 Evidence: ACE (ICLR 2026) — context as an append-only, itemized bullet

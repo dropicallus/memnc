@@ -1,4 +1,4 @@
-"""T11.2 regression: a forged node in a heartbeat payload grants nothing.
+"""Regression: a forged node in a heartbeat payload grants nothing.
 
 The orchestrator derives the node id exclusively from the NATS reply subject
 (``mesh.node.<node>.heartbeat``) and never from the payload body, and skips

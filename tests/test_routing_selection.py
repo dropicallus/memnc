@@ -1,4 +1,4 @@
-"""T6.8 new selection path: routing.select_route, role_prior and route_budget.
+"""New selection path: routing.select_route, role_prior and route_budget.
 
 The older choose_route tests live in test_capacity_selection.py. This file
 covers the layer that actually reads the profile: Thompson selection with the

@@ -1,4 +1,4 @@
-"""E9 T9.9 (MM3): planner allocation as structured output, executed by the
+"""Planner allocation as structured output, executed by the
 orchestrator — twin view permission for the planner + structured-output claim
 parsing into the {"model", "node"} format the worker alloc gate consumes."""
 
@@ -12,11 +12,11 @@ from memnc.orchestrator import (
     parse_planner_alloc,
     twin_view_allowed,
 )
-from memnc.schema import Role, TaskSnapshot
+from memnc.schema import Role, TaskSnapshot, new_id
 
 
 def _snapshot(task_id: str = "t-mm3") -> TaskSnapshot:
-    return TaskSnapshot(task_id=task_id, trace_id="tr-1", task="do the thing")
+    return TaskSnapshot(task_id=task_id, trace_id=new_id(), task="do the thing")
 
 
 # -- view permission on the model-management twin ----------------------------

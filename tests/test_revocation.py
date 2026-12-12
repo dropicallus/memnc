@@ -1,4 +1,4 @@
-"""M7 revocation tombstones: bus-level gates and CLI surface logic.
+"""Revocation tombstones: bus-level gates and CLI surface logic.
 
 Sync tests with ``asyncio.run`` (repo test style, no decorators).
 Reuses the revision-based ``FakeKV`` from the claim tests, extended with

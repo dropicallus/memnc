@@ -1,4 +1,4 @@
-"""Unit tests for the E6 score panel: log-odds pooling, ledger half-life
+"""Unit tests for the score panel: log-odds pooling, ledger half-life
 decay, one-judge fallback, strict-JSON verdict parsing and the off-by-default
 judge.panel setting."""
 
@@ -158,7 +158,7 @@ def test_judge_panel_defaults_to_off():
     assert Settings().judge_panel is False
 
 
-# --- per-criterion verdicts (T6.9 schema) ------------------------------------
+# --- per-criterion verdicts (schema) ------------------------------------
 
 
 def test_criteria_verdict_parses_and_defects_are_kept():
@@ -262,7 +262,7 @@ def test_single_criteria_verdict_falls_back_and_reports_defects():
     assert result.verdict == "revise"
 
 
-# --- ledger weights from the T6.7 math --------------------------------------
+# --- ledger weights from the math --------------------------------------
 
 
 def test_ledger_weight_is_wilson_lower_bound_of_decayed_hit_rate():

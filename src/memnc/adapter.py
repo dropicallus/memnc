@@ -1,4 +1,4 @@
-"""M7: heterogeneous agent adapter.
+"""heterogeneous agent adapter.
 
 Binds an *external* agent (Hermes, pi, Claude Code, a CLI shim, ...) into the
 NATS mesh by capability rather than by fixed role.  The adapter

@@ -226,7 +226,7 @@ def test_discovery_matches_only_processes_whose_argv0_is_the_server(tmp_path):
     assert matched == [100]
 
 
-# -- drain intents (T9.10) --------------------------------------------------
+# -- drain intents --------------------------------------------------
 #
 # Drain must reach the backend as a *stop*: no launch, no restart, no
 # recreation. Every adapter routes drain through its stop/drain surface; the
@@ -340,7 +340,7 @@ def test_drain_llamacpp_stops_unit_without_start_or_restart(monkeypatch):
     assert calls == [("stop", "swift.service")]
 
 
-# -- drain intent via the model manager (T9.10) ------------------------------
+# -- drain intent via the model manager ------------------------------
 #
 # ModelIntentOp.DRAIN (schema) reaches ModelManager.handle_intent, which must
 # drain by stopping every running server — never by launching, restarting or

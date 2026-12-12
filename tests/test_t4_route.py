@@ -1,4 +1,4 @@
-"""T4 (model-routing-visible): the task snapshot records node:model per role.
+"""The task snapshot records node:model per role.
 
 Both result paths must fill TaskSnapshot.route so the console/trace show
 which model actually handled each pipeline stage:
@@ -69,7 +69,7 @@ def test_worker_records_route_on_advance():
     envelope.payload = ResultPayload(ok=True, output={}, model="qwen2.5:7b").model_dump()
 
     async def scenario():
-        # _run stamps the executed model onto the result (T4)
+        # _run stamps the executed model onto the result
         async def fake_run_impl(env, snap, budget=None):
             return ResultPayload(ok=True, output={})
 
@@ -125,7 +125,7 @@ def test_model_override_is_the_model_stamped_on_result(tmp_path, monkeypatch):
 
 
 def test_route_absent_when_result_has_no_model():
-    """Old workers (pre-T4 results) must not crash or write bogus routes."""
+    """Old workers (legacy results) must not crash or write bogus routes."""
     orchestrator = Orchestrator(Settings())
     orchestrator.bus = FakeBus()  # type: ignore[assignment]
     snapshot = _snapshot("route-3")

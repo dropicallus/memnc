@@ -1,9 +1,9 @@
-"""Shared escalation helpers: the plan §6.4 review ladder for stuck work.
+"""Shared escalation helpers: the review ladder for stuck work.
 
 When a task is stuck (or deadlocked) the worker must not silently retry.
 Instead it escalates through an ordered ladder:
 
-1. **peer consult** — reuse the M16 mesh-clarify consult round (``clarify.py``)
+1. **peer consult** — reuse the mesh-clarify consult round (``clarify.py``)
    so the peer pipeline roles can resolve the question from task context;
 2. **re-plan/revise** — feed the accumulated feedback back into the plan and
    revise the task instead of repeating the same attempt;
@@ -206,7 +206,7 @@ async def escalate_stuck(
     kind: str = STUCK_ESCALATION,
     feedback: str = "",
 ) -> EscalationResult:
-    """Escalate a stuck/deadlocked task through the §6.4 review ladder.
+    """Escalate a stuck/deadlocked task through the review ladder.
 
     Emits one ledger event per rung and parks the task on the existing
     ask/consult path — rung 1 reuses the clarify.py consult round, every rung

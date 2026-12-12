@@ -1,4 +1,4 @@
-"""Tests for the shared escalation helper (plan §6.4 review ladder)."""
+"""Tests for the shared escalation helper."""
 
 from __future__ import annotations
 
@@ -138,7 +138,7 @@ async def test_escalate_stuck_degrades_without_consult_backend(monkeypatch):
     assert sum(1 for e in bus.events if e[0] == DEADLOCK_ESCALATION) == 3
 
 
-# --- T4.8 wiring: deadlock streak and cloud-last-rung -------------------------
+# --- wiring: deadlock streak and cloud-last-rung -------------------------
 
 
 def test_deadlock_tracker_counts_identical_diffs():

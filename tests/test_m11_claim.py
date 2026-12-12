@@ -1,4 +1,4 @@
-"""M11: bus.try_claim CAS semantics with a fake JetStream KV bucket."""
+"""bus.try_claim CAS semantics with a fake JetStream KV bucket."""
 
 from __future__ import annotations
 
@@ -133,5 +133,5 @@ def test_now_iso_age_s_unparseable_is_zero_not_stale():
     assert now_iso_age_s("not-a-date", 1_800_000_000.0) == 0.0
 
 
-# Stale-claim reaping moved to lease-by-liveness in P5.1; the TTL-only
+# Stale-claim reaping moved to lease-by-liveness ; the TTL-only
 # expectation that used to live here is covered by tests/test_p51_liveness.py.

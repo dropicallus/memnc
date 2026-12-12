@@ -1,6 +1,6 @@
-"""MM1 capability-matrix tests for the mesh.node.health payload.
+"""Capability-matrix tests for the mesh.node.health payload.
 
-Covers: backward compatibility of NodeHealth, the full MM1 field set
+Covers: backward compatibility of NodeHealth, the full capability field set
 (node id, roles, loaded models from /api/ps, VRAM, health, timestamp) and
 JSON round-trips for both new and old-style announces.
 """
@@ -12,14 +12,14 @@ from memnc.schema import LoadedModel, NodeHealth
 
 def test_node_health_defaults_backward_compatible():
     """A bare NodeHealth keeps all pre-existing defaults and exposes the
-    new MM1 fields with their optional defaults."""
+    new capability fields with their optional defaults."""
     n = NodeHealth(node="node-a")
     assert n.node == "node-a"
     assert n.ts  # default factory fills the timestamp
     assert n.queue_depth == 0
     assert n.serving == "llauncher"
     assert n.healthy is True
-    # MM1 additions default to empty/None.
+    # Capability additions default to empty/None.
     assert n.node_id is None
     assert n.roles == []
     assert n.loaded_models == []
@@ -87,7 +87,7 @@ def test_node_health_full_mm1_payload_round_trip():
 
 
 def test_legacy_announce_json_still_validates():
-    """An announce without any MM1 fields (old publisher) still validates."""
+    """An announce without any capability fields (old publisher) still validates."""
     legacy = '{"node": "node-b", "queue_depth": 2}'
     n = NodeHealth.model_validate_json(legacy)
     assert n.node == "node-b"

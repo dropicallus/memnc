@@ -1,4 +1,4 @@
-"""T7: model reputation, pull whitelist, retirement proposals."""
+"""model reputation, pull whitelist, retirement proposals."""
 
 from __future__ import annotations
 

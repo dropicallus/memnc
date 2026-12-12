@@ -1,4 +1,4 @@
-"""T2: model_manager — llauncher MCP client + health collection.
+"""model_manager — llauncher MCP client + health collection.
 
 The model_manager is the thin per-node process that owns serving control:
 it talks MCP (stdio, newline-delimited JSON-RPC) to llauncher and reports

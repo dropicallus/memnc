@@ -7,6 +7,7 @@ import hashlib
 import json
 import logging
 import os
+import subprocess
 import time
 from pathlib import Path
 
@@ -90,7 +91,7 @@ from .schema import (
 from .scoring import signed_attribution
 
 # How long a capability record lives without a refresh. Short TTL = presence:
-# dead/hung agents fall out of the registry on their own (plan §0.5, D5).
+# dead/hung agents fall out of the registry on their own.
 REGISTRY_TTL = 120  # seconds
 
 log = logging.getLogger(__name__)
@@ -126,22 +127,33 @@ def _profile_from_json(raw: bytes) -> Profile:
     )
 
 
-def _file_at_rev(root: Path, rev: str, path: str) -> str | None:
+DEFAULT_GIT_SHOW_TIMEOUT_S = 30.0
+"""Fallback for :func:`_file_at_rev`; callers pass ``settings.git_show_timeout_s``."""
+
+
+def _file_at_rev(
+    root: Path,
+    rev: str,
+    path: str,
+    *,
+    timeout_s: float | None = None,
+) -> str | None:
     """Content of ``path`` at ``rev`` in ``root``; None when it cannot be read.
 
     Used to answer "is this checkout still exactly what the publisher started
-    from?" — a git failure (unknown rev, not a repo, missing file in that rev)
+    from?" A git failure (unknown rev, not a repo, missing file in that rev)
     is reported as None, which callers treat as "do not overwrite".
     """
-    import subprocess
-
     if not rev:
         return None
+    # git's object:path syntax. ``--end-of-options`` keeps a revision that
+    # starts with a dash from being parsed as a flag.
+    spec = f"{rev}:{path}"
     try:
         proc = subprocess.run(
-            ["git", "-C", str(root), "show", f"{rev}:{path}"],
+            ["git", "-C", str(root), "show", "--end-of-options", spec],
             capture_output=True,
-            timeout=30,
+            timeout=DEFAULT_GIT_SHOW_TIMEOUT_S if timeout_s is None else timeout_s,
             check=False,
         )
     except (OSError, subprocess.SubprocessError):
@@ -266,8 +278,7 @@ class Bus:
         missing = sorted(set(cfg.subjects) - set(info.config.subjects))
         if not missing:
             return
-        # A deployment that existed before a subject was introduced (P5.1's
-        # requeue) keeps its old stream config otherwise; the publish then
+        # A deployment that existed before a subject was introduced (the requeue path) keeps its old stream config otherwise; the publish then
         # fails with NoStreamResponseError and the notification is lost.
         migrated = info.config
         migrated.subjects = sorted(set(migrated.subjects) | set(missing))
@@ -416,7 +427,9 @@ class Bus:
                         current = None
                     if current == content:
                         continue
-                    expected = _file_at_rev(Path(root), base, path)
+                    expected = _file_at_rev(
+                        Path(root), base, path, timeout_s=self.settings.git_show_timeout_s
+                    )
                     if expected is None or current != expected:
                         log.warning(
                             "refused stale artifact file",
@@ -428,6 +441,22 @@ class Bus:
                             },
                         )
                         continue
+                elif base and _file_at_rev(
+                    Path(root), base, path, timeout_s=self.settings.git_show_timeout_s
+                ) is not None:
+                    # The file existed at the task base but is gone now, so
+                    # someone deleted it after the task started. Re-creating it
+                    # from an artifact would resurrect deleted work.
+                    log.warning(
+                        "refused artifact for deleted file",
+                        extra={
+                            "task_id": task_id,
+                            "path": path,
+                            "base": base[:12] or None,
+                            "reason": "file deleted since the task base",
+                        },
+                    )
+                    continue
                 atomic_write(target, content)
             except (OSError, ValueError):
                 log.warning("skipped unsafe artifact path", extra={"path": path})
@@ -440,7 +469,7 @@ class Bus:
             )
         return written
 
-    # -- M7: capability registry -------------------------------------------
+    # -- capability registry -------------------------------------------
     async def ensure_registry(self) -> None:
         """Ensure the TTL capability-registry KV bucket exists."""
         assert self.js is not None
@@ -466,7 +495,7 @@ class Bus:
         grantless writes raise ``PermissionError``.
         """
         assert self._registry is not None
-        # M7 capability gate: a revoked node may not (re)publish capabilities.
+        # Capability gate: a revoked node may not (re)publish capabilities.
         if await self.revocation_of(cap.node) is not None:
             raise PermissionError(f"registry write denied for {cap.agent_id}: node revoked")
         if self.settings.mesh_gate:
@@ -504,7 +533,7 @@ class Bus:
             out.append(Capability.model_validate_json(entry.value))
         return out
 
-    # -- T6: node roster ----------------------------------------------------
+    # -- node roster ----------------------------------------------------
 
     async def ensure_roster(self) -> None:
         """Ensure the TTL node-roster KV bucket exists."""
@@ -527,7 +556,7 @@ class Bus:
     async def advertise_node(self, info: NodeInfo) -> None:
         """Refresh one node's roster entry (merge with existing roles/models).
 
-        M7 roster gate: a revoked node's heartbeats are refused outright —
+        Roster gate: a revoked node's heartbeats are refused outright —
         reinstate deletes the tombstone and the next heartbeat rejoins it.
         """
         if await self.revocation_of(info.node_id) is not None:
@@ -604,7 +633,7 @@ class Bus:
         return out
 
     async def set_node_paused(self, node_id: str, paused: bool) -> NodeInfo | None:
-        """T4: force the paused flag on a roster entry (bypasses the merge)."""
+        """force the paused flag on a roster entry (bypasses the merge)."""
         await self.ensure_roster()
         assert self._roster is not None
         info = await self.get_node(node_id)
@@ -615,7 +644,7 @@ class Bus:
         await self._roster.put(info.key(), info.model_dump_json().encode())
         return info
 
-    # -- T7.5: model requests (human-gated model provisioning) --------------
+    # -- model requests (human-gated model provisioning) --------------
     async def ensure_model_requests(self) -> None:
         """Ensure the model-request KV bucket exists (history keeps decisions)."""
         assert self.js is not None
@@ -660,7 +689,7 @@ class Bus:
             out.append(ModelRequest.model_validate_json(entry.value))
         return sorted(out, key=lambda r: r.created_at, reverse=True)
 
-    # -- T7: model reputation ------------------------------------------------
+    # -- model reputation ------------------------------------------------
     async def get_reputation(self, model: str) -> ModelReputation:
         """Fetch the reputation entry for a model; defaults if never recorded."""
         assert self.kv is not None
@@ -671,7 +700,7 @@ class Bus:
             return ModelReputation(model=model)
 
     async def record_reputation(self, model: str, approved: bool) -> ModelReputation:
-        """Record a critic verdict against the coder model (T7).
+        """Record a critic verdict against the coder model.
 
         An approval clears the consecutive-rejection streak; a rejection
         increments it. Best effort only.
@@ -695,7 +724,7 @@ class Bus:
         *,
         verdict_rejected: bool | None = None,
     ) -> tuple[ModelReputation, ModelReputation]:
-        """Record a feedback event that touches *both* the coder and critic (roadmap #3).
+        """Record a feedback event that touches *both* the coder and critic.
 
         When the critic has rejected a coder output ``k`` times in a row
         (``verdict_rejected=True`` is passed from the k-th rejection), the
@@ -739,7 +768,7 @@ class Bus:
                 out.append(ModelReputation.model_validate_json(entry.value))
         return sorted(out, key=lambda r: r.model)
 
-    # -- T6.8: capacity profile per route --------------------------------------
+    # -- capacity profile per route --------------------------------------
     async def get_capacity(self, route: str) -> Profile | None:
         """Fetch the capacity profile for a ``node:model`` route; None if never recorded."""
         assert self.kv is not None
@@ -780,7 +809,7 @@ class Bus:
         await self.nc.publish(SUBJECT_MODEL_DECISION, envelope.model_dump_json().encode())
 
     async def publish_model_intent(self, intent: ModelIntent) -> None:
-        """Send a model-manager intent (Baustein 3, E9 T9.10).
+        """Send a model-manager intent.
 
         The orchestrator states *demand* (e.g. ENSURE), the ModelManager
         process — subscribing on ``mesh.model.intent`` — executes it against
@@ -815,7 +844,7 @@ class Bus:
         )
         await self.nc.publish(SUBJECT_SHUTDOWN, envelope.model_dump_json().encode())
 
-    # -- M9: capability grants (permission chain) --------------------------
+    # -- capability grants (permission chain) --------------------------
     async def ensure_grants(self) -> None:
         """Ensure the grant-ledger KV bucket exists."""
         assert self.js is not None
@@ -875,7 +904,7 @@ class Bus:
             out.append(GrantRecord.model_validate_json(entry.value))
         return out
 
-    # -- M7: revocation tombstones -------------------------------------------
+    # -- revocation tombstones -------------------------------------------
 
     async def ensure_revocations(self) -> None:
         """Ensure the revocation-tombstone KV bucket exists."""
@@ -1035,7 +1064,7 @@ class Bus:
             out.append(TaskObservation.model_validate_json(entry.value))
         return out
 
-    # -- M8: trust ledger --------------------------------------------------
+    # -- trust ledger --------------------------------------------------
     async def ensure_trust(self) -> None:
         """Ensure the trust-ledger KV bucket exists."""
         assert self.js is not None
@@ -1110,11 +1139,11 @@ class Bus:
             out.append(TrustEntry.model_validate_json(entry.value))
         return out
 
-    # -- M10: queryable mesh ledger (hive tracker) -------------------------
+    # -- queryable mesh ledger (hive tracker) -------------------------
     async def read_ledger(self) -> dict:
         """Consolidated mesh state: registry + grants + trust + task states.
 
-        The "weak pheromone field" (plan §0.5, D5): any coordinating agent can
+        The "weak pheromone field": any coordinating agent can
         read this instead of exchanging ad-hoc state messages. Task entries are
         kept light (no plan/code/critique payloads).
         """
@@ -1207,7 +1236,7 @@ class Bus:
         role: str | None = None,
         node: str | None = None,
     ) -> TaskSnapshot | None:
-        """M11: CAS-claim a claimable RECEIVED task. Conflict => None.
+        """CAS-claim a claimable RECEIVED task. Conflict => None.
 
         Reads the raw KV entry (revision included), mutates only if the task
         is still unclaimed, then PUTs with last=revision. Two agents racing
@@ -1223,7 +1252,7 @@ class Bus:
         except (KeyError, NotFoundError):
             return None
         snapshot = TaskSnapshot.model_validate_json(entry.value)
-        # M14: an intermediate state may be claimable ONLY as a worker-driven
+        # an intermediate state may be claimable ONLY as a worker-driven
         # role handoff (next_role set); legacy tasks must be in RECEIVED.
         if (
             snapshot.state in TERMINAL_STATES
@@ -1232,16 +1261,16 @@ class Bus:
             or (snapshot.state is not TaskState.RECEIVED and not snapshot.next_role)
         ):
             return None
-        # M7: revocation gate — a claim from a revoked node is denied outright
+        # revocation gate — a claim from a revoked node is denied outright
         # (fail-closed, before any CAS write). In-flight tasks are untouched.
         node_id = node if node is not None else worker_id.partition(":")[0]
         if node_id and await self.revocation_of(node_id) is not None:
             log.warning("claim %s denied: node %s revoked", task_id, node_id)
             return None
-        # M14: worker-driven pipeline — only the next scheduled role may claim.
+        # worker-driven pipeline — only the next scheduled role may claim.
         if role is not None and snapshot.next_role and snapshot.next_role != role:
             return None
-        # T6: resource-aware claim — a task with needs is only claimable by a
+        # resource-aware claim — a task with needs is only claimable by a
         # node whose live roster entry satisfies them (fail-closed).
         # VRAM/model constraints apply to the executing (coder) claim only;
         # infrastructure roles (planner/critic) run fixed per-node models.
@@ -1261,7 +1290,7 @@ class Bus:
             )
         except Exception:  # noqa: BLE001 - CAS conflict: someone else was faster
             return None
-        # M8: submitter-signed attribution into the trust ledger — written at
+        # submitter-signed attribution into the trust ledger — written at
         # the moment the CAS claim wins, because the orchestrator referee loop
         # ticks every 5s and loses the race against a fast worker otherwise.
         # Only ids that hold a grant earn trust on claim. A self-asserted name
@@ -1282,7 +1311,7 @@ class Bus:
     async def release_claim(
         self, task_id: str, reason: str, role: Role | None = None
     ) -> TaskSnapshot | None:
-        """P5.1: release a dead claim and make the task claimable again.
+        """Release a dead claim and make the task claimable again.
 
         CAS on the KV revision: if the snapshot changed under us (a live
         worker advanced it, or another reaper won) the update is rejected and
@@ -1416,7 +1445,7 @@ class Bus:
         )
 
     async def pull_model_decisions(self, durable: str = "worker-model-decisions"):
-        """T7.5: subscribe to approve/reject decisions for model requests."""
+        """subscribe to approve/reject decisions for model requests."""
         assert self.js is not None
         return await self._pull(
             SUBJECT_MODEL_DECISION,
@@ -1469,7 +1498,7 @@ def SUBJECT_CMD_FOR(role: Role) -> str:
 
 
 async def emit_debate(bus: Bus, snapshot: TaskSnapshot, role: Role) -> None:
-    """T5: stream the coder/critic negotiation as readable events.
+    """stream the coder/critic negotiation as readable events.
 
     Emits `debate.code` (coder summary + files) or `debate.critique`
     (verdict + summary + top issues) and records them into the snapshot

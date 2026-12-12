@@ -1,4 +1,4 @@
-"""M14: worker-driven pipeline — a claimed worker runs its role and hands the
+"""worker-driven pipeline — a claimed worker runs its role and hands the
 task to the next role by making it claimable (no orchestrator dispatch)."""
 
 from __future__ import annotations

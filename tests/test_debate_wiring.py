@@ -1,4 +1,4 @@
-"""T3.13 wiring: ``stop_trigger``/``should_stop`` must actually stop the loop.
+"""Wiring: ``stop_trigger``/``should_stop`` must actually stop the loop.
 
 Three layers are pinned here:
 

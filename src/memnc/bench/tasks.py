@@ -1,4 +1,4 @@
-"""Bench task set for the swarm-vs-single benchmark (roadmap 14.15.9).
+"""Bench task set for the swarm-vs-single benchmark.
 
 24 tasks, three tiers (easy / medium / hard, 8 each). Every task is
 auto-verified by a deterministic checker (no LLM judge): the checker loads

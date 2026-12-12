@@ -1,4 +1,4 @@
-"""M16 mesh-clarify: peers get one consult round before the human is asked."""
+"""mesh-clarify: peers get one consult round before the human is asked."""
 
 from __future__ import annotations
 

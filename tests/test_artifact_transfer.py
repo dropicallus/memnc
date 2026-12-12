@@ -125,9 +125,10 @@ async def test_reimport_is_a_noop(tmp_path):
 @pytest.mark.asyncio
 async def test_payload_carries_meta_for_the_next_node():
     bus, store = _bus()
-    await bus.publish_artifacts("t1", 7, {"a.py": "x\n"}, {"node": "node-a", "commit": "deadbeef"})
+    meta = {"node": "origin-node", "commit": "0" * 40}
+    await bus.publish_artifacts("t1", 7, {"a.py": "x\n"}, meta)
     body = json.loads(store.objects["t1/rev-0007.json"])
-    assert body["meta"] == {"node": "node-a", "commit": "deadbeef"}
+    assert body["meta"] == meta
     assert body["files"] == {"a.py": "x\n"}
 
 

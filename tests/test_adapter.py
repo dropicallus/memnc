@@ -1,4 +1,4 @@
-"""Unit tests for the M7 capability registry model and the agent adapter.
+"""Unit tests for the capability registry model and the agent adapter.
 
 These run without NATS: they only exercise the pure schema/validation parts of
 :mod:`memnc.schema` (``Capability.key`` / ``from_key`` / JSON round-trip) and

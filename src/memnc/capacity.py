@@ -1,4 +1,4 @@
-"""Capacity profile per node:model route: probation, promotion and decay (plan §6.5).
+"""Capacity profile per node:model route: probation, promotion and decay.
 
 Pure logic. No bus, no clock: callers pass ``now`` in epoch seconds and
 persist the returned profile. Retirement is not decided here; it stays
@@ -9,7 +9,7 @@ from __future__ import annotations
 
 import math
 import random
-from dataclasses import dataclass, replace
+from dataclasses import asdict, dataclass, replace
 from enum import StrEnum
 
 
@@ -46,14 +46,39 @@ class Profile:
         return max(0.0, self.trials - self.successes)
 
 
+@dataclass(frozen=True)
+class Policy:
+    """Lifecycle thresholds in one object.
+
+    The defaults are the module constants; :meth:`from_settings` reads the
+    deployment's ``capacity_*`` settings. Passing one object keeps the
+    lifecycle functions from growing a parameter per threshold and lets the
+    caller decide once per process which numbers apply.
+    """
+
+    probation_trials: int = PROBATION_TRIALS
+    z: float = Z_95
+    min_trials: int = MIN_TRIALS
+    half_life_s: float = float(DEFAULT_HALF_LIFE_S)
+
+    @classmethod
+    def from_settings(cls, settings) -> Policy:
+        """Policy from the ``capacity_*`` settings; defaults when None."""
+        probation, z, half_life_s = resolve_thresholds(settings)
+        return cls(probation_trials=probation, z=z, half_life_s=half_life_s)
+
+
+DEFAULT_POLICY = Policy()
+"""Policy with the module defaults; used when a caller passes none."""
+
+
 def resolve_thresholds(settings=None) -> tuple[int, float, float]:
     """(probation_tasks, z, half_life_s) from Settings, else module defaults.
 
     Reads ``capacity_probation_tasks`` / ``capacity_wilson_z`` /
-    ``capacity_half_life_days`` (plan §6.5, E6) and converts the half-life
-    from days to seconds. When ``settings`` is None the module constants
-    (PROBATION_TRIALS, Z_95, DEFAULT_HALF_LIFE_S) are returned unchanged,
-    so behaviour is identical when the settings are unset.
+    ``capacity_half_life_days`` and converts the half-life from days to
+    seconds. When ``settings`` is None the module constants are returned
+    unchanged, so behaviour is identical when the settings are unset.
     """
     if settings is None:
         return PROBATION_TRIALS, Z_95, float(DEFAULT_HALF_LIFE_S)
@@ -76,30 +101,27 @@ def wilson_lower(successes: float, trials: float, z: float = Z_95) -> float:
     return max(0.0, (centre - margin) / denom)
 
 
+MIN_DECAY_S = 1.0
+"""Below this elapsed time, decay carries no signal (clock jitter only)."""
+
+
 def _decayed(p: Profile, now: float, half_life_s: float) -> Profile:
     elapsed = max(0.0, now - p.updated_at)
-    # Decay is measured against a half-life in days. Applying it for a few
-    # hundred microseconds of clock jitter still shaves a sliver off the
-    # counters, so `trials` climbs as 19.999999987 and never reaches the
-    # integer threshold used for promotion. Below a second the elapsed time
-    # carries no signal: leave the profile untouched.
-    if elapsed < 1.0 or half_life_s <= 0:
+    # Half-lives are measured in days; sub-second elapsed time is clock
+    # jitter, not evidence age, and must not shave the counters (trials would
+    # approach 19.99... and never reach the promotion threshold).
+    if elapsed < MIN_DECAY_S or half_life_s <= 0:
         return p
     factor = 0.5 ** (elapsed / half_life_s)
     return replace(p, trials=p.trials * factor, successes=p.successes * factor, updated_at=now)
 
 
-def _advanced(
-    p: Profile,
-    probation_trials: int = PROBATION_TRIALS,
-    z: float = Z_95,
-    min_trials: int = MIN_TRIALS,
-) -> Profile:
-    lb = wilson_lower(p.successes, p.trials, z)
+def _advanced(p: Profile, policy: Policy = DEFAULT_POLICY) -> Profile:
+    lb = wilson_lower(p.successes, p.trials, policy.z)
     if (
         p.phase is Phase.CANDIDATE
-        and p.seen >= probation_trials
-        and p.trials >= min_trials
+        and p.seen >= policy.probation_trials
+        and p.trials >= policy.min_trials
         and lb >= PROMOTE_LB
     ):
         return replace(p, phase=Phase.PROVEN)
@@ -117,45 +139,35 @@ def new_profile(route: str, now: float) -> Profile:
 def recompute_score(
     p: Profile,
     now: float,
-    half_life_s: float = DEFAULT_HALF_LIFE_S,
-    z: float = Z_95,
-    min_trials: int = MIN_TRIALS,
+    policy: Policy = DEFAULT_POLICY,
 ) -> tuple[float, Phase]:
     """Pure: (Wilson lower bound, lifecycle state) for ``p`` as of ``now``.
 
-    Applies the half-life decay weight ``0.5 ** (age_days / HALF_LIFE_DAYS)``
-    to the raw counters before the Wilson computation, so stale evidence
-    fades. The input profile is never mutated.
+    Applies the policy's half-life decay to the raw counters before the
+    Wilson computation, so stale evidence fades. The input is never mutated.
     """
-    decayed = _decayed(p, now, half_life_s)
-    score = wilson_lower(decayed.successes, decayed.trials, z)
-    phase = _advanced(decayed, min_trials=min_trials, z=z).phase
-    return score, phase
+    decayed = _decayed(p, now, policy.half_life_s)
+    score = wilson_lower(decayed.successes, decayed.trials, policy.z)
+    return score, _advanced(decayed, policy).phase
 
 
 def current(
     p: Profile,
     now: float,
-    half_life_s: float = DEFAULT_HALF_LIFE_S,
-    probation_trials: int = PROBATION_TRIALS,
-    z: float = Z_95,
-    min_trials: int = MIN_TRIALS,
+    policy: Policy = DEFAULT_POLICY,
 ) -> Profile:
     """The profile as of ``now``: decayed, with its phase re-checked."""
-    return _advanced(_decayed(p, now, half_life_s), probation_trials, z, min_trials)
+    return _advanced(_decayed(p, now, policy.half_life_s), policy)
 
 
 def record(
     p: Profile,
     ok: bool,
     now: float,
-    half_life_s: float = DEFAULT_HALF_LIFE_S,
-    probation_trials: int = PROBATION_TRIALS,
-    z: float = Z_95,
-    min_trials: int = MIN_TRIALS,
+    policy: Policy = DEFAULT_POLICY,
 ) -> Profile:
     """Add one attempt outcome (success or failure) and re-check the phase."""
-    decayed = _decayed(p, now, half_life_s)
+    decayed = _decayed(p, now, policy.half_life_s)
     updated = replace(
         decayed,
         seen=decayed.seen + 1,
@@ -163,19 +175,14 @@ def record(
         successes=decayed.successes + (1 if ok else 0),
         updated_at=now,
     )
-    return _advanced(updated, probation_trials, z, min_trials)
+    return _advanced(updated, policy)
 
 
 def to_dict(p: Profile) -> dict:
-    """Serialise a profile for persistence. Pure; no clock is read."""
-    return {
-        "route": p.route,
-        "phase": str(p.phase),
-        "seen": p.seen,
-        "trials": p.trials,
-        "successes": p.successes,
-        "updated_at": p.updated_at,
-    }
+    """Serialise a profile for persistence (phase as text). Pure; no clock is read."""
+    data = asdict(p)
+    data["phase"] = str(p.phase)
+    return data
 
 
 _LEGACY_PHASES = {"degraded": Phase.DEMOTED}
@@ -230,6 +237,7 @@ def choose_route(
     now: float,
     rng: random.Random,
     explore_share: float = EXPLORE_SHARE,
+    policy: Policy = DEFAULT_POLICY,
 ) -> str | None:
     """Pick one ``node:model`` route from ``candidates`` (preference order).
 
@@ -250,7 +258,7 @@ def choose_route(
         if profile is None:
             probation.append(route)
             continue
-        scored = current(profile, now)
+        scored = current(profile, now, policy)
         if scored.phase is Phase.CANDIDATE:
             probation.append(route)
         else:

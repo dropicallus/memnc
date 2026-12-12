@@ -135,12 +135,12 @@ def _node_pubs(node: str) -> list[str]:
     # Worker egress, deny-by-default beyond this. Dynamic ids (task_id,
     # step_id) cannot be baked into a static config, so the worker gets
     # narrowly-wildcarded subjects instead of the blanket `mesh.>` the
-    # shared token implied; per-task isolation is a M7/account-level follow-up.
+    # shared token implied; per-task isolation is an account-level follow-up.
     return [
         f"mesh.node.{node}.>",  # own heartbeat + node telemetry
-        f"mesh.node.health.{node}",  # T3: HealthPublisher (SUBJECT_HEALTH)
+        f"mesh.node.health.{node}",  # HealthPublisher (SUBJECT_HEALTH)
         "mesh.task.*.events",  # append to task event streams
-        # M16: a worker that plans locally fans its sub-steps out through the
+        # a worker that plans locally fans its sub-steps out through the
         # submit subject. Without this the worker's fanout dies on an ACL
         # violation and the step silently retries forever.
         "mesh.task.submit.>",
@@ -152,11 +152,11 @@ def _node_pubs(node: str) -> list[str]:
         # subject mesh.api.request.*; without this publish right the retry
         # button dies on a NATS permissions violation.
         "mesh.api.request.>",
-        # P5.1: the worker dead-letters a command it refused to run. Without
+        # The worker dead-letters a command it refused to run. Without
         # this the DLQ publish is denied, the message redelivers to exhaustion
         # and a poisoned task blocks the whole role.
         "mesh.dlq",
-        "mesh.ledger",  # M11 claim CAS
+        "mesh.ledger",  # claim CAS
         "mesh.registry.register",
         "mesh.registry.withdraw",
         "mesh.model.decision",  # T-pull votes

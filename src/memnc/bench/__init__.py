@@ -1,4 +1,4 @@
-"""memnc.bench — verified benchmark task set (roadmap 14.15.9).
+"""memnc.bench — verified benchmark task set.
 
 Task definitions: memnc.bench.tasks. Deterministic checkers:
 memnc.bench.checkers. Reference solutions: memnc.bench.solutions.

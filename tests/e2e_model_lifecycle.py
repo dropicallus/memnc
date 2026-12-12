@@ -1,17 +1,17 @@
-"""E2E: Modell-Lifecycle über den echten IntentListener (mesh.model.intent).
+"""E2E: model lifecycle through the real IntentListener (mesh.model.intent).
 
-Regressionstest (Marker: e2e) für die Modell-Verwaltung auf einem echten
-lauffendem ModelManager-Prozess. Der Test publisht einen ModelIntent (ensure)
-auf NATS mesh.model.intent — genau wie der Orchestrator via
-bus.publish_model_intent — und verifiziert über den Health-Loop des Managers
-(NodeHealth auf mesh.node.health.<node>, mit models-dict), dass das Modell
-geladen und nach einem unload-Intent wieder gestoppt wird.
+Regression test (marker: e2e) for model management against a real running
+ModelManager process. The test publishes a ModelIntent (ensure) on NATS
+mesh.model.intent, exactly like the orchestrator via
+bus.publish_model_intent, and verifies through the manager's health loop
+(NodeHealth on mesh.node.health.<node>, including the models dict) that the
+model is loaded and stopped again after an unload intent.
 
-Voraussetzungen (Produktions-Setup):
-  * memnc-model-manager.service läuft (MCP + IntentListener + Health-Loop)
-  * NATS auf nats://127.0.0.1:4222, Client mit publish-Recht auf mesh.model.intent
-    und subscribe-Recht auf mesh.node.health.<node>
-  * NKey-Seed: secrets/<hostname>-gpu.nk (default) oder $MEMNC_NKEYS_SEED
+Requirements (production setup):
+  * memnc-model-manager.service is running (MCP + IntentListener + health loop)
+  * NATS on nats://127.0.0.1:4222, client allowed to publish mesh.model.intent
+    and subscribe mesh.node.health.<node>
+  * NKey seed: secrets/<hostname>-gpu.nk (default) or $MEMNC_NKEYS_SEED
 
 Nur wenn NATS_PUBLISH=1: echte Intents werden publiziert (Ausgangszustand
 muss `stopped` sein). Modell per --model (default qwen38-27b-q4km,
@@ -38,7 +38,7 @@ from memnc.schema import (
 
 
 class HealthWatcher:
-    """Abonniert den Health-Loop des Managers und beobachtet ein Modell."""
+    """Subscribe to the manager health loop and watch one model."""
 
     def __init__(self, bus: Bus, node: str, model: str):
         self.bus = bus
@@ -55,8 +55,8 @@ class HealthWatcher:
                 health = NodeHealth(**env["payload"])
             except Exception:  # noqa: BLE001 - ignore malformed
                 return
-            # Health publiziert nur GELADENE Modelle: „stopped" heißt
-            # „Health gesehen und Modell fehlt im dict", nicht loaded=False.
+            # Health only publishes LOADED models: "stopped" means
+            # "health seen and the model is absent from the dict", not loaded=False.
             self.state = (
                 "loaded" if health.models.get(self.model) else "stopped"
             )
@@ -78,8 +78,8 @@ class HealthWatcher:
                 return
             await asyncio.sleep(3)
         raise AssertionError(
-            f"{self.model} nicht in {want!r} innerhalb {timeout_s}s — "
-            f"letzter Stand {self.state!r}"
+            f"{self.model} not in {want!r} within {timeout_s}s (last state "
+            f"{self.state!r})"
         )
 
 
@@ -122,9 +122,9 @@ async def main() -> int:
         print(f"  initial state: {watcher.state!r}")
 
         if not publish:
-            print("[DRY] NATS_PUBLISH=1 nicht gesetzt — keine Intents publiziert. "
-                  f"Modell blieb {watcher.state!r}.")
-            return 77  # Gelb: Setup ok, nur kein Publish
+            print("[DRY] NATS_PUBLISH=1 not set, no intents published; "
+                  f"model stayed {watcher.state!r}.")
+            return 77  # yellow: setup fine, nothing published
 
         # 1) ensure -> Modell soll geladen werden
         await _publish_intent(bus, ModelIntentOp.ENSURE, args.model, args.node)

@@ -1,4 +1,4 @@
-"""Settings knobs for the capacity profile (plan §6.5, roadmap E6)."""
+"""Settings knobs for the capacity profile."""
 
 import pytest
 from pydantic import ValidationError

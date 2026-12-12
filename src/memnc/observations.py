@@ -6,9 +6,9 @@ Design origin: eclipse-score/mcp-servers `libs/score-context`
 
 This slice defines the *schema* only — what a worker/orchestrator can
 deposit about a finished task. Persisting observations into a graph
-store and the trace-following attention are later slices (§14.12 steps
+store and the trace-following attention are later slices (steps
 2+). Schema versioning is mandatory: old payloads must never silently
-distort ranking (open point (c) in §14.12).
+distort ranking (open point (c)).
 """
 
 from __future__ import annotations
@@ -22,7 +22,7 @@ from memnc.taskclass import task_class
 
 OBSERVATION_SCHEMA_VERSION = 2
 
-# Dedicated KV bucket for the experience graph (plan section 14.13, step 1).
+# Dedicated KV bucket for the experience graph.
 # NOTE: KV *bucket* names must not contain dots (keys may); "mesh.observations"
 # from the plan sketch would raise InvalidBucketNameError on connect.
 OBSERVATIONS_BUCKET = "mesh_observations"
@@ -35,7 +35,7 @@ _PAIR_SEP = "|+|"
 class TaskObservation(BaseModel):
     """One finished task as experienced by the mesh.
 
-    Everything here is already recorded on the TaskSnapshot (T4-Rest);
+    Everything here is already recorded on the TaskSnapshot;
     this model is the normalized, versioned projection of it.
     """
 
@@ -73,7 +73,7 @@ class TaskObservation(BaseModel):
     def synergy_pairs(self) -> list[str]:
         """Unordered cooperation pairs ("a|+|b") of distinct models.
 
-        Same model on two roles produces no self-edge (§14.12).
+        Same model on two roles produces no self-edge.
         """
         return [_PAIR_SEP.join(pair) for pair in combinations(self.model_names(), 2)]
 

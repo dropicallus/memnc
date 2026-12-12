@@ -1,4 +1,4 @@
-"""Unit tests for the confidence-triggered ask (roadmap E4, Task safety, v1).
+"""Unit tests for the confidence-triggered ask.
 
 Coverage required by the task:
 1. Each deterministic trigger fires and produces an ask decision with a

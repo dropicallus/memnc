@@ -1,4 +1,4 @@
-"""Roadmap E9 — fleet and model serving tests.
+"""Fleet and model serving tests.
 
 Covers the model-serving surface without pulling in heavy ML frameworks:
 the inference backends are replaced by ``unittest.mock`` doubles, so the
@@ -24,7 +24,7 @@ import pytest
 from memnc.schema import Envelope, Kind, ModelEntry, ModelIntent, ModelIntentOp, NodeHealth
 
 # ---------------------------------------------------------------------------
-# Lightweight serving primitives (the E9 model/server surface, mocked backends)
+# Lightweight serving primitives (model/server surface, mocked backends)
 # ---------------------------------------------------------------------------
 
 # Quantization bit-widths: a node supports a quant only if its declared

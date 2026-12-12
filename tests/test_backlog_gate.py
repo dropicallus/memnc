@@ -32,7 +32,7 @@ def test_in_progress_row_is_not_gated():
 
 
 def test_deferred_row_blocks_with_reason():
-    text = _roadmap("| T6.3 | Cold start W_proj | ⏸ | P7.2 · roadmap §22 |\n")
+    text = _roadmap("| T6.3 | Cold start W_proj | ⏸ | P7.2 ·  |\n")
     reason = cli._roadmap_claim_block("some title [T6.3] here", text)
     assert reason is not None and "DEFERRED" in reason
 

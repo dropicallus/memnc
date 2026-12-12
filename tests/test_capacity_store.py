@@ -1,4 +1,4 @@
-"""T6.8 storage: capacity profiles persisted per node:model route in the KV."""
+"""Storage: capacity profiles persisted per node:model route in the KV."""
 
 from __future__ import annotations
 

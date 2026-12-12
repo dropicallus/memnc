@@ -1,4 +1,4 @@
-"""T2: VRAM live-probe — real free/total VRAM per node, never registry JSON.
+"""VRAM live-probe — real free/total VRAM per node, never registry JSON.
 
 Order of preference (all-AMD fleet):
 1. sysfs /sys/class/drm/cardN/device/mem_info_vram_{used,total} (works on
@@ -14,6 +14,8 @@ from __future__ import annotations
 import json
 import subprocess  # noqa: S404 - fixed-argv fallback probes only
 from pathlib import Path
+
+from .units import MIB
 
 SYSFS_DRM = Path("/sys/class/drm")
 VRAM_TOTAL_FILE = "mem_info_vram_total"
@@ -173,7 +175,7 @@ def vram_summary(
     sysfs_used: float = 0.0, sysfs_total: float = 0.0
 ) -> tuple[float, float]:
     """Bytes -> MB (as the twin reports them)."""
-    return sysfs_used / 2**20, sysfs_total / 2**20
+    return sysfs_used / MIB, sysfs_total / MIB
 
 
 def _urlopen(url: str, timeout: float):
@@ -199,9 +201,9 @@ def fetch_loaded_models(base_url: str) -> list[dict]:
         if m.get("size_vram", 0) > 0:
             entry: dict = {
                 "model": m["name"],
-                "vram_mb": round(m["size_vram"] / 2**20, 1),
+                "vram_mb": round(m["size_vram"] / MIB, 1),
             }
-            # MM1 capability matrix: best-effort extras from the /api/ps
+            # Capability matrix: best-effort extras from the /api/ps
             # payload; keys are omitted when the backend does not report them.
             details = m.get("details") or {}
             quant = details.get("quantization_level")

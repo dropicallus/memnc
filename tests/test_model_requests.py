@@ -1,4 +1,4 @@
-"""T7.5: model demand planning — pure-logic tests (planner + request lifecycle)."""
+"""model demand planning — pure-logic tests (planner + request lifecycle)."""
 
 from __future__ import annotations
 

@@ -1,4 +1,4 @@
-"""GEPA-style bench-driven prompt evolution (roadmap 15.3 item 4).
+"""GEPA-style bench-driven prompt evolution.
 
 DESIGN (before code, per repo rule). Evidence: GEPA / Genetic-Pareto
 (Agrawal et al., ICLR 2026) — reflective prompt mutation from ~10% of

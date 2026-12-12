@@ -1,4 +1,4 @@
-"""T11.3 regression: trust credit on claim only for ids that hold a grant.
+"""Regression: trust credit on claim only for ids that hold a grant.
 
 Covers the claim path's trust gate in ``Bus.try_claim``:
 

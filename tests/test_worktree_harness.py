@@ -1,4 +1,4 @@
-"""T5.2: harness runs (opencode/claude-code/...) get a worktree too.
+"""harness runs (opencode/claude-code/...) get a worktree too.
 
 The in-proc coder loop writes artifacts through ``_run_in_worktree``; harness
 runs edit files directly, so without this they would touch the shared repo

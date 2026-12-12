@@ -1,4 +1,4 @@
-"""T5: the M14 self-pipeline emits debate.code/debate.critique events."""
+"""The self-pipeline emits debate.code/debate.critique events."""
 
 from __future__ import annotations
 

@@ -1,4 +1,4 @@
-"""MM1: the health-announce publisher populates capability-matrix fields.
+"""the health-announce publisher populates capability-matrix fields.
 
 Hermetic: the bus is a recording stub; the VRAM probe and the backend
 /api/ps helper are monkeypatched. No live NATS or backend required.
