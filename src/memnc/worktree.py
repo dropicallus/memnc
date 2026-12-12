@@ -207,15 +207,41 @@ def merge_gate_from_env() -> MergeGate | None:
     return shell_gate(raw)
 
 
+_IDENTITY_ENV = (
+    "GIT_AUTHOR_NAME",
+    "GIT_AUTHOR_EMAIL",
+    "GIT_COMMITTER_NAME",
+    "GIT_COMMITTER_EMAIL",
+)
+
+
+def _git_env() -> dict[str, str]:
+    """Env for a git subprocess: no repo redirection, but keep the identity.
+
+    All ``GIT_*`` variables are dropped so git resolves the repository purely
+    from ``cwd`` — a parent process leaking ``GIT_DIR``/``GIT_INDEX_FILE`` must
+    not redirect the index to a wrong ``.git/index``. The four identity
+    variables are the exception: the worker image sets them
+    (``GIT_AUTHOR_NAME=memnc-bot``), and dropping them silently attributed every
+    task commit to whatever ``user.name`` the checkout happened to carry.
+    Committer identity is derived from the author one when only that is set,
+    because git names the committer — and therefore the default author — from
+    the process env.
+    """
+    env = {k: v for k, v in os.environ.items() if not k.startswith("GIT_") or k in _IDENTITY_ENV}
+    if "GIT_COMMITTER_NAME" not in env and "GIT_AUTHOR_NAME" in env:
+        env["GIT_COMMITTER_NAME"] = env["GIT_AUTHOR_NAME"]
+    if "GIT_COMMITTER_EMAIL" not in env and "GIT_AUTHOR_EMAIL" in env:
+        env["GIT_COMMITTER_EMAIL"] = env["GIT_AUTHOR_EMAIL"]
+    return env
+
+
 async def _git(*args: str, cwd: Path, check: bool = True) -> str:
     """Run git, return stdout. Raises ``_GitError`` on nonzero exit when check.
 
-    The subprocess env is scrubbed of all ``GIT_*`` variables so git resolves
-    the repository purely from ``cwd`` — a parent process (or test) that leaks
-    ``GIT_DIR``/``GIT_INDEX_FILE`` must not redirect the index to a wrong
-    ``.git/index`` and fail with "index file open failed: Not a directory".
+    See ``_git_env`` for what survives the env scrub.
     """
-    env = {k: v for k, v in os.environ.items() if not k.startswith("GIT_")}
+    env = _git_env()
     proc = await asyncio.create_subprocess_exec(
         "git",
         *args,

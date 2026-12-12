@@ -1679,7 +1679,14 @@ class Worker:
                 error=(
                     "harness produced no file changes"
                     f" (harness={harness_name}, tool_steps={result.tool_events},"
-                    f" summary={(result.summary or '')[:200]!r})"
+                    f" summary={(result.summary or '')[:200]!r}"
+                    # A stopReason=length run is the common shape of this
+                    # failure: the model spends the output budget on reading
+                    # and thinking, the stream ends, and nothing was written.
+                    # Naming it separates "budget too small" from "model
+                    # refused to write", which need opposite fixes.
+                    + (", stopReason=length" if getattr(result, "truncated", False) else "")
+                    + ")"
                     + (f"; {detail}" if detail else "")
                 ),
                 tool_steps=result.tool_events,
