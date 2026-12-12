@@ -26,6 +26,7 @@ import inspect
 import logging
 import os
 import re
+import shutil
 import tempfile
 import time
 import uuid
@@ -272,22 +273,52 @@ async def current_branch(repo: Path) -> str:
 
 
 async def create_worktree(
-    repo: Path, base_ref: str | None = None, prefix: str = "mem-"
+    repo: Path,
+    base_ref: str | None = None,
+    prefix: str = "mem-",
+    branch: str | None = None,
 ) -> tuple[Path, str]:
-    """Create a detached-per-task worktree under the system temp dir.
+    """Create a worktree on a per-task branch under the system temp dir.
 
-    A fresh throwaway branch is created from ``base_ref`` (default: HEAD). The
-    worktree lives outside the repo (temp dir) so it never pollutes the main
-    checkout and can be discarded wholesale on failure.
+    The worktree lives outside the repo (temp dir) so it never pollutes the main
+    checkout and can be discarded wholesale. ``branch`` names the branch
+    explicitly, which is how one task keeps a single branch across its steps;
+    without it a throwaway name is generated.
 
     Returns ``(worktree_path, branch)``.
     """
     await _git_bin()
     base = base_ref or (await current_branch(repo) or "HEAD")
-    branch = f"{prefix}{uuid.uuid4().hex[:10]}"
+    branch = branch or f"{prefix}{uuid.uuid4().hex[:10]}"
     path = Path(tempfile.mkdtemp(prefix="mtree-")) / branch
     await _git("worktree", "add", "-b", branch, str(path), base, cwd=repo)
     return path, branch
+
+
+async def attach_worktree(repo: Path, branch: str) -> Path | None:
+    """The worktree already checked out on ``branch``, or None."""
+    out = await _git("worktree", "list", "--porcelain", cwd=repo, check=False)
+    path: str | None = None
+    for line in out.splitlines():
+        if line.startswith("worktree "):
+            path = line[len("worktree ") :]
+        elif line.startswith("branch ") and path:
+            if line[len("branch ") :] == f"refs/heads/{branch}" and Path(path).is_dir():
+                return Path(path)
+            path = None
+    return None
+
+
+async def branch_exists(repo: Path, branch: str) -> bool:
+    out = await _git("rev-parse", "--verify", "--quiet", f"refs/heads/{branch}", cwd=repo, check=False)
+    return bool(out.strip())
+
+
+async def commit_on_branch(repo: Path, branch: str, commit: str) -> bool:
+    """True when ``commit`` is an ancestor of ``branch``."""
+    out = await _git("branch", "--contains", commit, "--format=%(refname:short)", cwd=repo, check=False)
+    return branch in out.split()
+
 
 
 async def commit_worktree(
@@ -583,34 +614,120 @@ async def prune_stale(repo: Path) -> int:
 class WorktreeTask:
     """Hand-rolled lifecycle for one sandboxed task.
 
+    One task owns exactly one branch (``mem-<task8>``) and one worktree at a
+    time. Later steps of the same task reuse the branch, so step 2 sees what
+    step 1 committed without anything landing on the shared checkout.
+
     Usage::
-        task = WorktreeTask(repo)
+
+        task = WorktreeTask(repo, task_id=task_id)
         wt, branch = await task.open()
         ...  # agent edits files under ``wt``
         commit = await task.commit("feat: implement X")
-        res = await task.merge_back()          # -> WorktreeResult
-        await task.close()                     # discard the tree/branch
+        url = await task.publish()            # push branch, open PR
+        await task.close()                    # drop the tree, keep the branch
     """
 
-    def __init__(self, repo: Path) -> None:
+    def __init__(self, repo: Path, task_id: str | None = None) -> None:
         self.repo = repo
+        self.task_id = task_id
         self.worktree: Path | None = None
         self.branch: str | None = None
         self.base: str | None = None
+        # Deterministic per task: every step of a task writes to this branch.
+        self.branch_name = f"mem-{task_id[:8]}" if task_id else None
 
     async def open(self) -> tuple[Path, str]:
-        if self.worktree is None:
+        if self.worktree is not None:
+            return self.worktree, self.branch  # type: ignore[return-value]
+        branch = self.branch_name
+        if branch is None:
             self.worktree, self.branch = await create_worktree(self.repo)
-            # The commit this branch was cut from. Artifact consumers compare
-            # against it to tell "file untouched since the task started" from
-            # "file moved on, do not overwrite it with this revision".
-            self.base = await _git("rev-parse", "HEAD", cwd=self.worktree, check=True)
-        return self.worktree, self.branch  # type: ignore[return-value]
+        else:
+            existing = await attach_worktree(self.repo, branch)
+            if existing is not None:
+                self.worktree = existing
+            elif await branch_exists(self.repo, branch):
+                path = Path(tempfile.mkdtemp(prefix="mtree-")) / branch
+                await _git("worktree", "add", str(path), branch, cwd=self.repo)
+                self.worktree = path
+            else:
+                # A previous step may have run on another node and pushed.
+                await _git("fetch", "--quiet", "origin", branch, cwd=self.repo, check=False)
+                base = f"origin/{branch}"
+                if not await _git("rev-parse", "--verify", "--quiet", base, cwd=self.repo, check=False):
+                    base = ""
+                self.worktree, _ = await create_worktree(self.repo, base_ref=base or None, branch=branch)
+            self.branch = branch
+        # The commit this branch was cut from. Artifact consumers compare
+        # against it to tell "file untouched since the task started" from
+        # "file moved on, do not overwrite it with this revision".
+        self.base = await _git(
+            "merge-base", self.branch or "HEAD", "HEAD", cwd=self.repo, check=False
+        ) or await _git("rev-parse", "HEAD", cwd=self.worktree, check=True)
+        return self.worktree, self.branch or ""  # type: ignore[return-value]
 
     async def commit(self, message: str, paths: list[str] | None = None) -> str:
         if self.worktree is None:
             raise RuntimeError("open() first")
         return await commit_worktree(self.worktree, message, paths)
+
+    async def publish(self, base_branch: str = "main") -> str:
+        """Push the task branch and make sure an open PR exists.
+
+        Returns the PR URL, or "" when the branch could not be pushed (no
+        remote, no credentials) or the PR could not be created. A failure here
+        never discards the branch: the commits stay recoverable locally.
+        """
+        if self.branch is None:
+            raise RuntimeError("open() first")
+        try:
+            await _git("push", "-u", "origin", self.branch, cwd=self.repo, check=True)
+        except _GitError as exc:
+            log.warning("task branch push failed", extra={"branch": self.branch, "error": str(exc)})
+            return ""
+        gh = shutil.which("gh")
+        if gh is None:
+            log.info("gh not installed, branch pushed without a PR", extra={"branch": self.branch})
+            return ""
+        try:
+            proc = await asyncio.create_subprocess_exec(
+                gh,
+                "pr",
+                "create",
+                "--base",
+                base_branch,
+                "--head",
+                self.branch,
+                "--title",
+                f"memnc {self.task_id or self.branch}",
+                "--body",
+                f"Task branch for `{self.task_id or self.branch}`.\n\n"
+                "Opened by the memnc worker. Review and merge when the task is green.",
+                cwd=str(self.repo),
+                stdout=asyncio.subprocess.PIPE,
+                stderr=asyncio.subprocess.PIPE,
+            )
+            out, err = await asyncio.wait_for(proc.communicate(), timeout=60)
+        except Exception as exc:  # noqa: BLE001 - publishing must not fail the task
+            log.warning("gh pr create failed", extra={"branch": self.branch, "error": str(exc)})
+            return ""
+        text = out.decode(errors="replace").strip()
+        if proc.returncode != 0:
+            # An open PR for the head already is the normal case from step 2 on.
+            detail = err.decode(errors="replace").strip()
+            if "already exists" in detail:
+                listed = await asyncio.create_subprocess_exec(
+                    gh, "pr", "view", self.branch, "--json", "url", "--jq", ".url",
+                    cwd=str(self.repo),
+                    stdout=asyncio.subprocess.PIPE,
+                    stderr=asyncio.subprocess.PIPE,
+                )
+                out2, _ = await asyncio.wait_for(listed.communicate(), timeout=60)
+                return out2.decode(errors="replace").strip()
+            log.warning("gh pr create failed", extra={"branch": self.branch, "error": detail[:300]})
+            return ""
+        return text
 
     async def merge_back(
         self,
@@ -625,8 +742,21 @@ class WorktreeTask:
     async def committed_on_main(self, commit: str) -> bool:
         return await commit_reachable(self.repo, commit)
 
+    async def committed_on_task(self, commit: str) -> bool:
+        if self.branch is None:
+            return False
+        return await commit_on_branch(self.repo, self.branch, commit)
+
     async def close(self, discard: bool = True) -> None:
-        if self.worktree is not None:
-            await remove_worktree(self.repo, self.worktree, discard=discard)
-            self.worktree = None
-            self.branch = None
+        """Drop the sandbox directory; the task branch itself always survives."""
+        if self.worktree is None:
+            return
+        # A task branch is shared by every step of the task, so deleting it on
+        # a failed step would throw away earlier steps' commits. Only the
+        # throwaway branches (no task id) may be deleted here.
+        await remove_worktree(
+            self.repo, self.worktree, discard=discard and self.task_id is None
+        )
+        self.worktree = None
+        # self.branch is kept: it is the task's identity and the DONE gate
+        # verifies the commit against it after the sandbox is gone.

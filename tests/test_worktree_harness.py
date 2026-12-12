@@ -123,7 +123,7 @@ def test_harness_runs_in_worktree(repo: Path, tmp_path: Path, monkeypatch) -> No
     assert seen and seen[0] != flat, "harness must not run in the shared workspace root"
     assert str(seen[0]) in prompts[0], "layout note must name the worktree the harness runs in"
     assert str(flat) not in prompts[0], "layout note must not point at the shared workspace root"
-    assert _sh("git", "ls-files", "harness_out.py", cwd=repo) == "harness_out.py"
+    assert _sh("git", "show", "mem-t1:harness_out.py", cwd=repo) == "y = 2"
     assert (flat / "harness_out.py").exists() is False
     assert "mtree-" not in _sh("git", "worktree", "list", cwd=repo)
 

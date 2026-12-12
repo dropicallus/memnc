@@ -90,7 +90,6 @@ from .worktree import (
     NothingToCommit,
     WorktreeTask,
     acceptance_gate,
-    commit_reachable,
     merge_gate_from_env,
     prune_stale,
 )
@@ -1370,6 +1369,7 @@ class Worker:
                     output,
                     run.tool_steps,
                     acceptance=str((envelope.payload or {}).get("acceptance") or ""),
+                    task_id=envelope.task_id,
                 )
             try:
                 apply_artifacts(
@@ -1441,15 +1441,16 @@ class Worker:
         return ("already-present" if identical else "acceptance-satisfied"), ""
 
     async def _run_in_worktree(
-        self, output, tool_steps: int, acceptance: str = ""
+        self, output, tool_steps: int, acceptance: str = "", task_id: str | None = None
     ) -> ResultPayload:
-        """T5.2: write coder artifacts into a git worktree, commit, merge back.
+        """T5.2: write coder artifacts into a git worktree, commit, publish.
 
         The interface is unchanged (a CoderOutput comes back), but the files
         land in a real git checkout created from WORKTREE_REPO_ROOT instead of
-        the (possibly gitignored, non-repo) workspace_root. The task commit is
-        merged --no-ff into the repo's current branch and DONE is only reported
-        once that commit is reachable from HEAD.
+        the (possibly gitignored, non-repo) workspace_root. One task owns one
+        branch (``mem-<task8>``); every step commits onto it and the shared
+        checkout is never touched. DONE is only reported once the commit is
+        reachable from that task branch.
         """
         repo = self.settings.worktree_repo_root
         if repo is None:
@@ -1458,8 +1459,9 @@ class Worker:
                 error="worktree_sandbox requires worktree_repo_root",
                 tool_steps=tool_steps,
             )
-        task = WorktreeTask(Path(repo))
-        merged = False
+        task = WorktreeTask(Path(repo), task_id=task_id)
+        sizes: dict[str, int] = {}
+        lines: dict[str, int] = {}
         claimed = claimed_contents(output)
         try:
             wt, _branch = await task.open()
@@ -1469,35 +1471,35 @@ class Worker:
             except NothingToCommit as exc:
                 # A clean tree is not automatically a failure (T4.9). One
                 # plausible cause is a retried step whose earlier attempt
-                # already merged the same bytes - but "plausible" is not a
+                # already committed the same bytes - but "plausible" is not a
                 # verdict, so _no_change_verdict demands evidence: acceptance
-                # criteria on HEAD, or bytes identical to HEAD.
-                reason, detail = await self._no_change_verdict(Path(repo), claimed, acceptance)
+                # criteria on the task branch, or bytes identical to it.
+                reason, detail = await self._no_change_verdict(wt, claimed, acceptance)
                 if not reason:
                     return ResultPayload(
                         ok=False,
                         error=f"{exc}: {detail}",
                         tool_steps=tool_steps,
                     )
-                # Nothing landed, so there is no diff for a merge gate to test:
-                # HEAD already satisfies the step. Carry the reason as evidence.
-                merged = True
                 return ResultPayload(
                     ok=True,
                     output=output.model_dump(),
                     prompt_version=PROMPT_VERSION,
                     tool_steps=tool_steps,
                     no_change=reason,
-                    artifact_sizes=verify_artifacts(Path(repo), checked_files(output)),
-                    artifact_lines=artifact_line_counts(Path(repo), checked_files(output)),
+                    artifact_sizes=verify_artifacts(wt, checked_files(output)),
+                    artifact_lines=artifact_line_counts(wt, checked_files(output)),
                 )
+            sizes = verify_artifacts(wt, checked_files(output))
+            lines = artifact_line_counts(wt, checked_files(output))
             # The plan's acceptance criteria are the first, cheapest gate; the
             # deployment-wide test gate (MEMNC_MERGE_GATE) still runs after.
-            await task.merge_back(
-                "merge memnc task artifacts",
-                gate=acceptance_gate(acceptance) or merge_gate_from_env(),
-            )
-            merged = True
+            gate = acceptance_gate(acceptance) or merge_gate_from_env()
+            if gate is not None:
+                outcome = gate(wt)
+                if asyncio.iscoroutine(outcome):
+                    await outcome
+            await task.publish()
         except Exception as exc:  # noqa: BLE001 - surface any git/worktree failure
             return ResultPayload(
                 ok=False,
@@ -1505,14 +1507,14 @@ class Worker:
                 tool_steps=tool_steps,
             )
         finally:
-            # A failed merge leaves the commit as the only copy of the work:
-            # keep the branch so it stays recoverable for inspection/retry.
-            await task.close(discard=merged)
-        # DONE gate: the task commit must actually be reachable from HEAD.
-        if not await commit_reachable(Path(repo), commit):
+            # The branch carries the work and is what the PR is opened from;
+            # only the (regenerable) worktree directory is dropped.
+            await task.close(discard=False)
+        # DONE gate: the task commit must actually be on the task branch.
+        if not await task.committed_on_task(commit):
             return ResultPayload(
                 ok=False,
-                error=f"task commit {commit} not reachable from {Path(repo)} HEAD",
+                error=f"task commit {commit} not reachable from {task.branch}",
                 tool_steps=tool_steps,
             )
         return ResultPayload(
@@ -1520,8 +1522,8 @@ class Worker:
             output=output.model_dump(),
             prompt_version=PROMPT_VERSION,
             tool_steps=tool_steps,
-            artifact_sizes=verify_artifacts(Path(repo), checked_files(output)),
-            artifact_lines=artifact_line_counts(Path(repo), checked_files(output)),
+            artifact_sizes=sizes,
+            artifact_lines=lines,
         )
 
     async def _run_harness(
@@ -1570,7 +1572,7 @@ class Worker:
         # too — same rule as the in-proc tool loop, one worktree per run.
         task: WorktreeTask | None = None
         if self.settings.worktree_sandbox and self.settings.worktree_repo_root:
-            task = WorktreeTask(Path(self.settings.worktree_repo_root))
+            task = WorktreeTask(Path(self.settings.worktree_repo_root), task_id=envelope.task_id)
             try:
                 workspace, _branch = await task.open()
             except Exception as exc:  # noqa: BLE001
@@ -1603,7 +1605,7 @@ class Worker:
             result = await harness.run(prompt, workspace, timeout_s=self.settings.coder_timeout_s)
         except Exception as exc:  # noqa: BLE001
             if task is not None:
-                await task.close()
+                await task.close(discard=True)
             return ResultPayload(ok=False, error=f"harness error: {exc}")
         log.info(
             "harness result",
@@ -1620,7 +1622,7 @@ class Worker:
 
         if not result.ok:
             if task is not None:
-                await task.close()
+                await task.close(discard=True)
             return ResultPayload(
                 ok=False,
                 error=result.error or f"harness {harness_name} failed",
@@ -1648,7 +1650,7 @@ class Worker:
         errors = python_syntax_errors(changed)
         if errors:
             if task is not None:
-                await task.close()
+                await task.close(discard=True)
             return ResultPayload(
                 ok=False,
                 error="python syntax error: " + "; ".join(errors),
@@ -1663,11 +1665,9 @@ class Worker:
             # T4.9: an empty diff is also what a retried step produces when its
             # work is already on HEAD, so ask the acceptance criteria before
             # blaming the harness.
-            reason, detail = await self._no_change_verdict(
-                Path(task.repo) if task is not None else workspace, {}, acceptance
-            )
+            reason, detail = await self._no_change_verdict(workspace, {}, acceptance)
             if task is not None:
-                await task.close()
+                await task.close(discard=True)
             if reason:
                 return ResultPayload(
                     ok=True,
@@ -1724,14 +1724,15 @@ class Worker:
                         tool_steps=result.tool_events,
                         no_change=reason,
                     )
-                # The plan's acceptance criteria are the contract; the
-                # deployment-wide gate is only the fallback. The in-proc path
-                # already did this — the harness path merged ungated, so any
-                # harness run landed on main with no test at all.
-                await task.merge_back(
-                    "merge memnc harness artifacts",
-                    gate=acceptance_gate(acceptance) or merge_gate_from_env(),
-                )
+                # No merge: the task branch is pushed and a PR is opened. The
+                # shared checkout stays untouched (it used to be the merge
+                # target, so any harness run landed on main untested).
+                gate = acceptance_gate(acceptance) or merge_gate_from_env()
+                if gate is not None:
+                    outcome = gate(Path(workspace))
+                    if asyncio.iscoroutine(outcome):
+                        await outcome
+                await task.publish()
             except Exception as exc:  # noqa: BLE001
                 return ResultPayload(
                     ok=False,
@@ -1739,11 +1740,11 @@ class Worker:
                     tool_steps=result.tool_events,
                 )
             finally:
-                await task.close()
-            if not await commit_reachable(root, commit):
+                await task.close(discard=False)
+            if not await task.committed_on_task(commit):
                 return ResultPayload(
                     ok=False,
-                    error=f"task commit {commit} not reachable from {root} HEAD",
+                    error=f"task commit {commit} not reachable from {task.branch}",
                     tool_steps=result.tool_events,
                 )
             # Cross-node handoff: the merged files exist only in this node's
