@@ -30,6 +30,54 @@ LADDER_KINDS = (STUCK_ESCALATION, DEADLOCK_ESCALATION)
 ASK_EVENT = "escalation.ask"
 
 
+class DeadlockTracker:
+    """Counts a critic-coder deadlock streak; never silently retries.
+
+    A streak is a run of *consecutive* observations that the caller did not
+    reset (a successful review clears it). Two streak flavours:
+
+    * ``observe_diff`` — identical consecutive diffs from the coder; the
+      streak only grows while the diff repeats byte-for-byte.
+    * ``observe_failure`` — repeated critic-gate failures; each failure
+      counts regardless of reason (a deadlock is a deadlock).
+
+    ``observe_*`` return True once the streak reaches ``threshold``; the
+    caller must then escalate through :func:`escalate_stuck` instead of
+    running another attempt.
+    """
+
+    def __init__(self, threshold: int = 2):
+        self.threshold = max(1, int(threshold))
+        self._last_diff: str | None = None
+        self._diff_streak = 0
+        self._fail_streak = 0
+
+    @property
+    def streak(self) -> int:
+        """Current streak length (the larger of the two flavours)."""
+        return max(self._diff_streak, self._fail_streak)
+
+    def observe_diff(self, diff: str) -> bool:
+        """Record one diff; True when the identical-diff streak is reached."""
+        if diff == self._last_diff:
+            self._diff_streak += 1
+        else:
+            self._last_diff = diff
+            self._diff_streak = 1
+        return self._diff_streak >= self.threshold
+
+    def observe_failure(self) -> bool:
+        """Record one gate failure; True when the failure streak is reached."""
+        self._fail_streak += 1
+        return self._fail_streak >= self.threshold
+
+    def reset(self) -> None:
+        """Clear both streaks (e.g. after a successful review)."""
+        self._last_diff = None
+        self._diff_streak = 0
+        self._fail_streak = 0
+
+
 @dataclass(frozen=True)
 class Rung:
     """One step of the review ladder."""
@@ -113,6 +161,26 @@ async def _consult_round(bus, settings, snapshot, reason: str) -> str:
         return ""
 
 
+async def _delegate_cloud(bus, snapshot, reason: str, settings=None) -> bool:
+    """Last-resort rung: hand the task to a stronger (cloud) model.
+
+    Only ever called at the final ladder rung by :func:`escalate_stuck`; a
+    ledger event ``escalation.cloud`` records the delegation. Returns True
+    when the hand-off was recorded.
+    """
+    if bus is None or not hasattr(bus, "emit_event"):
+        log.warning("_delegate_cloud: no bus; cannot record cloud delegation")
+        return False
+    model = getattr(settings, "escalation_cloud_model", "default") if settings is not None else "default"
+    task_id = getattr(snapshot, "task_id", "?")
+    try:
+        await bus.emit_event(snapshot, "escalation.cloud", f"task {task_id} delegated to cloud model {model}: {reason}")
+    except Exception:  # noqa: BLE001 - ledger trouble must not crash the worker
+        log.exception("_delegate_cloud: emit_event failed")
+        return False
+    return True
+
+
 async def _park_on_ask(bus, snapshot, reason: str, rung: Rung, feedback: str) -> bool:
     """Park the task on the existing bus ask path instead of retrying."""
     if bus is None or not hasattr(bus, "emit_event"):
@@ -156,6 +224,10 @@ async def escalate_stuck(
             events += 1
         if rung.rung == 1:
             answer = await _consult_round(bus, settings, snapshot, reason)
+        if rung.rung == len(rungs):
+            # Cloud is the last rung: only reached after every earlier rung
+            # (consult, re-plan) has run and parked — never before.
+            await _delegate_cloud(bus, snapshot, reason, settings)
         if await _park_on_ask(bus, snapshot, reason, rung, feedback):
             parked = True
 
