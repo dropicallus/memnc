@@ -78,7 +78,12 @@ def wilson_lower(successes: float, trials: float, z: float = Z_95) -> float:
 
 def _decayed(p: Profile, now: float, half_life_s: float) -> Profile:
     elapsed = max(0.0, now - p.updated_at)
-    if elapsed == 0 or half_life_s <= 0:
+    # Decay is measured against a half-life in days. Applying it for a few
+    # hundred microseconds of clock jitter still shaves a sliver off the
+    # counters, so `trials` climbs as 19.999999987 and never reaches the
+    # integer threshold used for promotion. Below a second the elapsed time
+    # carries no signal: leave the profile untouched.
+    if elapsed < 1.0 or half_life_s <= 0:
         return p
     factor = 0.5 ** (elapsed / half_life_s)
     return replace(p, trials=p.trials * factor, successes=p.successes * factor, updated_at=now)

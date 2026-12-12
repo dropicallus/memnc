@@ -23,6 +23,7 @@ from __future__ import annotations
 import asyncio
 import fcntl
 import inspect
+import logging
 import os
 import re
 import tempfile
@@ -34,6 +35,7 @@ from dataclasses import dataclass
 from pathlib import Path
 
 _GIT_TIMEOUT_S = 60
+log = logging.getLogger(__name__)
 
 # How long a merge waits for the single merge slot before giving up. A
 # blocking flock would park every worker forever behind a hung process; a
@@ -288,8 +290,15 @@ async def create_worktree(
     return path, branch
 
 
-async def commit_worktree(worktree: Path, message: str) -> str:
-    """Stage everything and commit inside the worktree's branch.
+async def commit_worktree(
+    worktree: Path, message: str, paths: list[str] | None = None
+) -> str:
+    """Stage the task's own files and commit inside the worktree's branch.
+
+    ``paths`` restricts the commit to what the harness reported as its work.
+    Without that restriction ``git add -A`` sweeps every dirty or untracked
+    file in the tree into the task commit, so foreign or stale content rides
+    along into ``main`` under the harness' message.
 
     Returns the abbreviated commit hash. Raises ``NothingToCommit`` when the
     tree is clean (nothing produced) rather than fabricating a no-op commit;
@@ -298,8 +307,40 @@ async def commit_worktree(worktree: Path, message: str) -> str:
     stdout = await _git("status", "--porcelain", cwd=worktree)
     if not stdout:
         raise NothingToCommit("worktree has no changes to commit (task produced nothing)")
-    await _git("add", "-A", cwd=worktree)
-    await _git("commit", "-m", message, "--no-verify", cwd=worktree, check=True)
+    if paths is None:
+        await _git("add", "-A", cwd=worktree)
+        await _git("commit", "-m", message, "--no-verify", cwd=worktree, check=True)
+    else:
+        root = Path(worktree).resolve()
+        allowed: list[str] = []
+        for raw in paths:
+            p = Path(raw)
+            if p.is_absolute():
+                try:
+                    p = p.resolve().relative_to(root)
+                except ValueError:
+                    continue
+            rel = str(p)
+            if rel and rel not in allowed:
+                allowed.append(rel)
+        if not allowed:
+            raise NothingToCommit("harness reported no writable paths")
+        await _git("add", "-A", "--", *allowed, cwd=worktree)
+        staged = await _git("diff", "--cached", "--name-only", "--", *allowed, cwd=worktree)
+        if not staged:
+            raise NothingToCommit("worktree has no changes in the reported files")
+        # Everything else stays uncommitted: it is not this task's work and
+        # must not reach main under the harness' commit message.
+        extra = await _git("status", "--porcelain", cwd=worktree)
+        if extra:
+            log.warning(
+                "worktree has changes outside the reported files",
+                extra={"worktree": str(worktree), "uncommitted": extra[:1500]},
+            )
+        await _git(
+            "commit", "-m", message, "--no-verify", "--", *allowed,
+            cwd=worktree, check=True,
+        )
     return await _git("rev-parse", "--short=12", "HEAD", cwd=worktree, check=True)
 
 
@@ -555,16 +596,21 @@ class WorktreeTask:
         self.repo = repo
         self.worktree: Path | None = None
         self.branch: str | None = None
+        self.base: str | None = None
 
     async def open(self) -> tuple[Path, str]:
         if self.worktree is None:
             self.worktree, self.branch = await create_worktree(self.repo)
+            # The commit this branch was cut from. Artifact consumers compare
+            # against it to tell "file untouched since the task started" from
+            # "file moved on, do not overwrite it with this revision".
+            self.base = await _git("rev-parse", "HEAD", cwd=self.worktree, check=True)
         return self.worktree, self.branch  # type: ignore[return-value]
 
-    async def commit(self, message: str) -> str:
+    async def commit(self, message: str, paths: list[str] | None = None) -> str:
         if self.worktree is None:
             raise RuntimeError("open() first")
-        return await commit_worktree(self.worktree, message)
+        return await commit_worktree(self.worktree, message, paths)
 
     async def merge_back(
         self,

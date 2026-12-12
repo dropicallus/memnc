@@ -1692,11 +1692,17 @@ class Worker:
                 tool_steps=result.tool_events,
             )
         root = Path(self.settings.workspace_root)
+        base = ""
         if task is not None:
             root = task.repo
+            base = str(getattr(task, "base", "") or "")
             try:
                 try:
-                    commit = await task.commit("memnc harness artifacts")
+                    # Only the files the harness reported: `git add -A` would
+                    # also commit foreign or stale content sitting in the tree.
+                    commit = await task.commit(
+                        "memnc harness artifacts", paths=sorted(changed)
+                    )
                 except NothingToCommit as exc:
                     # Same rule as the in-proc path (T4.9): identical bytes in
                     # the worktree mean the harness re-derived work that is
@@ -1718,7 +1724,14 @@ class Worker:
                         tool_steps=result.tool_events,
                         no_change=reason,
                     )
-                await task.merge_back("merge memnc harness artifacts", gate=merge_gate_from_env())
+                # The plan's acceptance criteria are the contract; the
+                # deployment-wide gate is only the fallback. The in-proc path
+                # already did this — the harness path merged ungated, so any
+                # harness run landed on main with no test at all.
+                await task.merge_back(
+                    "merge memnc harness artifacts",
+                    gate=acceptance_gate(acceptance) or merge_gate_from_env(),
+                )
             except Exception as exc:  # noqa: BLE001
                 return ResultPayload(
                     ok=False,
@@ -1745,6 +1758,11 @@ class Worker:
                         {
                             "node": self.settings.node_name,
                             "commit": str(commit or "")[:12],
+                            # The commit the task branch was cut from. A
+                            # consumer overwrites a file only while it still
+                            # matches this base; otherwise the revision is
+                            # stale for that checkout and would revert work.
+                            "base": base,
                         },
                     )
                 except Exception as exc:  # noqa: BLE001 - transfer must not fail the task

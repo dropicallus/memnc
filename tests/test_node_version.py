@@ -123,6 +123,8 @@ def test_dispatch_stamps_mesh_version():
     orch = orch_mod.Orchestrator.__new__(orch_mod.Orchestrator)
     orch.settings = Settings(node_name="node-a", workspace_root="/tmp/ws")
     orch.bus = SilentBus(orch.settings)
+    # Set by __init__; this double skips it, so name the attributes _dispatch reads.
+    orch._planner_claims = {}
     sent: list = []
 
     async def fake_publish(subject, envelope):

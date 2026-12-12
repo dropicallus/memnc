@@ -126,6 +126,31 @@ def _profile_from_json(raw: bytes) -> Profile:
     )
 
 
+def _file_at_rev(root: Path, rev: str, path: str) -> str | None:
+    """Content of ``path`` at ``rev`` in ``root``; None when it cannot be read.
+
+    Used to answer "is this checkout still exactly what the publisher started
+    from?" — a git failure (unknown rev, not a repo, missing file in that rev)
+    is reported as None, which callers treat as "do not overwrite".
+    """
+    import subprocess
+
+    if not rev:
+        return None
+    try:
+        proc = subprocess.run(
+            ["git", "-C", str(root), "show", f"{rev}:{path}"],
+            capture_output=True,
+            timeout=30,
+            check=False,
+        )
+    except (OSError, subprocess.SubprocessError):
+        return None
+    if proc.returncode != 0:
+        return None
+    return proc.stdout.decode("utf-8", errors="replace")
+
+
 class Bus:
     """Thin wrapper so components never touch raw NATS APIs directly."""
 
@@ -361,13 +386,21 @@ class Bus:
         return data
 
     async def import_artifacts(self, task_id: str, root, min_rev: int = -1) -> list[str]:
-        """Write the newest foreign artifacts into ``root`` (idempotent)."""
+        """Write the newest foreign artifacts into ``root`` (idempotent).
+
+        A revision is only applied to a file that is still byte-identical to
+        what the publisher started from (``meta.base``). Otherwise the live
+        checkout has moved on and the artifact is stale for it — writing it
+        would silently revert newer work, which is how a reverted security fix
+        once reappeared in the shared checkout.
+        """
         if not self.settings.artifact_transfer:
             return []
         data = await self.latest_artifacts(task_id)
         if not data or int(data.get("rev", -1)) <= min_rev:
             return []
         files = data.get("files") or {}
+        base = str((data.get("meta") or {}).get("base") or "")
         written: list[str] = []
         for path, content in files.items():
             if not isinstance(path, str) or not isinstance(content, str):
@@ -378,10 +411,23 @@ class Bus:
                 # command must not churn mtimes or touch files needlessly.
                 if target.is_file():
                     try:
-                        if target.read_text(encoding="utf-8", errors="replace") == content:
-                            continue
+                        current = target.read_text(encoding="utf-8", errors="replace")
                     except OSError:
-                        pass
+                        current = None
+                    if current == content:
+                        continue
+                    expected = _file_at_rev(Path(root), base, path)
+                    if expected is None or current != expected:
+                        log.warning(
+                            "refused stale artifact file",
+                            extra={
+                                "task_id": task_id,
+                                "path": path,
+                                "base": base[:12] or None,
+                                "reason": "target moved on since the task base",
+                            },
+                        )
+                        continue
                 atomic_write(target, content)
             except (OSError, ValueError):
                 log.warning("skipped unsafe artifact path", extra={"path": path})

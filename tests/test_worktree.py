@@ -170,3 +170,22 @@ async def test_prune_stale_drops_records_of_vanished_worktrees(repo):
 
     assert dropped >= 1
     assert "mem-ghost" not in git(repo, "worktree", "list").stdout
+
+
+@pytest.mark.asyncio
+async def test_commit_only_includes_the_reported_files(repo):
+    """`git add -A` must not sweep foreign content into a task commit."""
+    task = WorktreeTask(repo)
+    wt, _branch = await task.open()
+    (wt / "mine.py").write_text("x = 1\n")
+    (wt / "foreign.py").write_text("not this task's work\n")
+
+    await task.commit("task work", paths=["mine.py"])
+
+    committed = git(wt, "show", "--name-only", "--format=", "HEAD").stdout.split()
+    assert committed == ["mine.py"]
+
+    await task.merge_back("merge task work")
+    assert (repo / "mine.py").exists()
+    assert not (repo / "foreign.py").exists()
+    await task.close()

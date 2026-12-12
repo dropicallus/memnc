@@ -112,6 +112,7 @@ class TestDispatchPayload:
 
         orch = Orchestrator.__new__(Orchestrator)
         orch.settings = Settings(workspace_root=str(tmp_path))
+        orch._planner_claims = {}
         captured = {}
 
         class _Bus:

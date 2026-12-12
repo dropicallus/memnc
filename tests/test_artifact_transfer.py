@@ -8,6 +8,8 @@ These tests pin the contract without needing a live NATS server.
 from __future__ import annotations
 
 import json
+import os
+import subprocess
 from types import SimpleNamespace
 
 import pytest
@@ -127,3 +129,42 @@ async def test_payload_carries_meta_for_the_next_node():
     body = json.loads(store.objects["t1/rev-0007.json"])
     assert body["meta"] == {"node": "node-a", "commit": "deadbeef"}
     assert body["files"] == {"a.py": "x\n"}
+
+
+def _git(repo, *args):
+    env = {k: v for k, v in os.environ.items() if not k.startswith("GIT_")}
+    return subprocess.run(
+        ["git", *args], cwd=repo, env=env, capture_output=True, text=True
+    )
+
+
+@pytest.mark.asyncio
+async def test_import_applies_only_while_file_still_matches_base(tmp_path):
+    """A stale revision must never overwrite a file that moved on."""
+    _git(tmp_path, "init", "-b", "main", "-q")
+    _git(tmp_path, "config", "user.email", "t@t")
+    _git(tmp_path, "config", "user.name", "t")
+    (tmp_path / "a.py").write_text("base\n")
+    _git(tmp_path, "add", ".")
+    _git(tmp_path, "commit", "-qm", "base")
+    base = _git(tmp_path, "rev-parse", "HEAD").stdout.strip()
+
+    bus, _ = _bus()
+    await bus.publish_artifacts("t1", 1, {"a.py": "task\n"}, {"base": base})
+    assert await bus.import_artifacts("t1", tmp_path) == ["a.py"]
+    assert (tmp_path / "a.py").read_text() == "task\n"
+
+    # The checkout moved on after the task branch was cut.
+    (tmp_path / "a.py").write_text("newer fix\n")
+    await bus.publish_artifacts("t1", 2, {"a.py": "task again\n"}, {"base": base})
+    assert await bus.import_artifacts("t1", tmp_path, min_rev=1) == []
+    assert (tmp_path / "a.py").read_text() == "newer fix\n"
+
+
+@pytest.mark.asyncio
+async def test_import_without_base_never_clobbers_an_existing_file(tmp_path):
+    (tmp_path / "a.py").write_text("local\n")
+    bus, _ = _bus()
+    await bus.publish_artifacts("t1", 1, {"a.py": "remote\n"})
+    assert await bus.import_artifacts("t1", tmp_path) == []
+    assert (tmp_path / "a.py").read_text() == "local\n"
