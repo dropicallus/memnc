@@ -926,6 +926,14 @@ class Bus:
             return
         await self._pheromones.deposit(task_type, edge, outcome, tokens)
 
+    async def replace_pheromones(self, entries: dict) -> tuple[int, int]:
+        """Replace the whole field with folded cells (rebuild from the log)."""
+        if self._pheromones is None:
+            await self.ensure_pheromones()
+        if self._pheromones is None:
+            return (0, 0)
+        return await self._pheromones.replace_all(entries)
+
     async def pheromone_entries(self) -> dict:
         """Full pheromone field keyed by (task_type, edge) KV keys."""
         if self._pheromones is None:

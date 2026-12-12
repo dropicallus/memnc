@@ -18,8 +18,9 @@ from itertools import combinations
 from pydantic import BaseModel, Field
 
 from memnc.schema import TERMINAL_STATES, TaskSnapshot, now_iso
+from memnc.taskclass import task_class
 
-OBSERVATION_SCHEMA_VERSION = 1
+OBSERVATION_SCHEMA_VERSION = 2
 
 # Dedicated KV bucket for the experience graph (plan section 14.13, step 1).
 # NOTE: KV *bucket* names must not contain dots (keys may); "mesh.observations"
@@ -46,6 +47,17 @@ class TaskObservation(BaseModel):
     outcome: str
     # route: role -> "node:model", exactly as recorded on the snapshot
     route: dict[str, str] = Field(default_factory=dict)
+    # Strategy edge the orchestrator selected for this task (14.15.10). This is
+    # the learning label: pheromone cells are folded from observations, so the
+    # edge must live in the event log itself. Empty = not recorded (old rows).
+    edge: str = ""
+    # Aggregation key of the learning field (memnc.taskclass). Stored, not
+    # re-derived, so a future classifier change never rewrites history.
+    task_class: str = ""
+    # Per-task token spend when known; 0 means "not measured" and eta falls
+    # back to the static cost prior.
+    tokens: int = 0
+    harness: str = ""
     revisions: int = 0
     critic_verdict: str | None = None
     critique_summary: str = ""
@@ -110,6 +122,9 @@ def observation_from_snapshot(snapshot: TaskSnapshot) -> TaskObservation | None:
         task=snapshot.task,
         outcome=snapshot.state.value.lower(),
         route=dict(snapshot.route),
+        edge=snapshot.routing_edge,
+        task_class=task_class(snapshot.task),
+        harness=snapshot.harness,
         revisions=snapshot.revisions,
         critic_verdict=(("approved" if critique.approved else "rejected") if critique else None),
         critique_summary=(critique.summary if critique else ""),

@@ -2,6 +2,9 @@
 
 import asyncio
 
+import pytest
+
+from memnc.observations import TaskObservation
 from memnc.pheromone import (
     LIVE_EDGE,
     PHEROMONE_BUCKET,
@@ -11,9 +14,11 @@ from memnc.pheromone import (
     edge_key,
     entries_by_task,
     escalate,
+    fold_observations,
     format_pheromones,
     seed_entries,
 )
+from memnc.taskclass import task_class
 
 
 def test_edge_key_sanitizes_illegal_chars():
@@ -34,11 +39,22 @@ def test_success_deposits_lift_tau():
     assert fresh.tau() == 1.0
     fresh.deposit("success", 100)
     assert fresh.tau() == 2.0
+    # unsure is weak evidence: half a success
     fresh.deposit("unsure", 100)
-    assert fresh.tau() == 3.0
+    assert fresh.tau() == 2.5
+    # a failure must subtract, otherwise ten failures score like "never tried"
     fresh.deposit("failure", 100)
-    assert fresh.tau() == 3.0
+    assert fresh.tau() == 1.5
     assert fresh.failures == 1
+
+
+def test_failures_push_tau_to_the_floor_but_not_below():
+    entry = PheromoneEntry()
+    for _ in range(10):
+        entry.deposit("failure", 10)
+    # 1.0 - 10 failures would be negative; the floor keeps the cell pickable
+    assert entry.tau() == 0.05
+    assert entry.score() > 0
 
 
 def test_rescue_matrix_beats_flat_prior():
@@ -114,6 +130,9 @@ class FakeKV:
     async def keys(self) -> list[str]:
         return sorted(self.data)
 
+    async def delete(self, key: str) -> bool:
+        return self.data.pop(key, None) is not None
+
 
 class FakeJS:
     def __init__(self, exists: bool = True) -> None:
@@ -175,6 +194,92 @@ def test_store_seed_skips_existing_cells():
     asyncio.run(run())
 
 
+def test_store_seed_never_runs_again_once_log_produced_cells():
+    """One learned cell is enough: the log owns the field, the prior steps back."""
+
+    async def run():
+        js = FakeJS()
+        store = PheromoneStore(js)
+        await store.ensure()
+        learned = PheromoneEntry()
+        learned.deposit("success", 100)
+        assert store.kv is not None
+        await store.kv.put(edge_key("feature", "mesh"), learned.model_dump_json().encode())
+
+        assert await store.seed() == 0
+        entries = await store.entries()
+        assert list(entries) == [edge_key("feature", "mesh")]
+
+    asyncio.run(run())
+
+
+def test_store_replace_all_deletes_stale_cells():
+    """A rebuild mirrors the fold exactly: cells the log no longer supports go."""
+
+    async def run():
+        js = FakeJS()
+        store = PheromoneStore(js)
+        await store.ensure()
+        # legacy prompt-prefix cell that the new key scheme never produces
+        await store.deposit("write-a-rate-limiter-please", "mesh", "success")
+        kept = PheromoneEntry(successes=2.0)
+        written, removed = await store.replace_all(
+            {edge_key(task_class("fix the login bug"), "mesh"): kept}
+        )
+        assert (written, removed) == (1, 1)
+        entries = await store.entries()
+        assert list(entries) == [edge_key("fix", "mesh")]
+        assert entries[edge_key("fix", "mesh")].successes == 2.0
+
+    asyncio.run(run())
+
+
+def test_fold_keys_by_task_class_not_by_prompt():
+    """Two prompts of the same class must land in one cell, not two."""
+    obs = [
+        TaskObservation(
+            task_id="a", trace_id="t", task="write a rate limiter", edge="mesh", outcome="done"
+        ),
+        TaskObservation(
+            task_id="b", trace_id="t", task="write a word ladder", edge="mesh", outcome="failed"
+        ),
+    ]
+    entries, stats = fold_observations(obs)
+    assert list(entries) == [edge_key("feature", "mesh")]
+    cell = entries[edge_key("feature", "mesh")]
+    assert (cell.successes, cell.failures) == (1.0, 1.0)
+    assert stats["cells"] == 1
+
+
+def test_fold_prefers_recorded_edge_over_route_inference():
+    """A stamped edge is evidence; the route is only a hint for old rows."""
+    obs = [
+        TaskObservation(
+            task_id="a",
+            trace_id="t",
+            task="write a rate limiter",
+            edge="B",
+            route={"planner": "n:p", "coder": "n:c"},
+            outcome="done",
+        )
+    ]
+    entries, stats = fold_observations(obs)
+    assert list(entries) == [edge_key("feature", "B")]
+    assert (stats["edge_recorded"], stats["edge_inferred"]) == (1, 0)
+
+
+def test_store_replace_all_deletes_cells_missing_from_fold():
+    async def run():
+        js = FakeJS()
+        store = PheromoneStore(js)
+        await store.ensure()
+        await store.deposit("fix", "mesh", "success")
+        written, removed = await store.replace_all({})
+        assert (written, removed) == (0, 1)
+
+    asyncio.run(run())
+
+
 def test_live_edge_constant():
     assert LIVE_EDGE == "mesh"
 
@@ -205,7 +310,7 @@ def test_orchestrator_terminal_deposits_pheromone():
             task_id="t9",
         )
         await orch._deposit_pheromone(snap)
-        assert bus.calls == [("write-a-rate-limiter-with-sliding-window", "mesh", "success", 0)]
+        assert bus.calls == [(task_class(snap.task), "mesh", "success", 0)]
 
         snap.state = TaskState.FAILED
         await orch._deposit_pheromone(snap)
@@ -237,8 +342,8 @@ def test_evaporate_fades_counters():
     assert (entry.successes, entry.unsure, entry.failures, entry.tokens) == (9.0, 3.6, 1.8, 900.0)
     # static cost prior is a measurement, not accumulated belief: not decayed
     assert entry.cost_tokens == 500
-    # tau decays with the deposit counters
-    assert entry.tau() == 1.0 + 9.0 + 3.6
+    # tau decays with the deposit counters (failures subtract)
+    assert entry.tau() == pytest.approx(1.0 + 9.0 + 0.5 * 3.6 - 1.8)
 
 
 def test_evaporate_noop_on_fresh_cell():
@@ -319,7 +424,8 @@ def test_worker_terminal_deposits_on_self_reflect_edge():
     from types import SimpleNamespace
 
     from memnc.config import Settings
-    from memnc.pheromone import SELF_REFLECT_EDGE, task_type_from_prompt
+    from memnc.pheromone import SELF_REFLECT_EDGE
+    from memnc.taskclass import task_class
     from memnc.worker import Worker
 
     class DepositBus:
@@ -337,7 +443,7 @@ def test_worker_terminal_deposits_on_self_reflect_edge():
         state=SimpleNamespace(value="DONE"),
     )
     asyncio.run(worker._deposit_pheromone(snap))
-    assert bus.calls == [(task_type_from_prompt(snap.task), SELF_REFLECT_EDGE, "success", 0)]
+    assert bus.calls == [(task_class(snap.task), SELF_REFLECT_EDGE, "success", 0)]
 
 
 def test_worker_unsure_critique_folds_weak_unsure_deposit():
@@ -385,22 +491,26 @@ def test_worker_deposit_failure_is_swallowed():
     asyncio.run(worker._deposit_pheromone(snap))
 
 
-def test_orchestrator_unsure_error_deposits_on_self_reflect_edge():
+def test_orchestrator_unsure_stays_on_the_driven_edge() -> None:
+    """An unsure outcome must not be credited to the self-reflect edge.
+
+    Relabelling onto SELF_REFLECT_EDGE rewarded edge B for transient failures
+    that happened on A, C or mesh.
+    """
     from types import SimpleNamespace
 
     from memnc.config import Settings
     from memnc.orchestrator import Orchestrator
     from memnc.pheromone import LIVE_EDGE, SELF_REFLECT_EDGE
 
-    class DepositBus:
-        def __init__(self):
-            self.calls = []
+    calls: list[tuple] = []
 
+    class DepositBus:
         async def deposit_pheromone(self, task_type, edge, outcome, tokens=0):
-            self.calls.append((task_type, edge, outcome, tokens))
+            calls.append((task_type, edge, outcome, tokens))
 
     orch = Orchestrator(Settings())
-    orch.bus = DepositBus()
+    orch.bus = DepositBus()  # type: ignore
     snap = SimpleNamespace(
         task_id="t4",
         task="write a hello script",
@@ -408,7 +518,7 @@ def test_orchestrator_unsure_error_deposits_on_self_reflect_edge():
         error="model unsure about correctness",
     )
     asyncio.run(orch._deposit_pheromone(snap))
-    assert orch.bus.calls == [(orch.bus.calls[0][0], SELF_REFLECT_EDGE, "unsure", 0)]
+    assert calls == [(calls[0][0], LIVE_EDGE, "unsure", 0)]
     assert SELF_REFLECT_EDGE != LIVE_EDGE
 
 

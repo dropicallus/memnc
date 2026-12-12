@@ -548,6 +548,43 @@ async def cmd_sim_sync(args: argparse.Namespace, settings: Settings) -> int:
     return 0
 
 
+async def cmd_learn_rebuild(args: argparse.Namespace, settings: Settings) -> int:
+    """Rebuild all derived learning views from the observation log.
+
+    mesh.observations is the only truth. Two views are materialised from it
+    in one pass - SIM (failure atlas + run list) and the pheromone field - so
+    they cannot drift apart the way they did when each had its own writer.
+    The experience store stays a curated prompt digest, not a per-run mirror.
+    """
+    from memnc.pheromone import fold_observations, format_pheromones
+
+    observations = await _sim_observations(settings)
+    entries, stats = fold_observations(observations)
+    print(f"observations: {len(observations)}")
+    print("fold: " + " ".join(f"{k}={v}" for k, v in stats.items()))
+    if not entries:
+        print("fold produced no cells; refusing to wipe the field (run sim sync first)")
+        return 1
+    if args.dry_run:
+        print(format_pheromones(entries))
+        print("dry run, nothing written")
+        return 0
+
+    bus = Bus(settings)
+    await bus.connect()
+    try:
+        written, removed = await bus.replace_pheromones(entries)
+    finally:
+        await bus.close()
+    print(f"pheromone: {written} cells written, {removed} stale cells removed")
+
+    sim = _sim_store(settings)
+    added = sim.sync(observations)
+    sim.save()
+    print(f"sim: +{sum(added.values())} failure records ({sim.path})")
+    return 0
+
+
 async def cmd_sim_reclassify(args: argparse.Namespace, settings: Settings) -> int:
     """Re-label stored failures with the current classifier.
 
@@ -2142,6 +2179,16 @@ def build_parser() -> argparse.ArgumentParser:
 
     sim_sync = sim_sub.add_parser("sync", help="fold the observation ledger into SIM")
     sim_sync.set_defaults(func=cmd_sim_sync)
+
+    learn = subparsers.add_parser(
+        "learn", help="rebuild every derived learning view from the observation log"
+    )
+    learn_sub = learn.add_subparsers(dest="learn_command", required=True)
+    learn_rebuild = learn_sub.add_parser(
+        "rebuild", help="fold observations into SIM + pheromone + experience"
+    )
+    learn_rebuild.add_argument("--dry-run", action="store_true", help="print the fold, write nothing")
+    learn_rebuild.set_defaults(func=cmd_learn_rebuild)
 
     sim_reclassify = sim_sub.add_parser(
         "reclassify", help="re-run the classifier over stored failures (folds stale unclassified keys)"

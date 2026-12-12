@@ -2372,16 +2372,17 @@ class Worker:
         return Event("result", ok=True, approved=critique.approved)
 
     async def _deposit_pheromone(self, snapshot: TaskSnapshot) -> None:
-        """15.3: worker-side pheromone deposit on the self-reflect edge.
+        """15.3: worker-side pheromone deposit on the edge routing chose.
 
         The worker-driven pipeline owns the terminal transition when the
-        orchestrator is not in the loop, so the pheromone fold happens here
-        — mirroring the orchestrator's result path. The self-pipeline's
-        REVISE loop is arm-B behaviour, hence the SELF_REFLECT_EDGE; an
-        unsure marker in the error/critique text folds as a weak "unsure"
-        deposit on that same edge. Duck-typed + best effort.
+        orchestrator is not in the loop, so the deposit happens here. The arm
+        comes from ``snapshot.routing_edge`` - the same field the observation
+        carries - and only falls back to SELF_REFLECT_EDGE when routing never
+        stamped one. Depositing a hardcoded arm while the ledger records
+        another would split one episode into two different cells.
+        Duck-typed + best effort.
         """
-        from .pheromone import SELF_REFLECT_EDGE, task_type_from_prompt, unsure_signal
+        from .pheromone import SELF_REFLECT_EDGE, task_class, unsure_signal
 
         try:
             outcome = "success" if snapshot.state.value.lower() == "done" else "failure"
@@ -2389,9 +2390,8 @@ class Worker:
             critique_summary = critique.summary if critique else ""
             if unsure_signal(getattr(snapshot, "error", None), critique_summary):
                 outcome = "unsure"
-            await self.bus.deposit_pheromone(
-                task_type_from_prompt(snapshot.task), SELF_REFLECT_EDGE, outcome
-            )
+            edge = getattr(snapshot, "routing_edge", "") or SELF_REFLECT_EDGE
+            await self.bus.deposit_pheromone(task_class(snapshot.task), edge, outcome)
         except Exception:  # noqa: BLE001 - side channel, never fail the task
             log.debug("pheromone deposit failed for %s", snapshot.task_id)
 

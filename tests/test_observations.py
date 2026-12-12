@@ -128,6 +128,18 @@ class TestObservationFromSnapshot:
         assert obs is not None
         assert obs.schema_version == OBSERVATION_SCHEMA_VERSION
 
+    def test_routing_edge_is_carried_into_the_observation(self) -> None:
+        """The edge routing actually chose must survive into the ledger.
+
+        Without it the fold has to guess the arm from the route roles, and a
+        guess is not evidence: the learning signal would mix arms.
+        """
+        snap = _snapshot(TaskState.DONE, {"planner": "n:a", "coder": "n:b"})
+        snap.routing_edge = "mesh"
+        obs = observation_from_snapshot(snap)
+        assert obs is not None
+        assert obs.edge == "mesh"
+
     @pytest.mark.parametrize(
         "route, expected",
         [

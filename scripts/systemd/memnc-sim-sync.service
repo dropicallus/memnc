@@ -1,0 +1,13 @@
+[Unit]
+Description=memnc learn rebuild (one fold: observation ledger -> pheromone field + data/sim.json)
+After=network-online.target
+
+[Service]
+Type=oneshot
+WorkingDirectory=%h/memnc
+Environment=NATS_URL=nats://127.0.0.1:4222
+Environment=NATS_NKEYS_SEED=%h/memnc/secrets/operator.nk
+# Single writer: the rebuild owns both derived views. `sim sync` was a second
+# fold over the same ledger writing the same file, so it is gone.
+ExecStart=%h/memnc/.venv/bin/meshctl learn rebuild
+ExecStart=%h/memnc/.venv/bin/meshctl sim verdicts

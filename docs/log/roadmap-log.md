@@ -3676,3 +3676,28 @@ in the park note are not yet in place; per the gate rule, do not substitute
 and revisit once T3.12 and T6.9 land. Details in
 `docs/bench/t3.14-ablation-park.md`. The roadmap row stays unticked and its
 board state remains `SUBMITTED` — parking is not a state transition.
+
+## 2026-12-12 — Ein Schreiber pro Sicht: Seed, Timer und Kante waren die Doppelstrukturen
+
+**Ursachen.** Drei Stellen schrieben dieselbe Sicht, ohne voneinander zu wissen:
+(1) `PheromoneStore.seed()` lief bei jedem `Bus.connect()` über `ensure_pheromones()`
+und legte fehlende Seed-Keys einzeln nach, so kehrten die 24 Benchmark-Zellen nach
+jedem Rebuild zurück; (2) `memnc-sim-sync.service` fuhr `sim sync` als zweiten Fold
+über dasselbe Ledger und schrieb dieselbe `data/sim.json` wie `learn rebuild`;
+(3) der Worker stempelte `SELF_REFLECT_EDGE` in den Pheromon-Deposit, während die
+Observation `snapshot.routing_edge` trug — ein Episode landete in zwei Zellen.
+
+**Fix.** `seed()` ist Bootstrap für ein leeres Feld (`kv.keys()`-Probe, sonst
+`return 0`); der Timer ruft `learn rebuild` + `sim verdicts` statt eines eigenen
+Folds; beide Depositor-Pfade lesen die gestempelte Kante bzw. fallen nur dann auf
+`SELF_REFLECT_EDGE` zurück, wenn Routing nie eine gesetzt hat. `replace_all` löscht
+weiterhin alles, was der Fold nicht stützt.
+
+**Verified.** `pytest tests/test_pheromone.py tests/test_observations.py
+tests/test_pheromone_select.py -q` → 67 passed; voller Lauf 1510 passed, 7 skipped,
+3 failed in `test_debate_evidence_delta.py` (gleiche 3 Fehler auf `HEAD` im
+Worktree reproduziert, nicht aus dieser Änderung). `ruff check src scripts` clean.
+Live: `learn rebuild` zweimal hintereinander → `9 cells written, 0 stale cells
+removed`, Feld bleibt bei 9 Zellen (vorher wuchsen 24 Seed-Zellen zurück).
+Nebenbefund: 0 von 732 Observations tragen eine Kante, weil sie alle vor dem
+`routing_edge`-Fix entstanden — der Fold inferiert sie als `edge_inferred`.

@@ -21,8 +21,8 @@ from memnc.experience import (
     tokenize,
 )
 from memnc.observations import TaskObservation
-from memnc.pheromone import task_type_from_prompt
 from memnc.synergy import compute_synergy_metrics
+from memnc.taskclass import task_class
 
 # A cluster must hold at least this many observations before a pattern
 # bullet is worth emitting (a single run is not a pattern).
@@ -74,7 +74,7 @@ def pattern_bullet(cluster: list[TaskObservation]) -> str | None:
     """One deterministic task-pattern bullet for a cluster, or None."""
     if len(cluster) < MIN_CLUSTER_SIZE:
         return None
-    task_type = task_type_from_prompt(cluster[0].task)
+    task_type = task_class(cluster[0].task)
     total = len(cluster)
     done = [o for o in cluster if o.outcome == "done"]
     rate = len(done) / total
@@ -126,7 +126,7 @@ def supersession_bullets(cluster: list[TaskObservation]) -> list[str]:
     new_route = best_route(newer)
     if old_route is None or new_route is None or old_route == new_route:
         return []
-    task_type = task_type_from_prompt(cluster[0].task)
+    task_type = task_class(cluster[0].task)
     return [
         f"pattern {task_type}: preferred route now {new_route} "
         f"(supersedes {old_route})"

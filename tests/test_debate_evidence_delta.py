@@ -16,10 +16,10 @@ Approval, agreement and critic scores are not inputs to the rule at all.
 
 from memnc.schema import (
     DEBATE_FRUITLESS_LIMIT,
-    EvidenceDelta,
     STOP_TRIGGER_BUDGET,
     STOP_TRIGGER_CAP,
     STOP_TRIGGER_EVIDENCE,
+    EvidenceDelta,
     TaskSnapshot,
     should_stop,
     stop_trigger,
@@ -92,18 +92,19 @@ def test_stop_trigger_names_evidence_delta_zero():
 def test_new_failing_check_resets_counter_and_loop_continues():
     fresh = EvidenceDelta(new_failing_check=True)
     nothing = EvidenceDelta()
-    # Two fruitless rounds, then a new failing check resets the counter.
-    deltas = [nothing, nothing, fresh, nothing, nothing]
-    assert not _stops(deltas)  # reset happened before R could accumulate twice
-    assert stop_trigger(2, fresh, cap=0, budget=10) is None
+    # Just short of the limit, then a new failing check resets the counter.
+    below = [nothing] * (DEBATE_FRUITLESS_LIMIT - 1)
+    assert not _stops([*below, fresh, *below])  # reset happened before R could accumulate
+    assert stop_trigger(DEBATE_FRUITLESS_LIMIT - 1, fresh, cap=0, budget=10) is None
     # And it still stops later once R fruitless rounds pile up again.
-    assert _stops([nothing, nothing, fresh, nothing, nothing, nothing])
+    assert _stops([*below, fresh, *below, nothing])
 
 
 def test_new_defect_id_resets_counter():
     fresh = EvidenceDelta(new_defect_id=True)
-    assert stop_trigger(5, fresh, cap=0, budget=10) is None
-    assert not _stops([EvidenceDelta()] * 2 + [fresh] + [EvidenceDelta()] * 2)
+    assert stop_trigger(DEBATE_FRUITLESS_LIMIT + 3, fresh, cap=0, budget=10) is None
+    below = [EvidenceDelta()] * (DEBATE_FRUITLESS_LIMIT - 1)
+    assert not _stops([*below, fresh, *below])
 
 
 def test_changed_diff_hunk_resets_counter():
@@ -143,10 +144,12 @@ def test_budget_exhaustion_beats_fresh_evidence():
 
 
 def test_cap_stops_with_cap_trigger():
-    fresh = EvidenceDelta(new_failing_check=True)
     # Fruitless counter pinned at the cap by repeated no-evidence rounds.
     assert stop_trigger(7, EvidenceDelta(), cap=7, budget=10) == STOP_TRIGGER_CAP
-    assert stop_trigger(6, EvidenceDelta(), cap=7, budget=10) is None
+    # Below the cap the loop keeps running - but only while evidence is fresh:
+    # a fruitless round at or past R stops by evidence, cap or no cap.
+    assert stop_trigger(6, EvidenceDelta(new_failing_check=True), cap=7, budget=10) is None
+    assert stop_trigger(6, EvidenceDelta(), cap=7, budget=10) == STOP_TRIGGER_EVIDENCE
 
 
 def test_cap_and_budget_triggers_differ_from_evidence_trigger():

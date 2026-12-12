@@ -20,7 +20,7 @@ from .fsm import Action, Event, done_block_reason, role_for_state, transition
 from .fsutil import apply_artifacts
 from .harnesses.workspace import workspace_listing
 from .observations import TaskObservation, observation_from_snapshot
-from .pheromone import route_strategy, task_type_from_prompt
+from .pheromone import route_strategy
 from .results import STALE_ROLE, SUPERSEDED, artifact_gate, stale_result
 from .schema import (
     SUBJECT_ALLOC,
@@ -1432,16 +1432,20 @@ class Orchestrator:
         escalation floor: pheromone may only raise the choice above the
         floor, never re-pick the edge that just failed. Best effort — an
         unavailable bucket leaves the default chain head in place.
+
+        The key must be the same task class the deposit writes, otherwise
+        reading and writing never meet and every cell stays at n=1.
         """
         if not self.settings.pheromone_select:
             return
+        from .taskclass import task_class
         try:
             entries = await self.bus.pheromone_entries()
         except Exception:  # noqa: BLE001 - selection is best effort
             return
         edge = route_strategy(
             entries,
-            task_type_from_prompt(snapshot.task),
+            task_class(snapshot.task),
             failed_edge=failed_edge or None,
             weak_planner=self.settings.pheromone_weak_planner,
         )
@@ -1456,11 +1460,12 @@ class Orchestrator:
         Live tasks run the fixed pipeline, so they deposit on the single
         LIVE_EDGE; the accumulated tau per task type is what later strategy
         selection reads. An unsure marker in the error or critique summary
-        is folded as a weak "unsure" deposit on the self-reflect edge
-        instead of a success/failure on LIVE_EDGE. Best effort, never
-        raising, like observations.
+        is folded as a weak "unsure" deposit on the edge that actually ran —
+        never re-labelled onto another edge. Best effort, never raising,
+        like observations.
         """
-        from .pheromone import LIVE_EDGE, SELF_REFLECT_EDGE, task_type_from_prompt, unsure_signal
+        from .pheromone import LIVE_EDGE, unsure_signal
+        from .taskclass import task_class
 
         try:
             outcome = "success" if snapshot.state.value.lower() == "done" else "failure"
@@ -1471,8 +1476,10 @@ class Orchestrator:
             critique_summary = critique.summary if critique else ""
             if unsure_signal(getattr(snapshot, "error", None), critique_summary):
                 outcome = "unsure"
-                edge = SELF_REFLECT_EDGE
-            await self.bus.deposit_pheromone(task_type_from_prompt(snapshot.task), edge, outcome)
+                # Keep the edge the task really ran on. Relabelling an unsure
+                # outcome onto SELF_REFLECT_EDGE credited edge B for transient
+                # failures that happened on A/C/mesh.
+            await self.bus.deposit_pheromone(task_class(snapshot.task), edge, outcome)
         except Exception:  # noqa: BLE001 - side channel, never fail the task
             log.debug("pheromone deposit failed for %s", snapshot.task_id)
 

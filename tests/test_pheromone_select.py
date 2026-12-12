@@ -5,15 +5,16 @@ from pathlib import Path
 
 from memnc.config import Settings
 from memnc.orchestrator import Orchestrator
-from memnc.pheromone import PheromoneEntry, edge_key, task_type_from_prompt
+from memnc.pheromone import PheromoneEntry, edge_key
 from memnc.schema import Role, TaskSnapshot
+from memnc.taskclass import task_class
 
 
 def _entry(success: int, fail: int = 0, cost_tokens: int = 1000) -> PheromoneEntry:
     return PheromoneEntry(successes=float(success), failures=float(fail), cost_tokens=cost_tokens)
 
 
-TT = task_type_from_prompt("write a dijkstra script")
+TT = task_class("write a dijkstra script")
 
 
 def _field(edges: dict[str, PheromoneEntry]) -> dict[str, PheromoneEntry]:

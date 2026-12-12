@@ -30,14 +30,28 @@ import json
 import math
 import re
 from collections import defaultdict
+from collections.abc import Iterable
 
 from pydantic import BaseModel
+
+from memnc.taskclass import task_class
 
 PHEROMONE_BUCKET = "mesh_pheromones"
 
 TAU0 = 1.0
 ALPHA = 1.0
 BETA = 2.0
+
+# Failure signal. Before this term existed, a cell with ten failures scored
+# exactly like a cell that was never tried (tau = TAU0 + successes + unsure),
+# so routing could not prefer an edge because it worked and avoid one because
+# it failed. LAMBDA is the weight of a failure, UNSURE_WEIGHT the weight of an
+# unsure deposit (weaker: the agent did not commit either way).
+LAMBDA = 1.0
+UNSURE_WEIGHT = 0.5
+# tau never reaches zero: a fully punished cell still ranks below any success
+# cell but stays selectable, so routing does not lose the edge entirely.
+TAU_FLOOR = 0.05
 
 # Fraction of accumulated pheromone that evaporates per decay interval
 # (orchestrator `_pheromone_loop`, every settings.pheromone_decay_interval_s).
@@ -133,8 +147,11 @@ class PheromoneEntry(BaseModel):
     cost_tokens: int = 0
 
     def tau(self) -> float:
-        """Pheromone: seed + successful deposits (+ unsure as weak signal)."""
-        return TAU0 + self.successes + self.unsure
+        """Pheromone: seed + successes + weak unsure - penalised failures."""
+        return max(
+            TAU_FLOOR,
+            TAU0 + self.successes + UNSURE_WEIGHT * self.unsure - LAMBDA * self.failures,
+        )
 
     def eta(self) -> float:
         """Cost prior: cheaper edge scores higher; 1/ln dampens scale."""
@@ -336,8 +353,20 @@ class PheromoneStore:
         return updated
 
     async def seed(self) -> int:
-        """Load the measured seed run once (skip cells already present)."""
+        """Bootstrap the measured seed run, but only into an empty field.
+
+        The seed is a hardcoded prior from one benchmark run - it must never
+        be re-applied cell by cell, or every rebuild is immediately polluted
+        with benchmark arms the observation log does not support. Once the log
+        has produced any cell, the log is the truth.
+        """
         assert self.kv is not None
+        try:
+            existing = list(await self.kv.keys() or [])
+        except Exception:  # noqa: BLE001 - empty bucket raises NoKeysError
+            existing = []
+        if existing:
+            return 0
         loaded = 0
         for task_type, edge, successes, reps, tokens in SEED_RUN:
             key = edge_key(task_type, edge)
@@ -355,6 +384,35 @@ class PheromoneStore:
             await self.kv.put(key, entry.model_dump_json().encode())
             loaded += 1
         return loaded
+
+    async def replace_all(self, entries: dict[str, PheromoneEntry]) -> tuple[int, int]:
+        """Replace the whole field with folded cells; returns (written, removed).
+
+        This is the rebuild contract: the observation log is the truth, the KV
+        field is a materialised view. Cells that no longer exist in the fold
+        are deleted so a stale key cannot keep steering routing.
+        """
+        assert self.kv is not None
+        from nats.js.errors import NoKeysError
+
+        written = 0
+        for key, entry in entries.items():
+            await self.kv.put(key, entry.model_dump_json().encode())
+            written += 1
+        removed = 0
+        try:
+            existing = list(await self.kv.keys() or [])
+        except NoKeysError:
+            existing = []
+        for key in existing:
+            if key in entries:
+                continue
+            try:
+                await self.kv.delete(key)
+                removed += 1
+            except Exception:  # noqa: BLE001 - already gone
+                continue
+        return written, removed
 
     async def entries(self) -> dict[str, PheromoneEntry]:
         assert self.kv is not None
@@ -382,6 +440,111 @@ def entries_by_task(entries: dict[str, PheromoneEntry]) -> dict[str, dict[str, P
 
 
 def task_type_from_prompt(task: str, max_chars: int = 40) -> str:
-    """Stable task-type slug from the prompt head (live deposits)."""
+    """DEPRECATED: legacy prompt-prefix key. Use memnc.taskclass.task_class.
+
+    Kept only so old KV cells stay readable; every live deposit and every
+    rebuild now aggregates by task class, not by prompt prefix.
+    """
     slug = _SLUG_BAD.sub("-", task.lower())[:max_chars].strip("-")
     return slug or "live"
+
+
+# Failures caused by the transport say nothing about the strategy that was
+# chosen: a dead planner node is not evidence that edge C is bad. They land as
+# "unsure" (half weight) so they neither reward nor punish routing.
+TRANSIENT_ERRORS = re.compile(
+    r"(timed?\s?out|timeout|connection (?:attempts )?failed|connection (?:refused|reset)"
+    r"|unavailable|rate.?limit|\b(?:429|502|503|504)\b|no servers available)",
+    re.IGNORECASE,
+)
+
+
+def _field(obs: object, name: str, default: object = "") -> object:
+    """Read a field from a TaskObservation or a plain dict."""
+    if isinstance(obs, dict):
+        value = obs.get(name, default)
+    else:
+        value = getattr(obs, name, default)
+    return default if value is None else value
+
+
+def infer_edge(obs: object) -> tuple[str, str]:
+    """Return (edge, source) for one observation.
+
+    Recorded edges are authoritative. Old observations predate the edge field
+    (schema v1); their route keys still reveal which pipeline ran, so those
+    are folded with source="inferred" and reported separately by the rebuild.
+    """
+    edge = str(_field(obs, "edge")).strip()
+    if edge:
+        return edge, "recorded"
+    route = _field(obs, "route", {})
+    roles = set(route) if isinstance(route, dict) else set()
+    if "planner" in roles:
+        return LIVE_EDGE, "inferred"
+    if "coder" in roles:
+        return SELF_REFLECT_EDGE, "inferred"
+    return "", "none"
+
+
+def classify_outcome(obs: object) -> str:
+    """Map an observation to success | failure | unsure | skip."""
+    outcome = str(_field(obs, "outcome")).lower()
+    if outcome in {"done", "success", "completed"}:
+        return "success"
+    if outcome in {"cancelled", "canceled"}:
+        return "skip"
+    if outcome in {"failed", "failure", "error"}:
+        error = str(_field(obs, "error"))
+        return "unsure" if TRANSIENT_ERRORS.search(error) else "failure"
+    return "skip"
+
+
+def fold_observations(observations: Iterable[object]) -> tuple[dict[str, PheromoneEntry], dict[str, int]]:
+    """Fold an observation stream into pheromone cells.
+
+    This is the single learning function: the live deposit path and the
+    offline rebuild both go through it, so what routing shows is exactly what
+    the event log contains. Keys are ``<task_class>.<edge>``.
+
+    Returns (entries, stats); stats counts everything that was folded and
+    everything that was skipped, so a rebuild can never look better than the
+    data it had.
+    """
+    entries: dict[str, PheromoneEntry] = {}
+    stats = {
+        "success": 0,
+        "failure": 0,
+        "unsure": 0,
+        "skipped_cancelled": 0,
+        "skipped_no_edge": 0,
+        "skipped_unknown_outcome": 0,
+        "edge_recorded": 0,
+        "edge_inferred": 0,
+        "cells": 0,
+    }
+    for obs in observations:
+        verdict = classify_outcome(obs)
+        if verdict == "skip":
+            outcome = str(_field(obs, "outcome")).lower()
+            if outcome in {"cancelled", "canceled"}:
+                stats["skipped_cancelled"] += 1
+            else:
+                stats["skipped_unknown_outcome"] += 1
+            continue
+        edge, source = infer_edge(obs)
+        if not edge:
+            stats["skipped_no_edge"] += 1
+            continue
+        stats[f"edge_{source}"] += 1
+        cls = str(_field(obs, "task_class")).strip() or task_class(str(_field(obs, "task")))
+        key = edge_key(cls, edge)
+        entry = entries.get(key)
+        if entry is None:
+            entry = entries[key] = PheromoneEntry()
+            stats["cells"] += 1
+        raw_tokens = _field(obs, "tokens", 0)
+        tokens = int(raw_tokens) if isinstance(raw_tokens, (int, float, str)) else 0
+        entry.deposit(verdict, max(tokens, 0))
+        stats[verdict] += 1
+    return entries, stats
