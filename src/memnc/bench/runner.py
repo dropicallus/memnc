@@ -29,6 +29,7 @@ import argparse
 import asyncio
 import json
 import logging
+import os
 import shutil
 import tempfile
 import time
@@ -53,7 +54,44 @@ log = logging.getLogger(__name__)
 MAX_REVISIONS = 3
 REFLECTION_ROUNDS = 3
 # Seeded temperature ladder: one entry per rep, identical across arms.
-REP_TEMPERATURES = (0.0, 0.2, 0.4, 0.6, 0.8)
+# Stage 3a: extended beyond 5 entries so the ladder supports at least 5 reps
+# per task per arm (and reps beyond the ladder stay deterministic via modulo).
+# Only the sampling temperature varies across reps; prompts stay byte-identical.
+REP_TEMPERATURES = (0.0, 0.2, 0.4, 0.6, 0.8, 0.1, 0.3, 0.5)
+
+# Stage 3a: minimum supported rep count per (task, arm). build_suite refuses
+# to silently produce fewer reps than requested.
+MIN_REPS = 5
+
+# Stage 3a: inference timeout for the bench engine. The mesh-wide default
+# (Settings.inference_timeout_s = 180s) is too short for hard-tier 32b runs,
+# which can take several minutes per completion; the bench raises it to 900s
+# by default and lets --timeout / MEMNC_BENCH_TIMEOUT_S override it.
+DEFAULT_INFERENCE_TIMEOUT_S = 900.0
+BENCH_TIMEOUT_ENV = "MEMNC_BENCH_TIMEOUT_S"
+
+
+def rep_temperature(rep: int) -> float:
+    """Deterministic sampling temperature for a rep index (no RNG)."""
+    return REP_TEMPERATURES[rep % len(REP_TEMPERATURES)]
+
+
+def resolve_inference_timeout(cli_timeout: float | None = None) -> float:
+    """Resolve the bench inference timeout: --timeout wins, then the env var,
+    then DEFAULT_INFERENCE_TIMEOUT_S."""
+    if cli_timeout is not None and cli_timeout > 0:
+        return float(cli_timeout)
+    raw = os.environ.get(BENCH_TIMEOUT_ENV, "").strip()
+    if raw:
+        try:
+            value = float(raw)
+        except ValueError:
+            log.warning("ignoring invalid %s=%r", BENCH_TIMEOUT_ENV, raw)
+        else:
+            if value > 0:
+                return value
+            log.warning("ignoring non-positive %s=%r", BENCH_TIMEOUT_ENV, raw)
+    return DEFAULT_INFERENCE_TIMEOUT_S
 
 ARMS = ("A", "B", "C", "D", "P")
 ARM_NAMES = {
@@ -211,8 +249,16 @@ class BenchEngine:
         settings: Settings | None = None,
         record_solutions: bool = False,
         model_override: str = "",
+        inference_timeout_s: float | None = None,
     ):
         self.settings = settings or Settings()
+        # Stage 3a: hard-tier 32b runs need a much longer inference timeout
+        # than the mesh-wide default; override per bench engine (never via a
+        # shared Settings mutation).
+        if inference_timeout_s is not None and inference_timeout_s > 0:
+            self.settings = self.settings.model_copy(
+                update={"inference_timeout_s": float(inference_timeout_s)}
+            )
         self.record_solutions = record_solutions
         # Forces one model for every role (planner/coder/critic/self-critique);
         # empty means per-role settings.model_for(role) (default behaviour).
@@ -298,7 +344,7 @@ class BenchEngine:
     ) -> RunResult:
         """Run one (task, arm, rep) combination and verify the workspace."""
         assert arm in ARMS, f"unknown arm {arm!r}"
-        temperature = REP_TEMPERATURES[rep % len(REP_TEMPERATURES)]
+        temperature = rep_temperature(rep)
         run_id = f"{task.id}__{arm}{rep}"
         result = RunResult(run_id=run_id, arm=arm, task_id=task.id, tier=task.tier, rep=rep)
         workdir = workroot / run_id
@@ -663,15 +709,37 @@ class BenchEngine:
 # --------------------------------------------------------------------------
 
 
-def build_suite(arms: list[str], reps: int, tiers: list[str] | None = None) -> list[dict[str, Any]]:
-    """Cross product arms x tasks x reps in deterministic order."""
+def build_suite(
+    arms: list[str],
+    reps: int,
+    tiers: list[str] | None = None,
+    *,
+    allow_few_reps: bool = False,
+) -> list[dict[str, Any]]:
+    """Cross product arms x tasks x reps in deterministic order.
+
+    Stage 3a: ``reps`` is never silently capped. Requesting fewer than
+    MIN_REPS raises ValueError unless ``allow_few_reps`` is set explicitly;
+    requesting more than the temperature ladder length raises ValueError
+    instead of quietly truncating.
+    """
+    if reps < MIN_REPS and not allow_few_reps:
+        raise ValueError(
+            f"reps={reps} is below MIN_REPS={MIN_REPS}; pass allow_few_reps=True "
+            "to override this guard explicitly"
+        )
+    if reps > len(REP_TEMPERATURES):
+        raise ValueError(
+            f"reps={reps} exceeds the temperature ladder length "
+            f"{len(REP_TEMPERATURES)}; refusing to silently cap the reps"
+        )
     suite: list[dict[str, Any]] = []
     tasks = load_tasks(tiers[0] if tiers and len(tiers) == 1 else None)
     if tiers and len(tiers) > 1:
         tasks = [t for t in tasks if t.tier in tiers]
     for arm in arms:
         for task in tasks:
-            for rep in range(min(reps, len(REP_TEMPERATURES))):
+            for rep in range(reps):
                 suite.append({"arm": arm, "task": task, "rep": rep})
     return suite
 
@@ -794,15 +862,19 @@ async def run_suite(
     prompt_role: str | None = None,
     prompt_text: str | None = None,
     model_override: str = "",
+    timeout_s: float | None = None,
 ) -> list[RunResult]:
     """Execute the suite sequentially, appending each result to a JSONL file.
 
     ``prompt_role``/``prompt_text`` (GEPA validation) swap one role's system
     prompt for the whole suite and restore it afterwards. ``model_override``
     forces one model for all roles instead of ``settings.model_for(role)``.
+    ``timeout_s`` overrides the per-call inference timeout (stage 3a).
     """
     with prompt_override(prompt_role, prompt_text):
-        return await _run_suite(arms, reps, tiers, out_path, report_path, limit, model_override)
+        return await _run_suite(
+            arms, reps, tiers, out_path, report_path, limit, model_override, timeout_s
+        )
 
 
 def _load_done(out_path: Path) -> dict[str, RunResult]:
@@ -830,12 +902,16 @@ async def _run_suite(
     report_path: Path | None,
     limit: int | None = None,
     model_override: str = "",
+    timeout_s: float | None = None,
 ) -> list[RunResult]:
     """Execute the suite sequentially, appending each result to a JSONL file."""
     suite = build_suite(arms, reps, tiers)
     if limit:
         suite = suite[:limit]
-    engine = BenchEngine(model_override=model_override)
+    engine = BenchEngine(
+        model_override=model_override,
+        inference_timeout_s=timeout_s if timeout_s is not None else resolve_inference_timeout(),
+    )
     workroot = Path(tempfile.gettempdir()) / "memnc-bench" / time.strftime("%Y%m%d-%H%M%S")
     results: list[RunResult] = []
     done = _load_done(out_path)
@@ -895,6 +971,15 @@ def main() -> None:
         help="force one model for all roles (default: per-role settings.model_for)",
     )
     parser.add_argument(
+        "--timeout",
+        type=float,
+        default=None,
+        help=(
+            "per-call inference timeout in seconds (stage 3a; default "
+            f"{DEFAULT_INFERENCE_TIMEOUT_S:g}s, override with {BENCH_TIMEOUT_ENV})"
+        ),
+    )
+    parser.add_argument(
         "--prompt-role",
         default=None,
         help="GEPA validation: swap this role's system prompt (e.g. coder)",
@@ -922,6 +1007,7 @@ def main() -> None:
             prompt_role=prompt_role,
             prompt_text=prompt_text,
             model_override=args.model,
+            timeout_s=resolve_inference_timeout(args.timeout),
         )
     )
     ok = sum(1 for r in results if r.success)
