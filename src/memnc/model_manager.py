@@ -152,15 +152,20 @@ class ModelManager:
 
         models: dict[str, ModelEntry] = {}
         models_ok = True
+        health_error: str | None = None
         try:
             for entry in fetch_loaded_models(self.base_url):
                 models[entry["model"]] = ModelEntry(
                     loaded=True,
                     vram_mb=float(entry.get("vram_mb", 0.0)),
                     roles=list(entry.get("roles", [])),
+                    # MM1 capability matrix: backend-reported model facts.
+                    context_length=entry.get("context_length"),
+                    quantization=entry.get("quantization"),
                 )
-        except Exception:  # noqa: BLE001 - degraded: /api/ps probe failed
+        except Exception as exc:  # noqa: BLE001 - degraded: /api/ps probe failed
             models_ok = False
+            health_error = f"/api/ps probe failed: {exc}"
 
         # Union with llauncher-driven models: a model started via llauncher is
         # a llama-server (never in Ollama /api/ps), so the health dict must
@@ -186,6 +191,7 @@ class ModelManager:
             models=models,
             queue_depth=queue_depth,
             healthy=models_ok,
+            health_error=health_error,
         )
 
     # -- T4: intents (load/unload/drain/ensure) → llauncher tools -----------

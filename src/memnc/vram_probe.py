@@ -197,7 +197,18 @@ def fetch_loaded_models(base_url: str) -> list[dict]:
     loaded = []
     for m in data.get("models", []):
         if m.get("size_vram", 0) > 0:
-            loaded.append(
-                {"model": m["name"], "vram_mb": round(m["size_vram"] / 2**20, 1)}
-            )
+            entry: dict = {
+                "model": m["name"],
+                "vram_mb": round(m["size_vram"] / 2**20, 1),
+            }
+            # MM1 capability matrix: best-effort extras from the /api/ps
+            # payload; keys are omitted when the backend does not report them.
+            details = m.get("details") or {}
+            quant = details.get("quantization_level")
+            if quant:
+                entry["quantization"] = str(quant)
+            ctx = m.get("context_length")
+            if isinstance(ctx, int) and ctx > 0:
+                entry["context_length"] = ctx
+            loaded.append(entry)
     return loaded
