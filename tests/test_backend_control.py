@@ -5,8 +5,16 @@ mapping logic plus a fake adapter for registry behaviour. Live end-to-end
 checks are the manual smoke test (`meshctl backend list`).
 """
 
+import subprocess
+
 from memnc.control import collect, find_control
-from memnc.control.base import CLOUD, HEALTH_OK, RUNNING, Service
+from memnc.control.base import (
+    CLOUD,
+    HEALTH_OK,
+    RUNNING,
+    ActionResult,
+    Service,
+)
 from memnc.control.docker import DockerControl, _endpoint, _parse_labels
 from memnc.control.llamacpp import parse_cmdline, unit_from_cgroup
 from memnc.control.llauncher import LlauncherControl
@@ -216,3 +224,42 @@ def test_discovery_matches_only_processes_whose_argv0_is_the_server(tmp_path):
     ctl = LlamaCppControl(proc_root=str(tmp_path))
     matched = [pid for pid in sorted(ctl._pids()) if ctl._matches(ctl._cmdline(pid))]
     assert matched == [100]
+
+
+# -- drain intents (T9.10) --------------------------------------------------
+#
+# Drain must reach the backend as a *stop*: no launch, no restart, no
+# recreation. Every adapter routes drain through its stop/drain surface; the
+# subprocess and kill boundaries are faked here so nothing real is started.
+
+
+def _fake_proc(args, returncode=0, stdout="", stderr=""):
+    return subprocess.CompletedProcess(list(args), returncode, stdout, stderr)
+
+
+def test_drain_llauncher_routes_to_stop_not_start_or_restart(monkeypatch):
+    calls: list[tuple] = []
+
+    def fake_run(self, *args, timeout=None):
+        calls.append(args)
+        return _fake_proc(args, stdout="stopped swift")
+
+    monkeypatch.setattr(LlauncherControl, "_run", fake_run)
+    result = LlauncherControl().stop("swift")
+    assert result.ok is True
+    assert result.action == "stop"
+    assert calls == [("backend", "stop", "swift")]
+
+
+def test_drain_docker_routes_to_stop_not_start_or_restart(monkeypatch):
+    calls: list[tuple] = []
+
+    def fake_run(self, *args, timeout=None):
+        calls.append(args)
+        return _fake_proc(args)
+
+    monkeypatch.setattr(DockerControl, "_run", fake_run)
+    result = DockerControl().stop("ollama_power")
+    assert result.ok is True
+    assert result.action == "stop"
+    assert calls == [("stop", "ollama_power")]
