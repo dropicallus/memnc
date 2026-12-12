@@ -3809,3 +3809,11 @@ damit vorhandene Skripte unveraendert laufen.
 
 **Verified.** `pytest tests/test_cli.py -q` -> 4 passed (Default, explizites
 `--claimable`, `--no-claimable`); `ruff check src tests` clean.
+
+## 2026-12-12 — T5.7 Consolidation: implemented (host-side step)
+
+**Decision.** Consolidation ships as a host-side script, `scripts/mesh-consolidate.sh`, not a worker-harness change: merging into `main` stays manual, and the worker side already pushes `mem-<task8>` without merging. Lifecycle position: after coder harvest / revision publish, before the human merge — documented in `docs/mesh-worktrees.md` §Consolidation.
+
+**Behavior.** Collects finished `mem-*` branches oldest-first (cap `CONSOLIDATE_MAX`, default 8; explicit branches accepted as args), skips branches already merged into `main` or recorded in the landing ledger, and cherry-pick-stacks them onto one batch branch `consolidate/<YYYYMMDD-HHMMSS>-<pid>` created from `origin/main` in a throwaway integration worktree. Single-flight via `flock`; batch names carry time+pid so two same-day runs cannot collide. Per branch: `ruff` / `ty` / `pytest -x -q` gate in the worktree; on conflict exactly one coder repair attempt via `REPAIR_CMD`; unrepaired conflicts and red gates park the branch (reported, non-zero exit) without blocking the others. Publish: push the batch branch once, `gh pr create` for one PR per batch (manual base/head printed when `gh` is absent), then ledger the landed branches. `--dry-run` previews; the shared mount stays read-only.
+
+**Guards unchanged.** Critic keep/drop/split applies to the PR review; `main` stays branch-protected — only a human merges.
