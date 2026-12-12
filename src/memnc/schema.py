@@ -1008,6 +1008,19 @@ class TaskSnapshot(BaseModel):
     code_failures: list[dict] = Field(default_factory=list)
     critique: CriticOutput | None = None
     acceptance: str = ""  # 15.4.5 gap 2: deterministic acceptance-check evidence
+    # T3.13 debate wiring: what the last critic rounds actually produced.
+    # ``fruitless_rounds`` counts consecutive rounds without new verifiable
+    # evidence; ``debate_stop`` is the trigger once the rule fired (empty while
+    # the debate may continue). Written by the worker, read by the FSM.
+    debate_issue_ids: list[str] = Field(default_factory=list)
+    debate_code_fingerprint: str = ""
+    debate_checks: list[str] = Field(default_factory=list)
+    fruitless_rounds: int = 0
+    debate_stop: str = ""
+    # Checks that failed in the current round, cleared before the gates run.
+    # Ids are ``<gate>:<target>`` so a repeat failure is recognisable as the
+    # same check and a brand-new failure as evidence.
+    failed_checks: list[str] = Field(default_factory=list)
     final_review: PlanStep | None = None
     step_results: dict[str, str] = Field(default_factory=dict)
     inflight: dict[str, dict[str, Any]] = Field(default_factory=dict)

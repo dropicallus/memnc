@@ -14,7 +14,7 @@ from pathlib import Path
 
 from pydantic import ValidationError
 
-from . import adaptive, clarify, journal
+from . import adaptive, clarify, debate, journal
 from .acceptance import acceptance_from_steps
 from .agent import extract_json, parse_role_output, run_agent
 from .backends import make_backend
@@ -2286,6 +2286,7 @@ class Worker:
                 await self._acceptance_gate(snapshot)
                 await self._test_gate(snapshot)
                 await self._verify_gate(snapshot)
+                await self._debate_round(snapshot)
                 event = Event("result", ok=True, approved=snapshot.critique.approved)
         if (
             envelope.role is Role.CODER
@@ -2365,6 +2366,7 @@ class Worker:
         await self._acceptance_gate(snapshot)
         await self._test_gate(snapshot)
         await self._verify_gate(snapshot)
+        await self._debate_round(snapshot)
         snapshot.record("route.self_reflect", f"critique round {snapshot.revisions}")
         await emit_debate(self.bus, snapshot, Role.CRITIC)
         if critique.question:
@@ -2432,6 +2434,54 @@ class Worker:
 
         record_observation_locked(self.settings.experience_store_path, observation)
 
+    async def _debate_round(self, snapshot: TaskSnapshot) -> None:
+        """T3.13: fold this critic round into evidence facts, and stop on zero.
+
+        ``stop_trigger`` is the rule; this is its only caller on the worker
+        side. The inputs come from what the round *did* — failing checks, the
+        defect ids the critic named, and the digest of the written files — so a
+        debate can only continue while it produces observable progress.
+        Approval and agreement are never consulted.
+
+        The trigger is stamped on the snapshot (the FSM refuses to revise once
+        it is set) and recorded exactly once as a ``debate.stop`` event, so the
+        ledger says why a debate ended instead of implying it converged.
+        """
+        previous = debate.DebateRound(
+            issue_ids=tuple(snapshot.debate_issue_ids),
+            code_fingerprint=snapshot.debate_code_fingerprint,
+            check_ids=tuple(snapshot.debate_checks),
+            fruitless_rounds=snapshot.fruitless_rounds,
+        )
+        remaining = max(0, snapshot.max_revisions - snapshot.revisions)
+        current, delta, trigger = debate.round_and_trigger(
+            previous,
+            snapshot.critique,
+            snapshot.code,
+            tuple(snapshot.failed_checks),
+            budget=remaining,
+        )
+        snapshot.debate_issue_ids = list(current.issue_ids)
+        snapshot.debate_code_fingerprint = current.code_fingerprint
+        snapshot.debate_checks = list(current.check_ids)
+        snapshot.fruitless_rounds = current.fruitless_rounds
+        snapshot.failed_checks = []
+        log.info(
+            "debate round for %s: fruitless=%d delta=(%s,%s,%s)",
+            snapshot.task_id,
+            current.fruitless_rounds,
+            int(delta.new_failing_check),
+            int(delta.new_defect_id),
+            int(delta.changed_diff_hunk),
+        )
+        if trigger and not snapshot.debate_stop:
+            snapshot.debate_stop = trigger
+            snapshot.record("debate.stop", trigger)
+            try:
+                await self.bus.emit_event(snapshot, "debate.stop", trigger)
+            except Exception:  # noqa: BLE001 - ledger is a side channel
+                log.warning("debate.stop event failed", exc_info=True)
+
     async def _acceptance_gate(self, snapshot: TaskSnapshot) -> None:
         """15.4.5 gap 2: deterministic acceptance checks from plan criteria.
 
@@ -2466,6 +2516,9 @@ class Worker:
             )
         ] + list(critique.issues or [])
         snapshot.record("acceptance.failed", fails[:500])
+        snapshot.failed_checks.append(
+            "acceptance:" + ",".join(r.line for r in report.results if not r.ok)
+        )
 
     async def _test_gate(self, snapshot: TaskSnapshot) -> None:
         """Q4 positive gate: run pytest over the tests covering changed modules.
@@ -2554,6 +2607,7 @@ class Worker:
             )
         ]
         log.warning("positive test gate REJECTED approval on %s", targets)
+        snapshot.failed_checks.append("test:" + ",".join(targets))
 
     async def _verify_gate(self, snapshot: TaskSnapshot) -> None:
         """M14 deterministic verification gate.
@@ -2651,6 +2705,7 @@ class Worker:
                     fix="fix the reported runtime/compile errors",
                 )
             ]
+            snapshot.failed_checks.append("verify:" + ",".join(f.path for f in py_files))
 
     def _background(self, snapshot: TaskSnapshot) -> Background:
         return Background(task=snapshot.task, context=snapshot.context, plan=snapshot.plan)
@@ -2751,6 +2806,7 @@ class Worker:
             max_attempts=self.settings.max_attempts,
             max_revisions=snapshot.max_revisions,
             gate=snapshot.gate,
+            debate_stop=snapshot.debate_stop,
         )
         # 15.4.3 attempt journal: record what this attempt completed before
         # the attempt counter is reset/advanced by the retry below.

@@ -1289,6 +1289,7 @@ class Orchestrator:
             max_attempts=self.settings.max_attempts,
             max_revisions=snapshot.max_revisions,
             gate=snapshot.gate,
+            debate_stop=snapshot.debate_stop,
         )
 
         # 15.4.3 attempt journal: record what this attempt completed before

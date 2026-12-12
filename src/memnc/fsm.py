@@ -113,6 +113,8 @@ class _Limits:
     max_revisions: int
     self_assign: bool
     gate: str
+    # T3.13: the worker stamps the trigger when the evidence-delta rule fired.
+    debate_stop: str = ""
 
 
 Handler = Callable[[Event, _Limits], Transition | None]
@@ -254,6 +256,14 @@ def _verdict(event: Event, lim: _Limits) -> Transition:
         # auto-revising, so the human sees the verdict first.
         if lim.gate in ("always", "fail"):
             return Transition(TaskState.CRITIQUE, (Action("park", reason="critic rejected"),))
+        # T3.13: a debate that produced no new verifiable evidence must not
+        # spend another revision. The trigger is computed by the worker from
+        # checks/defect ids/diffs, never from agreement.
+        if lim.debate_stop:
+            return Transition(
+                TaskState.FAILED,
+                (Action("escalate", reason=f"debate stopped: {lim.debate_stop}"),),
+            )
         if lim.revisions < lim.max_revisions:
             return Transition(
                 TaskState.REVISE,
@@ -293,6 +303,7 @@ def transition(
     max_revisions: int = 3,
     self_assign: bool = False,
     gate: str = "never",
+    debate_stop: str = "",
 ) -> Transition:
     """Compute the next state and the actions the runtime must perform."""
 
@@ -312,7 +323,15 @@ def transition(
     if handler is not None:
         result = handler(
             event,
-            _Limits(attempt, revisions, max_attempts, max_revisions, self_assign, gate),
+            _Limits(
+                attempt,
+                revisions,
+                max_attempts,
+                max_revisions,
+                self_assign,
+                gate,
+                debate_stop,
+            ),
         )
         if result is not None:
             return result

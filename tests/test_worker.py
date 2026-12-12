@@ -195,6 +195,7 @@ def test_verify_gate_rejects_paths_outside_workspace(tmp_path):
     snap = SimpleNamespace(
         critique=critique,
         code=SimpleNamespace(files=[SimpleNamespace(path=str(outside))]),
+        failed_checks=[],
     )
     asyncio.run(worker._verify_gate(snap))
     assert critique.approved is False
@@ -250,6 +251,7 @@ def test_test_gate_flips_false_approval_on_real_test_failure(tmp_path):
     snap = SimpleNamespace(
         critique=crit,
         code=SimpleNamespace(files=[SimpleNamespace(path="app.py")]),
+        failed_checks=[],
     )
     asyncio.run(worker._test_gate(snap))
     assert crit.approved is False
