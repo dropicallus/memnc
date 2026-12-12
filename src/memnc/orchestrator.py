@@ -128,6 +128,47 @@ def _role_budget(settings: Settings, role: str) -> tuple[int, int]:
 
 # --- T5: planner allocation over the health twin -----------------------------
 
+# MM3 (E9 T9.9): view permission on the model-management twin. The twin is
+# read-only serving knowledge for the plan path: only the planner role holds
+# 'view' permission, so only the planner may read the twin and claim a node
+# for a model. Every other role is denied (deny-by-default).
+TWIN_VIEW_ROLES = frozenset({Role.PLANNER})
+
+
+def twin_view_allowed(role: Role) -> bool:
+    """May ``role`` read the model-management twin ('view' permission)?"""
+    return role in TWIN_VIEW_ROLES
+
+
+def parse_planner_alloc(output: dict) -> dict | None:
+    """Parse the planner's *structured* allocation output into an alloc claim.
+
+    The planner emits its allocation as a structured JSON object under the
+    ``alloc`` key of its structured output — {"model": ..., "node": ...}
+    (or absent/null = no claim). This validates it into the claim format the
+    worker alloc gate consumes: {"model", "node"} | None. Malformed or
+    absent structured output degrades to None (best effort) and is logged.
+    """
+    log = logging.getLogger(__name__)
+    raw = output.get("alloc") if isinstance(output, dict) else None
+    if raw is None:
+        return None
+    if isinstance(raw, str):  # some harnesses deliver structured output as a JSON string
+        try:
+            raw = json.loads(raw)
+        except json.JSONDecodeError:
+            log.warning("planner structured alloc is not valid JSON; ignoring")
+            return None
+    if not isinstance(raw, dict):
+        log.warning("planner structured alloc is not a JSON object; ignoring")
+        return None
+    model = raw.get("model")
+    node = raw.get("node")
+    if not isinstance(model, str) or not isinstance(node, str) or not model or not node:
+        log.warning("planner structured alloc missing model/node; ignoring")
+        return None
+    return {"model": model, "node": node}
+
 
 class Allocator:
     """Selects a node for a model from the live health twin.
@@ -269,6 +310,8 @@ class Orchestrator:
         # last_action on a real transition. Remember the at_epoch we already
         # escalated per task so each stalled step warns exactly once.
         self._timeout_notified: dict[str, float] = {}
+        # MM3: structured-output allocation claims from the planner, per task.
+        self._planner_claims: dict[str, dict] = {}
         # P5.1 lease by liveness: heartbeat time per worker identity
         # (node_name, e.g. "node-a-coder"), which is exactly the part of
         # `claimed_by` before the colon.
@@ -986,6 +1029,13 @@ class Orchestrator:
     ) -> None:
         if role is Role.PLANNER:
             snapshot.plan = PlannerOutput.model_validate(output)
+            # MM3: the planner's allocation is structured output — parse the
+            # {"model", "node"} object into the alloc claim format. Only the
+            # planner holds twin 'view' permission, so only its claim counts;
+            # malformed output degrades to no claim (best effort).
+            claim = parse_planner_alloc(output)
+            if claim is not None and twin_view_allowed(role):
+                self._planner_claims[snapshot.task_id] = claim
             if getattr(self.settings, "require_plan_acceptance", False):
                 offenders = unverifiable_steps(snapshot.plan.plan)
                 if offenders:
@@ -1398,6 +1448,7 @@ class Orchestrator:
         # observation store must never fail the task lifecycle itself.
         if result.state in TERMINAL_STATES and getattr(self, "_allocator", None) is not None:
             self._allocator.release(snapshot.task_id)
+            self._planner_claims.pop(snapshot.task_id, None)
 
         if result.state in TERMINAL_STATES and hasattr(self.bus, "deposit_observation"):
             await self._deposit_observation(snapshot)
@@ -1587,19 +1638,22 @@ class Orchestrator:
                 route_budget = await self._route_budget_for_role(role, stamped)
             if route_budget is not None:
                 timeout_s = route_budget.timeout_s
-        # T7: best-effort planner allocation — claim a node for the role
-        # model via mesh.alloc.request and stamp it into the command.
-        alloc: dict | None = None
-        try:
-            model = (
-                snapshot.model_overrides.get(role.value)
-                or snapshot.model_override
-                or snapshot.needs.model
-            )
-            if model and snapshot.needs is not None and snapshot.needs.model:
-                alloc = await self._alloc_for(model, snapshot.task_id)
-        except Exception:  # noqa: BLE001 - allocation is best effort
-            log.debug("alloc for %s failed", role.value, exc_info=True)
+        # T7/MM3: best-effort planner allocation — the planner's structured
+        # output claim (parsed at intake) wins when present; otherwise fall
+        # back to mesh.alloc.request. The claim keeps the {"model", "node"}
+        # | None format the worker alloc gate consumes.
+        alloc: dict | None = self._planner_claims.get(snapshot.task_id)
+        if alloc is None:
+            try:
+                model = (
+                    snapshot.model_overrides.get(role.value)
+                    or snapshot.model_override
+                    or snapshot.needs.model
+                )
+                if model and snapshot.needs is not None and snapshot.needs.model:
+                    alloc = await self._alloc_for(model, snapshot.task_id)
+            except Exception:  # noqa: BLE001 - allocation is best effort
+                log.debug("alloc for %s failed", role.value, exc_info=True)
         command = Envelope(
             task_id=snapshot.task_id,
             trace_id=snapshot.trace_id,
