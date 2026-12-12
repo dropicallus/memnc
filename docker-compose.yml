@@ -95,6 +95,10 @@ x-mesh-service: &mesh-service
     dockerfile: docker/worker.Dockerfile
   image: memnc:latest
   restart: unless-stopped
+  # tini as PID 1: the worker itself never waits on orphans left behind by
+  # harness runs (pi/bun -> git), so without a reaper they pile up as zombies
+  # until pids_limit is hit and every fork fails (harness pi exits with -6).
+  init: true
   # Match the host user so the ./workspace bind mount is writable.
   user: "${UID:-1000}:${GID:-1000}"
   read_only: true

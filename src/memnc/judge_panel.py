@@ -1,34 +1,60 @@
 """E6 score panel: independent blind judges, log-odds pooling, ledger weights.
 
-Deterministic, dependency-free module (no RNG, no network). Three pieces:
+Deterministic, dependency-free module (no RNG, no network, no LLM calls).
+Four pieces:
 
-* :func:`pool_log_odds` — converts each judge verdict score to log-odds,
-  weights them by the judge's current ledger weight and sums them, then maps
-  the pool back to a probability.
-* :func:`decayed_weight` — half-life decay of ledger weights:
-  ``weight(age) = weight0 * 0.5 ** (age / half_life)``.
-* :func:`parse_verdict` — strict-JSON verdict parsing. Prose-wrapped or
-  malformed verdicts are rejected outright (no code-fence or prose extraction).
+* :func:`parse_verdict` \u2014 strict-JSON blind verdict: per-criterion scores in
+  ``[0, 1]`` plus a list of defect ids, no prose. Malformed verdicts raise
+  ``ValueError``; nothing is salvaged from prose or code fences.
+* :func:`pool_panel` \u2014 weighted log-odds pooling per criterion and then
+  across criteria; defect ids from all judges are unioned for the gate.
+* :func:`pool_log_odds` / :func:`pool_verdicts` \u2014 the flat scalar path and
+  the one-judge fallback.
+* :func:`decayed_weight` / :func:`ledger_weight` \u2014 half-life decay of ledger
+  weights. :func:`ledger_weight` reuses the T6.7 math (decay the hit/miss
+  counters, then take the Wilson lower bound), so a judge is weighted by its
+  verified hit rate, never by its self-reported confidence.
 """
 
 from __future__ import annotations
 
 import json
 import math
-from dataclasses import dataclass
+from dataclasses import dataclass, field
+
+from .capacity import Z_95, wilson_lower
 
 # Verdict scores are clamped into this open interval before the log-odds
 # transform so extreme scores (0.0, 1.0, 1e-30) can never produce +/-inf.
 SCORE_MIN = 1e-6
 SCORE_MAX = 1.0 - 1e-6
 
+# The only keys a blind verdict may carry. Anything else (prose, reasoning,
+# judge identity, self-reported confidence) is a schema violation.
+VERDICT_KEYS = frozenset({"score", "criteria", "defects", "note"})
+
 
 @dataclass(frozen=True)
 class JudgeVerdict:
-    """One judge's verdict: a score in [0, 1] plus a free-form note."""
+    """One judge's blind verdict.
 
-    score: float
+    Either a flat ``score`` or per-criterion ``criteria`` scores (or both);
+    ``defects`` carries stable defect ids, never prose. :meth:`overall` is
+    the scalar the flat pooling path uses.
+    """
+
+    score: float | None = None
     note: str = ""
+    criteria: dict[str, float] = field(default_factory=dict)
+    defects: tuple[str, ...] = ()
+
+    def overall(self) -> float | None:
+        """Scalar score: the flat score, else the mean of the criteria."""
+        if self.score is not None:
+            return clip_score(self.score)
+        if self.criteria:
+            return clip_score(sum(self.criteria.values()) / len(self.criteria))
+        return None
 
 
 @dataclass(frozen=True)
@@ -36,12 +62,19 @@ class PanelResult:
     """Outcome of the panel.
 
     ``decision`` is ``True`` when the pooled score exceeds 0.5, ``False``
-    otherwise, and ``None`` when the panel abstains (no valid verdicts).
+    otherwise, and ``None`` when the panel abstains (no usable verdict).
+    ``criteria`` holds the pooled per-criterion scores, ``defects`` the union
+    of the defect ids the judges named, and ``verdict`` the gate shorthand:
+    ``approve`` (pass, no defects), ``revise`` (pass with scrapes) or
+    ``reject``.
     """
 
     decision: bool | None
     score: float | None
     n_judges: int
+    criteria: dict[str, float] = field(default_factory=dict)
+    defects: tuple[str, ...] = ()
+    verdict: str | None = None
 
 
 def clip_score(score: float) -> float:
@@ -64,18 +97,39 @@ def decayed_weight(weight0: float, age: float, half_life: float) -> float:
     """Half-life decay: the weight halves after exactly one half-life.
 
     Zero age leaves the weight unchanged; a non-positive half-life is treated
-    as "no decay" to keep the function total.
+    as \"no decay\" to keep the function total.
     """
     if half_life <= 0:
         return float(weight0)
     return float(weight0) * 0.5 ** (age / half_life)
 
 
+def ledger_weight(
+    hits: float,
+    misses: float,
+    age: float,
+    half_life: float,
+    z: float = Z_95,
+) -> float:
+    """Judge weight from its verified ledger hit rate, T6.7 math.
+
+    The hit/miss counters are decayed by age (``0.5 ** (age / half_life)``)
+    and the Wilson lower bound of the decayed hit rate becomes the weight.
+    A judge with no recorded evidence has no proven accuracy: it gets the
+    neutral weight ``1.0`` so it neither dominates nor gets excluded.
+    """
+    h = float(hits) * decayed_weight(1.0, age, half_life)
+    m = float(misses) * decayed_weight(1.0, age, half_life)
+    if h + m <= 0.0:
+        return 1.0
+    return max(wilson_lower(h, h + m, z), SCORE_MIN)
+
+
 def pool_log_odds(
     scores: list[float],
     weights: list[float] | None = None,
 ) -> PanelResult:
-    """Pool judge verdicts into one decision via weighted log-odds.
+    """Pool scalar verdicts into one decision via weighted log-odds.
 
     Each score is clipped, mapped to log-odds, multiplied by the judge's
     ledger weight and summed; the pool is mapped back through the sigmoid.
@@ -89,7 +143,7 @@ def pool_log_odds(
         raise ValueError("scores and weights must have the same length")
     pooled = 0.0
     total_weight = 0.0
-    for score, weight in zip(scores, weights):
+    for score, weight in zip(scores, weights, strict=True):
         pooled += weight * to_log_odds(score)
         total_weight += weight
     if total_weight <= 0:
@@ -99,29 +153,152 @@ def pool_log_odds(
     return PanelResult(decision=p > 0.5, score=p, n_judges=len(scores))
 
 
-def pool_verdicts(verdicts: list[tuple[JudgeVerdict, float]]) -> PanelResult:
-    """Panel fallback path.
+def pool_criteria(
+    verdicts: list[tuple[JudgeVerdict, float]],
+) -> dict[str, float]:
+    """Pool each criterion separately over the judges that scored it."""
+    names: list[str] = []
+    for verdict, _ in verdicts:
+        for name in verdict.criteria:
+            if name not in names:
+                names.append(name)
+    pooled: dict[str, float] = {}
+    for name in names:
+        scores: list[float] = []
+        weights: list[float] = []
+        for verdict, weight in verdicts:
+            score = verdict.criteria.get(name)
+            if score is None:
+                continue
+            scores.append(score)
+            weights.append(weight)
+        result = pool_log_odds(scores, weights)
+        if result.score is not None:
+            pooled[name] = result.score
+    return pooled
 
-    ``verdicts`` is a list of ``(verdict, ledger_weight)`` pairs. A single
-    valid verdict passes through with its ledger weight; zero valid verdicts
-    abstain.
+
+def pool_panel(verdicts: list[tuple[JudgeVerdict, float]]) -> PanelResult:
+    """Pool a whole panel: per-criterion log-odds, defect ids unioned.
+
+    The overall score is the sigmoid of the mean per-criterion log-odds, so
+    criteria count once each regardless of how many judges scored them. A
+    verdict naming defects still passes on score but returns ``revise``.
     """
-    if len(verdicts) == 1:
-        (verdict, weight) = verdicts[0]
-        p = to_probability(weight * to_log_odds(verdict.score))
-        return PanelResult(decision=p > 0.5, score=p, n_judges=1)
-    return pool_log_odds(
-        [v.score for v, _ in verdicts],
-        [w for _, w in verdicts],
+    if not verdicts:
+        return PanelResult(decision=None, score=None, n_judges=0)
+    usable = [
+        (verdict, weight)
+        for verdict, weight in verdicts
+        if verdict.overall() is not None and weight > 0
+    ]
+    if not usable:
+        return PanelResult(decision=None, score=None, n_judges=0)
+
+    criteria = pool_criteria(usable)
+    defects: list[str] = []
+    for verdict, _ in usable:
+        for defect in verdict.defects:
+            if defect not in defects:
+                defects.append(defect)
+
+    if criteria:
+        mean_log_odds = sum(to_log_odds(p) for p in criteria.values()) / len(criteria)
+        pooled = to_probability(mean_log_odds)
+    else:
+        flat = pool_log_odds(
+            [verdict.overall() for verdict, _ in usable],
+            [weight for _, weight in usable],
+        )
+        if flat.score is None:
+            return PanelResult(decision=None, score=None, n_judges=0)
+        pooled = flat.score
+
+    decision = pooled > 0.5
+    if not decision:
+        verdict_word = "reject"
+    elif defects:
+        verdict_word = "revise"
+    else:
+        verdict_word = "approve"
+    return PanelResult(
+        decision=decision,
+        score=pooled,
+        n_judges=len(usable),
+        criteria=criteria,
+        defects=tuple(defects),
+        verdict=verdict_word,
     )
 
 
-def parse_verdict(text: str) -> JudgeVerdict:
-    """Strict-JSON verdict parsing.
+def pool_verdicts(verdicts: list[tuple[JudgeVerdict, float]]) -> PanelResult:
+    """Panel entry point with the one-judge fallback.
 
-    Accepts only strict JSON objects with a numeric ``score`` field. Any
-    prose wrapper, code fence or malformed JSON raises ``ValueError`` —
-    there is deliberately no extraction/fallback logic.
+    ``verdicts`` is a list of ``(verdict, ledger_weight)`` pairs. A single
+    valid verdict passes through with its ledger weight; zero valid verdicts
+    abstain; two or more go through :func:`pool_panel`.
+    """
+    if len(verdicts) == 0:
+        return PanelResult(decision=None, score=None, n_judges=0)
+    if len(verdicts) == 1:
+        verdict, weight = verdicts[0]
+        score = verdict.overall()
+        if score is None or weight <= 0:
+            return PanelResult(decision=None, score=None, n_judges=0)
+        p = to_probability(weight * to_log_odds(score))
+        word = "reject" if p <= 0.5 else ("revise" if verdict.defects else "approve")
+        return PanelResult(
+            decision=p > 0.5,
+            score=p,
+            n_judges=1,
+            criteria=dict(verdict.criteria),
+            defects=tuple(verdict.defects),
+            verdict=word,
+        )
+    return pool_panel(verdicts)
+
+
+def _criterion_scores(raw: object) -> dict[str, float]:
+    """Validate a ``criteria`` object: 1..N named scores in [0, 1]."""
+    if not isinstance(raw, dict) or not raw:
+        raise ValueError("verdict 'criteria' must be a non-empty JSON object")
+    criteria: dict[str, float] = {}
+    for name, value in raw.items():
+        if not isinstance(name, str) or not name.strip():
+            raise ValueError("verdict criterion names must be non-empty strings")
+        if isinstance(value, bool) or not isinstance(value, (int, float)):
+            raise ValueError(f"criterion {name!r} must carry a numeric score")
+        score = float(value)
+        if not math.isfinite(score):
+            raise ValueError(f"criterion {name!r} must be finite")
+        if not 0.0 <= score <= 1.0:
+            raise ValueError(f"criterion {name!r} must be in [0, 1], got {score}")
+        criteria[name] = score
+    return criteria
+
+
+def _defect_ids(raw: object) -> tuple[str, ...]:
+    """Validate a ``defects`` list: non-empty, prose-free ids."""
+    if raw is None:
+        return ()
+    if not isinstance(raw, list):
+        raise ValueError("verdict 'defects' must be a JSON list")
+    defects: list[str] = []
+    for item in raw:
+        if not isinstance(item, str) or not item.strip():
+            raise ValueError("defect ids must be non-empty strings")
+        if item not in defects:
+            defects.append(item)
+    return tuple(defects)
+
+
+def parse_verdict(text: str) -> JudgeVerdict:
+    """Strict-JSON blind verdict parsing.
+
+    Accepts only a bare JSON object with known keys, per-criterion scores
+    (and/or a flat ``score``) in [0, 1], and an optional defect-id list. Any
+    prose wrapper, code fence, unknown key or out-of-range score raises
+    ``ValueError`` \u2014 there is deliberately no extraction/fallback logic.
     """
     stripped = text.strip()
     if not stripped.startswith("{"):
@@ -132,12 +309,32 @@ def parse_verdict(text: str) -> JudgeVerdict:
         raise ValueError(f"malformed verdict JSON: {exc}") from exc
     if not isinstance(obj, dict):
         raise ValueError("verdict must be a JSON object")
-    score = obj.get("score")
-    if isinstance(score, bool) or not isinstance(score, (int, float)):
-        raise ValueError("verdict must contain a numeric 'score' field")
-    if not math.isfinite(float(score)):
-        raise ValueError("verdict score must be finite")
+    unknown = set(obj) - VERDICT_KEYS
+    if unknown:
+        raise ValueError(f"verdict carries unknown keys: {sorted(unknown)}")
+
+    criteria: dict[str, float] = {}
+    if "criteria" in obj:
+        criteria = _criterion_scores(obj["criteria"])
+    score: float | None = None
+    if "score" in obj:
+        raw_score = obj["score"]
+        if isinstance(raw_score, bool) or not isinstance(raw_score, (int, float)):
+            raise ValueError("verdict 'score' must be a number")
+        score = float(raw_score)
+        if not math.isfinite(score):
+            raise ValueError("verdict score must be finite")
+        if not 0.0 <= score <= 1.0:
+            raise ValueError(f"verdict score must be in [0, 1], got {score}")
+    if score is None and not criteria:
+        raise ValueError("verdict must carry 'criteria' or a numeric 'score'")
+
     note = obj.get("note", "")
     if not isinstance(note, str):
         raise ValueError("verdict 'note' must be a string")
-    return JudgeVerdict(score=float(score), note=note)
+    return JudgeVerdict(
+        score=score,
+        note=note,
+        criteria=criteria,
+        defects=_defect_ids(obj.get("defects")),
+    )
