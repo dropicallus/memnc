@@ -41,7 +41,7 @@ Generated from the Part I tables by `scripts/board.py`. Edit the rows, not this 
 |---|---|---|
 | T1.7 | Complexity hotspots: split the largest functions so each change is testable. Done: fsm.... | WORKING |
 | T4.2 | Mid-turn suspension: AWAITING_HUMAN + continuation cursor | SUBMITTED |
-| T4.7 | Typed budget failures: turn limit, step limit, timeout and empty answer are distinct fa... | SUBMITTED |
+| T4.7 | Typed budget failures: turn limit, step limit, timeout and empty answer are distinct fa... | SHIPPED |
 | T4.8 | Stuck work escalates through the existing ask/consult path and the review ladder (plan ... | SUBMITTED |
 | T5.7 | Consolidation step: finished worktree runs become one reviewed PR on upstream | SUBMITTED |
 | T6.7 | Capacity profile per node:model: candidate probation (20 tasks), Wilson-bound promotion... | WORKING |
@@ -204,7 +204,7 @@ Phase 1. The safety valve for everything after it (issue #35, #37 Phase 1B).
 | T4.4 | Blinded critic JSON gate, duplicate-diff escalation | ✅ | **P1** · P5.4 (§19.2); `tests/test_critic_gate.py` → 20 passed (blinded prompt, JSON gate + retry, duplicate-diff escalation) |
 | T4.5 | Confidence-triggered ask (deterministic triggers only in v1) | ✅ | **P1** · P5.6 (§19.2); `tests/test_clarify.py` + `tests/test_clarify_sweep.py` → 20 passed (deterministic triggers, ask path, sweep) |
 | T4.6 | `WAIT_INPUT` ask/answer, clarify-before-human, `meshctl answer` | ✅ | §19.1 (built, but slot-parking) |
-| T4.7 | Typed budget failures: turn limit, step limit, timeout and empty answer are distinct failure kinds, and a retry gets one bounded budget extension | ☐ | **P1** · extends `failclass.py`; the extension comes from the route profile (T6.7, T6.8) |
+| T4.7 | Typed budget failures: turn limit, step limit, timeout and empty answer are distinct failure kinds, and a retry gets one bounded budget extension | ✅ SHIPPED | **P1** · extends `failclass.py`; the extension comes from the route profile (T6.7, T6.8) · `src/memnc/failclass.py`, `src/memnc/confidence.py`, `tests/test_failclass_budget.py` |
 | T4.8 | Stuck work escalates through the existing ask/consult path and the review ladder (plan §6.4), not a silent retry; the critic-coder deadlock streak uses the same path | ☐ | **P1** · reuses `clarify.py` (M16) and `critic_streak`; cloud only at the last step of the ladder |
 
 *Note (T4.1 ✅ built and verified):* leases are held by liveness, not just claim age — a worker whose
