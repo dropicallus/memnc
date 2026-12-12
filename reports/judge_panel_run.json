@@ -1,0 +1,66 @@
+{
+  "panel": "judge.panel (independent blind judges, log-odds pooling)",
+  "judge_panel_enabled": true,
+  "artifact_source": "tests/fixtures/judge_panel/",
+  "weights": {
+    "judge_a": 1.0,
+    "judge_b": 1.0,
+    "judge_c": 1.0
+  },
+  "weights_note": "ledger empty/missing -> uniform weights 1.0",
+  "artifacts": [
+    {
+      "artifact_id": "fixture-001",
+      "source_file": "tests/fixtures/judge_panel/artifact_1.json",
+      "judges": {
+        "judge_a": 0.82,
+        "judge_b": 0.74,
+        "judge_c": 0.69
+      },
+      "weights": {
+        "judge_a": 1.0,
+        "judge_b": 1.0,
+        "judge_c": 1.0
+      },
+      "pooled_score": 0.7541392625434631,
+      "decision": true,
+      "n_judges": 3
+    },
+    {
+      "artifact_id": "fixture-002",
+      "source_file": "tests/fixtures/judge_panel/artifact_2.json",
+      "judges": {
+        "judge_a": 0.91,
+        "judge_b": 0.88,
+        "judge_c": 0.55
+      },
+      "weights": {
+        "judge_a": 1.0,
+        "judge_b": 1.0,
+        "judge_c": 1.0
+      },
+      "pooled_score": 0.8179091104729901,
+      "decision": true,
+      "n_judges": 3
+    },
+    {
+      "artifact_id": "fixture-003",
+      "source_file": "tests/fixtures/judge_panel/artifact_3.json",
+      "judges": {
+        "judge_a": 0.35,
+        "judge_b": 0.28,
+        "judge_c": 0.31
+      },
+      "weights": {
+        "judge_a": 1.0,
+        "judge_b": 1.0,
+        "judge_c": 1.0
+      },
+      "pooled_score": 0.31262547988899575,
+      "decision": false,
+      "n_judges": 3
+    }
+  ],
+  "credits_spent": 0,
+  "credits_confirmation": "no LLM calls or network requests; zero credits spent"
+}
