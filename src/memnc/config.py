@@ -28,13 +28,35 @@ def host_reachable_url(url: str, *, in_container: bool) -> str:
     return url.replace("host.docker.internal", "127.0.0.1")
 
 
+_UNSET = object()
+
+
 class Settings(BaseSettings):
     model_config = SettingsConfigDict(
         env_file=".env",
         env_file_encoding="utf-8",
-        extra="ignore",
+        # A misspelled keyword in Settings(...) is a rollout bug, not a
+        # harmless line: refuse to start instead of running on defaults that
+        # nobody chose. `.env` is shared with docker-compose, which reads keys
+        # this model does not own (NATS_BIND, PLANNER_INFERENCE_*), so only
+        # variables that match a field are handed to validation.
+        extra="forbid",
+        dotenv_filtering="only_existing",
         case_sensitive=False,
     )
+
+    def __init__(self, **values: object) -> None:
+        """Build the settings, letting callers retarget the env file.
+
+        ``_env_file`` is a pydantic-settings keyword rather than a field; under
+        ``extra="forbid"`` it has to be routed away from the field validation
+        so a test can point at a scratch file (``Settings(_env_file=None)``).
+        """
+        env_file = values.pop("_env_file", _UNSET)
+        if env_file is _UNSET:
+            super().__init__(**values)
+        else:
+            super().__init__(_env_file=env_file, **values)
 
     def model_post_init(self, __context: object) -> None:
         self.inference_base_url = host_reachable_url(

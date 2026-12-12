@@ -55,7 +55,7 @@ def _run_gate(
 ) -> Orchestrator:
     bus = FakeBus()
     _stub_publish(bus)
-    orch = Orchestrator(settings=Settings(data_dir=str(tmp_path), **settings), bus=bus)
+    orch = Orchestrator(settings=Settings(workspace_root=str(tmp_path), **settings), bus=bus)
     bus.snapshots[snap.task_id] = snap
     msg = _FakeMsg(json.dumps(envelope.model_dump()).encode())
     asyncio.run(orch._handle_result(msg))
@@ -196,7 +196,7 @@ def test_settings_env_roundtrip() -> None:
     os.environ["VERIFY_MIN_LINES"] = "20"
     os.environ["VERIFY_MIN_FILES"] = "1"
     try:
-        s = Settings(data_dir="/tmp/x")
+        s = Settings(workspace_root="/tmp/x")
         assert s.verify_min_lines == 20
         assert s.verify_min_files == 1
     finally:

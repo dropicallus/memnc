@@ -77,3 +77,18 @@ def test_log_level_accepts_the_stdlib_names_including_aliases():
     assert set(get_args(Settings.model_fields["log_level"].annotation)) == set(
         logging.getLevelNamesMapping()
     )
+
+
+def test_unknown_settings_keyword_is_rejected() -> None:
+    # A misspelled field name used to be dropped, leaving the default in
+    # place while the caller believed it had configured something.
+    with pytest.raises(ValidationError):
+        Settings(data_dir="/tmp/scratch")
+
+
+def test_env_file_may_carry_keys_the_model_does_not_own(tmp_path) -> None:
+    # docker-compose reads the same file and owns keys such as NATS_BIND.
+    env = tmp_path / ".env"
+    env.write_text("NATS_BIND=127.0.0.1\nNATS_URL=nats://example:4222\n", encoding="utf-8")
+    assert Settings(_env_file=env).nats_url == "nats://example:4222"
+
