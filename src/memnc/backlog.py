@@ -9,6 +9,7 @@ above the mesh task queue.
 
 from __future__ import annotations
 
+import os
 import re
 import uuid
 from collections.abc import Awaitable, Callable
@@ -35,6 +36,23 @@ MAX_ATTEMPTS = 3
 # attempt as failed. Without a bound, a single task that never turns terminal
 # parks the driver forever and the rest of the backlog never starts.
 WATCH_TIMEOUT_S = 30 * 60
+
+# Opt-in nightly bench (roadmap T3.8, §14.15.9). Off by default so nightly
+# driver runs stay cheap; when enabled the driver seeds the bench entry and
+# the selection is hard-tier only (see bench/runner.py --help epilog).
+BENCH_NIGHTLY_ENV = "MEMNC_BENCH_NIGHTLY"
+NIGHTLY_BENCH_TITLE = "nightly bench: swarm-vs-single (hard tier)"
+NIGHTLY_BENCH_PROMPT = (
+    "Run the swarm-vs-single benchmark (roadmap T3.8, §14.15.9) with the "
+    "nightly hard-tier-only selection: python -m memnc.bench.runner "
+    "--arms A,B --reps 1 --tiers hard. Do not widen tiers or reps: the "
+    "nightly run must stay cheap."
+)
+
+
+def bench_nightly_enabled() -> bool:
+    """True only when MEMNC_BENCH_NIGHTLY is explicitly set to 1."""
+    return os.environ.get(BENCH_NIGHTLY_ENV, "").strip() == "1"
 
 
 def _now() -> str:
