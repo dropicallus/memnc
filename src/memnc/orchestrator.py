@@ -10,7 +10,7 @@ import time
 from datetime import datetime
 from pathlib import Path
 
-from . import acl, capacity, clarify, escalation, journal
+from . import acl, capacity, clarify, escalation, journal, routing
 from . import consolidate as _consolidate
 from .acceptance import UnverifiablePlan, acceptance_gate_message, unverifiable_steps
 from .acl import check_registry_write
@@ -109,6 +109,20 @@ ROUTER_SUBJECT = "mesh.router.scores"
 def _route_rng() -> random.Random:
     """T6.8: a fresh rng per routing decision; tests replace it to pin the draw."""
     return random.Random()
+
+
+def _role_budget(settings: Settings, role: str) -> tuple[int, int]:
+    """Cold-start (steps, timeout_s) budget for one role (plan §7).
+
+    These fixed per-role budgets are the prior for the Thompson sampler and
+    the fallback budget for routes without evidence yet (T6.8).
+    """
+    try:
+        r = Role(role)
+    except ValueError:
+        r = Role.CODER
+    steps = settings.planner_max_tool_steps if r is Role.PLANNER else settings.max_tool_steps
+    return steps, settings.timeout_for(r)
 
 
 # --- T5: planner allocation over the health twin -----------------------------
@@ -1253,7 +1267,10 @@ class Orchestrator:
             ]
             if not weighted:
                 return None
-        route = capacity.choose_route(profiles, routes, now, _route_rng())
+        steps, timeout_s = _role_budget(self.settings, role)
+        route, _kind = routing.select_route(
+            profiles, routes, now, _route_rng(), prior=routing.role_prior(steps, timeout_s)
+        )
         return route.partition(":")[2] if route else None
 
     async def _select_model(self, snapshot: TaskSnapshot, role: Role) -> None:
@@ -1279,6 +1296,26 @@ class Orchestrator:
         snapshot.model_overrides[role.value] = model
         snapshot.selected_roles.append(role.value)
         snapshot.record("model.select", f"{role.value}: {model} (capacity)")
+
+    async def _route_budget_for_role(self, role: Role, model: str) -> routing.RouteBudget | None:
+        """T6.8: per-route step/timeout budget for the stamped model.
+
+        The route's own successful runs set the budget (high end); without a
+        profile the per-role cold-start budget is returned. Best effort: any
+        bus hiccup leaves the caller on the role default.
+        """
+        try:
+            profiles = {p.route: p for p in await self.bus.list_capacity()}
+        except Exception:  # noqa: BLE001 - budget is best effort
+            return None
+        now = time.time()
+        matches = [p for route, p in profiles.items() if route.partition(":")[2] == model]
+        if not matches:
+            return None
+        # A model may run on several nodes; use the richest evidence.
+        best = max(matches, key=lambda p: p.trials)
+        steps, timeout_s = _role_budget(self.settings, role.value)
+        return routing.route_budget(best, now, role_steps=steps, role_timeout_s=timeout_s)
 
     async def _apply(self, snapshot: TaskSnapshot, event: Event) -> None:
         result = transition(
@@ -1540,8 +1577,15 @@ class Orchestrator:
 
     async def _dispatch(self, snapshot: TaskSnapshot, role: Role) -> None:
         timeout_s = self.settings.timeout_for(role)
+        route_budget = None
         if self.settings.capacity_routing:
             await self._select_model(snapshot, role)
+            # T6.8: per-route step/timeout budget from the capacity profile.
+            stamped = snapshot.model_overrides.get(role.value) or snapshot.model_override
+            if stamped:
+                route_budget = await self._route_budget_for_role(role, stamped)
+            if route_budget is not None:
+                timeout_s = route_budget.timeout_s
         # T7: best-effort planner allocation — claim a node for the role
         # model via mesh.alloc.request and stamp it into the command.
         alloc: dict | None = None
@@ -1600,6 +1644,8 @@ class Orchestrator:
                 "attempt_journal": snapshot.attempt_journal,
                 # T7: planner allocation claim ({"model", "node"} | None).
                 "alloc": alloc,
+                # T6.8: per-route step/timeout budget (None = role default).
+                "route_budget": route_budget.model_dump() if route_budget else None,
             },
         )
         if self.settings.tuple_prompts:
