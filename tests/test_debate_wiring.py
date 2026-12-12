@@ -10,6 +10,7 @@ Three layers are pinned here:
 
 from __future__ import annotations
 
+import asyncio
 import inspect
 from pathlib import Path
 
@@ -213,4 +214,39 @@ def test_the_stop_is_recorded_once():
     source = _worker_source()
     assert 'snapshot.record("debate.stop", trigger)' in source
     assert 'if trigger and not snapshot.debate_stop:' in source
+
+
+def test_debate_round_stamps_the_snapshot_for_real():
+    """Drive the worker method itself: identical rounds stop the debate."""
+    from types import SimpleNamespace
+
+    from memnc.schema import TaskSnapshot
+    from memnc.worker import Worker
+
+    class Bus:
+        def __init__(self) -> None:
+            self.events: list[tuple[str, str]] = []
+
+        async def emit_event(self, snapshot, event, detail=""):
+            self.events.append((event, detail))
+
+    fake = SimpleNamespace(bus=Bus())
+    snapshot = TaskSnapshot(task_id="t", trace_id="tr", task="do a thing", max_revisions=5)
+    snapshot.code = coder("a")
+    snapshot.critique = critique(("src/x.py", "off by one"))
+
+    for _ in range(6):
+        asyncio.run(Worker._debate_round(fake, snapshot))  # type: ignore[arg-type]
+        if snapshot.debate_stop:
+            break
+
+    assert snapshot.debate_stop == STOP_TRIGGER_EVIDENCE
+    assert snapshot.fruitless_rounds == 2
+    stops = [e for e in fake.bus.events if e[0] == "debate.stop"]
+    assert stops == [("debate.stop", STOP_TRIGGER_EVIDENCE)]
+
+    # Once stamped, further rounds neither move it nor repeat the event.
+    asyncio.run(Worker._debate_round(fake, snapshot))  # type: ignore[arg-type]
+    assert snapshot.debate_stop == STOP_TRIGGER_EVIDENCE
+    assert len([e for e in fake.bus.events if e[0] == "debate.stop"]) == 1
 
