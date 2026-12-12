@@ -123,6 +123,7 @@ _NODE_DENY = [
     "$kv.mesh_grants.>",
     "$KV.mesh_revocations.>",
     "$kv.mesh_revocations.>",
+    "$JS.API.STREAM.CREATE.>",
     "$JS.API.STREAM.UPDATE.>",
     "$JS.API.STREAM.DELETE.>",
     "$JS.API.STREAM.PURGE.>",
