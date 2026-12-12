@@ -186,14 +186,18 @@ def test_transition_accepts_and_forwards_the_stop():
 def test_worker_calls_the_round_bookkeeping_after_the_gates():
     source = _worker_source()
     assert source.count("await self._debate_round(snapshot)") == 2
-    # Each call sits directly after the three gates it summarises.
-    gate_block = (
-        "await self._acceptance_gate(snapshot)\n"
-        "                await self._test_gate(snapshot)\n"
-        "                await self._verify_gate(snapshot)\n"
-        "                await self._debate_round(snapshot)\n"
-    )
-    assert gate_block in source
+    # Each call sits directly after the three gates it summarises. Compare
+    # stripped lines: the block moves one indent level when it sits behind a
+    # guard, and the order is what this test is about, not the indentation.
+    lines = [line.strip() for line in source.splitlines()]
+    gates = [
+        "await self._acceptance_gate(snapshot)",
+        "await self._test_gate(snapshot)",
+        "await self._verify_gate(snapshot)",
+        "await self._debate_round(snapshot)",
+    ]
+    starts = [i for i, line in enumerate(lines) if line == gates[0]]
+    assert any(lines[i : i + len(gates)] == gates for i in starts)
 
 
 def test_worker_passes_the_stamp_into_the_fsm():

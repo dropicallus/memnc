@@ -89,7 +89,7 @@ async def cmd_submit(args: argparse.Namespace, settings: Settings) -> int:
             task=args.task,
             context=args.context or "",
             fanout=args.fanout,
-            claimable=getattr(args, "claimable", False),
+            claimable=getattr(args, "claimable", True),
             # T6: optional capability constraints for the claim gate.
             needs=_needs_from_args(args),
             gate=args.gate,  # type: ignore[arg-type]
@@ -2031,7 +2031,14 @@ def build_parser() -> argparse.ArgumentParser:
         "--fanout", action="store_true", help="M10: split the plan into independent subtasks"
     )
     submit.add_argument(
-        "--claimable", action="store_true", help="M11: leave in RECEIVED for agents to self-claim"
+        "--claimable",
+        action=argparse.BooleanOptionalAction,
+        default=True,
+        help=(
+            "M11: leave the task claimable in RECEIVED so an agent can pick it up "
+            "(default). --no-claimable makes the orchestrator drive it instead, "
+            "which only works when dispatch is enabled."
+        ),
     )
     submit.add_argument(
         "--node", default=None, help="M15: target orchestrator node (default: local node)"

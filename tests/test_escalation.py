@@ -167,7 +167,9 @@ async def test_deadlock_streak_escalates_through_same_path(monkeypatch):
     settings = FakeSettings()
     settings.deadlock_streak_threshold = 2
     tracker = escalation.DeadlockTracker(threshold=settings.deadlock_streak_threshold)
-    triggered = tracker.observe_failure() and tracker.observe_failure()
+    # Two calls, no short-circuit: ``a and b`` would skip the second call.
+    tracker.observe_failure()
+    triggered = tracker.observe_failure()
     assert triggered
     result = await escalation.escalate_stuck(
         bus, FakeSnapshot(), "critic-coder deadlock: 2 consecutive rejections",

@@ -2260,6 +2260,7 @@ class Worker:
                 # a consistently wrong critic is separated out of the role.
                 coder_model = self.settings.model_coder
                 critic_model = self.settings.model_critic
+                parked_reason = ""
                 try:
                     rejected = not snapshot.critique.approved
                     coder_rep, critic_rep = await self.bus.record_critic_feedback(
@@ -2292,7 +2293,7 @@ class Worker:
                         and critic_rep.critic_streak
                         >= self.settings.deadlock_streak_threshold
                     ):
-                        await escalation.escalate_stuck(
+                        stepped = await escalation.escalate_stuck(
                             self.bus,
                             snapshot,
                             f"critic-coder deadlock: "
@@ -2300,13 +2301,25 @@ class Worker:
                             settings=self.settings,
                             kind=escalation.DEADLOCK_ESCALATION,
                         )
+                        # Parked means the ladder already put an ask on the
+                        # bus. Record a reason so the step ends in WAIT_INPUT
+                        # instead of starting another revision underneath it.
+                        if stepped.parked:
+                            parked_reason = (
+                                f"stuck escalation rung {stepped.rung}: "
+                                f"critic-coder deadlock "
+                                f"({critic_rep.critic_streak} consecutive rejections)"
+                            )
                 except Exception:  # noqa: BLE001 - reputation is best effort
                     log.warning("reputation recording failed", exc_info=True)
-                await self._acceptance_gate(snapshot)
-                await self._test_gate(snapshot)
-                await self._verify_gate(snapshot)
-                await self._debate_round(snapshot)
-                event = Event("result", ok=True, approved=snapshot.critique.approved)
+                if parked_reason:
+                    event = Event("ask", reason=parked_reason, role=envelope.role)
+                else:
+                    await self._acceptance_gate(snapshot)
+                    await self._test_gate(snapshot)
+                    await self._verify_gate(snapshot)
+                    await self._debate_round(snapshot)
+                    event = Event("result", ok=True, approved=snapshot.critique.approved)
         if (
             envelope.role is Role.CODER
             and result.ok

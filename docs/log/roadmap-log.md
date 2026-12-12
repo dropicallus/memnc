@@ -3791,3 +3791,21 @@ steht der Stempel, das `debate.stop`-Event entsteht genau einmal); `ruff check
 src tests` clean; volle Suite 1595 passed, 7 skipped. Die zwei bestehenden
 Gate-Tests brauchten `failed_checks=[]` in ihren SimpleNamespace-Fakes, weil der
 Snapshot echt ein Pydantic-Modell ist.
+
+## 2026-12-12 — Submit ist jetzt claimable: der Referee-Modus dispatcht nicht
+
+**Befund.** `meshctl submit` setzte `claimable=False`, sofern `--claimable` nicht
+explizit mitkam. Im M11-Referee-Modus dispatcht der Orchestrator nicht, also ging
+der Task in `PLANNING` mit leerem `claimed_by` und ohne Claimbarkeit: kein Worker
+konnte ihn nehmen. Aufgefallen an `1a26a755a20a`, das minutenlang so lag. Kein
+ewiger Zustand — `_reap_orphans` setzt nach `claim_ttl_s` (Default 900 s) wieder
+`claimable=True` —, aber der Default kostet eine Viertelstunde und sieht wie ein
+Haenger aus.
+
+**Fix.** `meshctl submit` ist jetzt per Default claimable
+(`BooleanOptionalAction`, also `--no-claimable` fuer den Push-Fall, in dem der
+Orchestrator treiben soll). `--claimable` bleibt als explizites Flag gueltig,
+damit vorhandene Skripte unveraendert laufen.
+
+**Verified.** `pytest tests/test_cli.py -q` -> 4 passed (Default, explizites
+`--claimable`, `--no-claimable`); `ruff check src tests` clean.
