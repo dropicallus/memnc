@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import fnmatch
 import re
+from dataclasses import dataclass
 import time
 import uuid
 from enum import StrEnum
@@ -341,6 +342,11 @@ class ModelReputation(BaseModel):
     # disagree), and ``critic_streak`` is its current consecutive-fail run.
     unreliable: int = 0
     critic_streak: int = 0
+    # T3.13 evidence-delta bookkeeping: only observable evidence (a new
+    # failing check, a new defect id, a changed diff hunk) moves these.
+    # Agreement, approval and critic scores never count as evidence.
+    fruitless_rounds: int = 0
+    last_evidence_round: int = 0
     # Last outcome applied for the adaptive budget (roadmap #1): the raw
     # outcome name (success | timeout | step_limit) this model last observed.
     critic_rejects: int = 0
@@ -360,6 +366,54 @@ def should_separate_critic(rep: ModelReputation, threshold: int) -> bool:
     separated out of the critic role.
     """
     return threshold > 0 and rep.critic_streak >= threshold and not rep.retired
+
+
+# T3.13: debates stop on evidence delta, never on agreement. A round that
+# produced no new verifiable evidence is fruitless; after
+# DEBATE_FRUITLESS_LIMIT consecutive fruitless rounds the debate stops.
+# Agreement is anti-correlated with correctness (Cost of Consensus), so it
+# is deliberately *not* an input here.
+DEBATE_FRUITLESS_LIMIT = 2
+
+
+@dataclass(frozen=True)
+class EvidenceDelta:
+    """T3.13: observable signals from one debate round.
+
+    Booleans only, no text and no scores — these are facts about checks,
+    defect ids and diffs, never about what a model *said*. Approval,
+    agreement and critic scores must never be derived from here.
+    """
+
+    new_failing_check: bool = False
+    new_defect_id: bool = False
+    changed_diff_hunk: bool = False
+
+    @property
+    def has_evidence(self) -> bool:
+        """True only when the round surfaced new verifiable evidence."""
+        return self.new_failing_check or self.new_defect_id or self.changed_diff_hunk
+
+
+def should_stop(rounds: int, delta: EvidenceDelta, cap: int, budget: int) -> bool:
+    """Pure T3.13 rule: should a debate stop?
+
+    ``rounds`` counts the rounds since the last new verifiable evidence
+    (the fruitless counter). Stop when:
+
+    * ``budget`` is exhausted (``budget <= 0``);
+    * the fruitless counter reaches the hard ``cap`` (``cap > 0``);
+    * or ``rounds >= DEBATE_FRUITLESS_LIMIT`` and the round brought no new
+      evidence at all.
+
+    Approval, agreement and critic scores are never consulted — they are
+    not parameters and must not be computed from the inputs.
+    """
+    if budget <= 0:
+        return True
+    if cap > 0 and rounds >= cap:
+        return True
+    return not delta.has_evidence and rounds >= DEBATE_FRUITLESS_LIMIT
 
 
 def plan_model_request(
