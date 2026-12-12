@@ -4,6 +4,7 @@ import pytest
 
 from memnc.capacity import (
     DEFAULT_HALF_LIFE_S,
+    Profile,
     PROBATION_TRIALS,
     Phase,
     current,
@@ -21,8 +22,12 @@ def _run(profile, outcomes, now=0.0, half_life_s=DEFAULT_HALF_LIFE_S):
 
 
 def test_wilson_lower_bound_known_values():
-    assert wilson_lower(0, 0) == 0.0
+    # Hand-computed for z = 1.96: lb = (p + z^2/2n - z*sqrt(p(1-p)/n + z^2/4n^2)) / (1 + z^2/n).
+    assert wilson_lower(0, 0) == 0.0  # degenerate: no evidence, no bound
+    assert wilson_lower(1, 1) == pytest.approx(0.20654, abs=1e-4)
+    assert wilson_lower(19, 20) == pytest.approx(0.76386, abs=1e-4)
     assert wilson_lower(20, 20) == pytest.approx(0.839, abs=0.001)
+    assert wilson_lower(100, 100) == pytest.approx(0.96301, abs=1e-4)
     assert wilson_lower(15, 20) >= 0.5
     assert wilson_lower(14, 20) < 0.5
 
@@ -64,6 +69,18 @@ def test_decay_halves_the_weight_after_one_half_life_and_keeps_the_raw_count():
     assert later.trials == pytest.approx(p.trials / 2)
     assert later.successes == pytest.approx(p.successes / 2)
     assert later.seen == p.seen
+
+
+def test_decayed_profile_at_the_promotion_bound_no_longer_promotes():
+    # 15/20 clears the bound now; one half-life later the decayed evidence (7.5/10)
+    # falls below it, so the route stays a candidate even though seen >= 20.
+    p = Profile(route="r", seen=20, trials=20.0, successes=15.0, updated_at=0.0)
+    assert current(p, 0.0).phase is Phase.PROVEN
+    decayed = current(p, DEFAULT_HALF_LIFE_S)
+    assert decayed.trials == pytest.approx(10.0)
+    assert decayed.successes == pytest.approx(7.5)
+    assert decayed.phase is Phase.CANDIDATE
+    assert not in_roster(decayed)
 
 
 def test_idle_proven_route_loses_its_evidence_and_is_demoted_by_current():
