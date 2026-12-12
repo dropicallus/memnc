@@ -62,10 +62,15 @@ def read_text_limited(path: Path, max_bytes: int) -> tuple[str, bool]:
 
 
 def atomic_write(path: Path, content: str) -> None:
+    atomic_write_bytes(path, content.encode("utf-8"))
+
+
+def atomic_write_bytes(path: Path, content: bytes) -> None:
+    """Atomically replace ``path`` with ``content``; bytes are never decoded."""
     path.parent.mkdir(parents=True, exist_ok=True)
     fd, tmp = tempfile.mkstemp(dir=str(path.parent), prefix=".memnc-")
     try:
-        with os.fdopen(fd, "w", encoding="utf-8") as handle:
+        with os.fdopen(fd, "wb") as handle:
             handle.write(content)
         os.replace(tmp, path)
     except BaseException:
@@ -74,6 +79,18 @@ def atomic_write(path: Path, content: str) -> None:
         except OSError:
             pass
         raise
+
+
+def prune_empty_parents(path: Path, stop: Path) -> None:
+    """Remove empty directories above ``path``, never ``stop`` itself."""
+    current = path.parent
+    stop = Path(stop)
+    while current != stop and current.parent != current:
+        try:
+            current.rmdir()
+        except OSError:
+            return
+        current = current.parent
 
 
 def apply_artifacts(

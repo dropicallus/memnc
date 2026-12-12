@@ -40,6 +40,9 @@ from dataclasses import dataclass
 from enum import StrEnum
 from pathlib import Path
 
+# Guard against a wedged git process, not a tuning knob: every call is a
+# local plumbing command on a small tree, so hitting this means something is
+# stuck and the step should fail visibly instead of parking the worker.
 _GIT_TIMEOUT_S = 60
 log = logging.getLogger(__name__)
 

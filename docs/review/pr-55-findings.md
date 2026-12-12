@@ -13,7 +13,8 @@ Every finding has the same shape:
 - **Detect** — a command or check that finds it without a human reading the diff.
 
 Status legend: `OPEN` still in the branch, `DRAFT` fixed locally in the review
-worktree but not committed, `BY DESIGN` accepted with a stated exception.
+worktree but not committed, `FIXED` resolved in the branch, `BY DESIGN`
+accepted with a stated exception.
 
 ---
 
@@ -253,19 +254,20 @@ used by the orchestrator; a test that imports into a shared checkout must fail.
 
 ## D. Artifact transfer: concrete defects
 
-These are the findings behind C3/C4; each needs a regression test.
+These are the findings behind C3/C4. All seven live in `memnc/artifacts.py` now
+and are covered by `tests/test_artifact_transfer.py` (17 tests).
 
-### D1. Import target is the shared checkout — `OPEN`
+### D1. Import target is the shared checkout — `FIXED`
 `import_artifacts(task_id, root)` has one caller and that caller passes the
 shared tree, before the alloc gate. Required: import into the task worktree;
 the shared tree is read-only for workers.
 
-### D2. Import runs before the allocation gate — `OPEN`
+### D2. Import runs before the allocation gate — `FIXED`
 A rejected/stale task can still write files because the import happens earlier
 in the command path. Required: import only after the gate admits the command,
 and only into the task's own tree.
 
-### D3. Missing or deleted files bypass the base guard — `OPEN`
+### D3. Missing or deleted files bypass the base guard — `FIXED`
 The staleness check sits inside `if target.is_file():` (`bus.py:411`). A file
 the publisher deleted, or one that never existed locally, is written
 unconditionally — so a locally deleted file is resurrected with its base
@@ -273,26 +275,26 @@ content, and a publish-time deletion is not represented at all (`files` carries
 content only). Required: per-file operation (`put`/`delete`) with the base guard
 applied to every operation.
 
-### D4. Binary and large files are corrupted — `OPEN`
+### D4. Binary and large files are corrupted — `FIXED`
 Files travel as `dict[str, str]`; `bus.py:405` silently skips any non-str
 entry, and the comparison path reads with `errors="replace"`, so invalid UTF-8
 becomes U+FFFD and the original bytes are gone. Required: bytes end-to-end, a
 size cap per file and per revision, and a rejection code — never a silent
 replacement character or a silent skip.
 
-### D5. Revision key is not unique and "latest" is string-sorted — `OPEN`
+### D5. Revision key is not unique and "latest" is string-sorted — `FIXED`
 `rev = attempt` means two nodes on the same attempt overwrite each other;
 `latest_artifacts` takes `sorted(names)[-1]`, so `rev-0010` sorts before
 `rev-0009` only by accident of padding, and `list()` returns every object with
 no cleanup. Required: `(task, node, attempt, seq)` in the key, numeric ordering,
 and a retention rule (keep the last N per task).
 
-### D6. One `git show` per file per command — `OPEN`
+### D6. One `git show` per file per command — `FIXED`
 Staleness is checked file by file in the hot path. Required: one tree/blob
 lookup per revision (or a cached base manifest published with the bundle), so a
 40-file import is one git call, not 40.
 
-### D7. Publish comment contradicts behaviour — `OPEN`
+### D7. Publish comment contradicts behaviour — `FIXED`
 The comment says the object store keeps "merged files"; the code publishes the
 task's changed files. Required: comment states the contract (changed files,
 base revision, no merge semantics).
@@ -328,3 +330,35 @@ Short enough to inject into planner and critic prompts:
 - A docstring states the contract, never the types.
 - Scripts have no `sys.path` surgery and no second implementation of a feature.
 - Tests use synthetic identities and justify every fixture.
+
+## G. Resolution of the inline comments
+
+All 33 review threads were worked in the branch; the ones that changed code are
+listed here so a reader can check the decision instead of the diff.
+
+- **Plan labels out of comments.** `Slice A/B/C`, `D1/D3`, `T7/MM3`, `M10`,
+  `14.14`, `Roadmap E9` are gone from `src/`, `scripts/` and `tests/`. The
+  explanations stay; only the bookkeeping prefix is dropped. Pointers to a
+  design document (`docs/roadmap.md`, `docs/instance-pool-fallback.md`) stay
+  where the document is the actual specification.
+- **Tuning factors moved to settings.** `capacity_probation_tasks`,
+  `capacity_wilson_z`, `capacity_half_life_days`, `routing_prior_*`,
+  `claim_ttl_s`, `heartbeat_stale_s`, `model_fault_cooldown_s`,
+  `worktree_root`, `artifact_*`. `capacity.py` reads one `Policy` object
+  instead of a dozen module constants.
+- **Constants that stay constant.** `_GIT_TIMEOUT_S` in `worktree.py` guards
+  against a wedged git process on a local plumbing call; it is a failure
+  detector, not a deployment knob, and the comment now says so. The same holds
+  for the NATS reconnect parameters in `bus.connect`.
+- **Entry-point scripts.** `scripts/run_judge_panel.py` no longer defaults its
+  root to `/`, takes `--root` explicitly, reports failures as
+  `JudgePanelCode` values and labels its weights with `WeightSource` instead of
+  free text.
+- **Units.** Every `2**20` in `worker.py`, `vram_probe.py` and
+  `model_manager.py` is `MIB` from `memnc.units`.
+- **Docstrings over types.** `pool_verdicts`, `commit_worktree`,
+  `_select_model`, `advertise_instance` and `Store.release_claim` now state
+  the contract the caller has to honour, not the parameter list.
+- **Fixtures.** `tests/fixtures/judge_panel/artifact_3.json` is gone;
+  `tests/test_artifact_transfer.py` builds its trees at runtime, and
+  `tests/test_e9_mm3_planner_alloc.py` uses synthetic identities.

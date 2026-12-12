@@ -3,13 +3,10 @@
 from __future__ import annotations
 
 import asyncio
-import hashlib
 import json
 import logging
 import os
-import subprocess
 import time
-from pathlib import Path
 
 import nats
 from nats.aio.client import Client as NATSClient
@@ -20,8 +17,6 @@ from nats.js.api import (
     ConsumerConfig,
     DeliverPolicy,
     KeyValueConfig,
-    ObjectMeta,
-    ObjectStoreConfig,
     RetentionPolicy,
     StreamConfig,
 )
@@ -35,7 +30,6 @@ from nats.js.errors import (
 from . import acl
 from .capacity import Phase, Profile
 from .config import Settings
-from .fsutil import atomic_write, safe_path
 from .observations import OBSERVATIONS_BUCKET, TaskObservation
 from .pheromone import PheromoneStore
 from .revocation import (
@@ -96,10 +90,6 @@ REGISTRY_TTL = 120  # seconds
 
 log = logging.getLogger(__name__)
 
-# Object-store payload cap for one task revision (the artifact set, not one
-# file: individual files are already capped by max_artifact_bytes).
-ARTIFACT_MAX_BYTES = 8_000_000
-
 
 def _profile_to_json(profile: Profile) -> bytes:
     """Capacity profiles cross the bus as JSON; the dataclass stays bus-free."""
@@ -127,42 +117,6 @@ def _profile_from_json(raw: bytes) -> Profile:
     )
 
 
-DEFAULT_GIT_SHOW_TIMEOUT_S = 30.0
-"""Fallback for :func:`_file_at_rev`; callers pass ``settings.git_show_timeout_s``."""
-
-
-def _file_at_rev(
-    root: Path,
-    rev: str,
-    path: str,
-    *,
-    timeout_s: float | None = None,
-) -> str | None:
-    """Content of ``path`` at ``rev`` in ``root``; None when it cannot be read.
-
-    Used to answer "is this checkout still exactly what the publisher started
-    from?" A git failure (unknown rev, not a repo, missing file in that rev)
-    is reported as None, which callers treat as "do not overwrite".
-    """
-    if not rev:
-        return None
-    # git's object:path syntax. ``--end-of-options`` keeps a revision that
-    # starts with a dash from being parsed as a flag.
-    spec = f"{rev}:{path}"
-    try:
-        proc = subprocess.run(
-            ["git", "-C", str(root), "show", "--end-of-options", spec],
-            capture_output=True,
-            timeout=DEFAULT_GIT_SHOW_TIMEOUT_S if timeout_s is None else timeout_s,
-            check=False,
-        )
-    except (OSError, subprocess.SubprocessError):
-        return None
-    if proc.returncode != 0:
-        return None
-    return proc.stdout.decode("utf-8", errors="replace")
-
-
 class Bus:
     """Thin wrapper so components never touch raw NATS APIs directly."""
 
@@ -179,7 +133,6 @@ class Bus:
         self._observations = None
         self._pheromones = None
         self._revocations = None
-        self._artifacts = None
 
     # -- lifecycle ---------------------------------------------------------
     async def connect(self, attempts: int = 20) -> None:
@@ -302,172 +255,6 @@ class Bus:
                 )
             )
             log.info("created KV bucket %s", self.settings.kv_bucket)
-
-    # -- cross-node artifact transfer --------------------------------------
-    async def ensure_artifacts(self) -> None:
-        """Ensure the artifact object store exists (idempotent)."""
-        if self._artifacts is not None:
-            return
-        assert self.js is not None
-        bucket = self.settings.artifact_bucket
-        try:
-            self._artifacts = await self.js.object_store(bucket)
-        except NotFoundError:
-            # nats-py overwrites config.bucket with the positional value, so
-            # the bucket must be passed twice or it becomes None.
-            self._artifacts = await self.js.create_object_store(
-                bucket,
-                config=ObjectStoreConfig(
-                    bucket=bucket,
-                    description="memnc task artifacts shared across nodes",
-                    replicas=self.settings.nats_kv_replicas,
-                ),
-            )
-            log.info("created object store %s", bucket)
-
-    async def publish_artifacts(
-        self,
-        task_id: str,
-        rev: int,
-        files: dict[str, str],
-        meta: dict[str, str] | None = None,
-    ) -> str | None:
-        """Publish one task revision's changed files to the mesh object store.
-
-        NATS already carries every command and result; the object store keeps
-        the bytes themselves, so a worker on another host can reconstruct what
-        the harvesting node merged without ssh or a shared filesystem.
-        """
-        if not self.settings.artifact_transfer or not files:
-            return None
-        body = json.dumps(
-            {"task_id": task_id, "rev": rev, "files": files, "meta": meta or {}},
-            ensure_ascii=False,
-            sort_keys=True,
-        ).encode()
-        if len(body) > ARTIFACT_MAX_BYTES:
-            log.warning(
-                "artifact set too large to publish",
-                extra={"task_id": task_id, "rev": rev, "bytes": len(body)},
-            )
-            return None
-        await self.ensure_artifacts()
-        assert self._artifacts is not None
-        name = f"{task_id}/rev-{rev:04d}.json"
-        await self._artifacts.put(
-            name,
-            body,
-            meta=ObjectMeta(
-                name=name,
-                description=f"memnc task {task_id} rev {rev}",
-                headers={
-                    "sha256": hashlib.sha256(body).hexdigest(),
-                    "task": task_id,
-                    "rev": str(rev),
-                    **{str(k): str(v) for k, v in (meta or {}).items()},
-                },
-            ),
-        )
-        log.info(
-            "published task artifacts",
-            extra={"task_id": task_id, "rev": rev, "object": name, "bytes": len(body)},
-        )
-        return name
-
-    async def latest_artifacts(self, task_id: str) -> dict | None:
-        """Return the newest published artifact set for ``task_id``."""
-        if not self.settings.artifact_transfer:
-            return None
-        await self.ensure_artifacts()
-        assert self._artifacts is not None
-        prefix = f"{task_id}/rev-"
-        names = sorted(
-            info.name for info in await self._artifacts.list() if info.name.startswith(prefix)
-        )
-        if not names:
-            return None
-        res = await self._artifacts.get(names[-1])
-        raw = res.data or b""
-        try:
-            data = json.loads(raw)
-        except (ValueError, TypeError):
-            log.warning("artifact object is not json", extra={"object": names[-1]})
-            return None
-        data["object"] = names[-1]
-        return data
-
-    async def import_artifacts(self, task_id: str, root, min_rev: int = -1) -> list[str]:
-        """Write the newest foreign artifacts into ``root`` (idempotent).
-
-        A revision is only applied to a file that is still byte-identical to
-        what the publisher started from (``meta.base``). Otherwise the live
-        checkout has moved on and the artifact is stale for it — writing it
-        would silently revert newer work, which is how a reverted security fix
-        once reappeared in the shared checkout.
-        """
-        if not self.settings.artifact_transfer:
-            return []
-        data = await self.latest_artifacts(task_id)
-        if not data or int(data.get("rev", -1)) <= min_rev:
-            return []
-        files = data.get("files") or {}
-        base = str((data.get("meta") or {}).get("base") or "")
-        written: list[str] = []
-        for path, content in files.items():
-            if not isinstance(path, str) or not isinstance(content, str):
-                continue
-            try:
-                target = safe_path(Path(root), path)
-                # Skip identical bytes: re-importing the same revision on every
-                # command must not churn mtimes or touch files needlessly.
-                if target.is_file():
-                    try:
-                        current = target.read_text(encoding="utf-8", errors="replace")
-                    except OSError:
-                        current = None
-                    if current == content:
-                        continue
-                    expected = _file_at_rev(
-                        Path(root), base, path, timeout_s=self.settings.git_show_timeout_s
-                    )
-                    if expected is None or current != expected:
-                        log.warning(
-                            "refused stale artifact file",
-                            extra={
-                                "task_id": task_id,
-                                "path": path,
-                                "base": base[:12] or None,
-                                "reason": "target moved on since the task base",
-                            },
-                        )
-                        continue
-                elif base and _file_at_rev(
-                    Path(root), base, path, timeout_s=self.settings.git_show_timeout_s
-                ) is not None:
-                    # The file existed at the task base but is gone now, so
-                    # someone deleted it after the task started. Re-creating it
-                    # from an artifact would resurrect deleted work.
-                    log.warning(
-                        "refused artifact for deleted file",
-                        extra={
-                            "task_id": task_id,
-                            "path": path,
-                            "base": base[:12] or None,
-                            "reason": "file deleted since the task base",
-                        },
-                    )
-                    continue
-                atomic_write(target, content)
-            except (OSError, ValueError):
-                log.warning("skipped unsafe artifact path", extra={"path": path})
-                continue
-            written.append(path)
-        if written:
-            log.info(
-                "imported task artifacts",
-                extra={"task_id": task_id, "rev": data.get("rev"), "files": written[:20]},
-            )
-        return written
 
     # -- capability registry -------------------------------------------
     async def ensure_registry(self) -> None:
@@ -593,7 +380,7 @@ class Bus:
         return out
 
     async def advertise_instance(self, info: InstanceInfo) -> None:
-        """D1/D3 (Slice C prep): refresh one instance's roster entry.
+        """Refresh one instance's roster entry.
 
         Instances live in the same KV bucket as nodes (same TTL lifecycle)
         under ``instance.{instance_id}``; one host runs several. A revoked
@@ -1242,8 +1029,8 @@ class Bus:
         is still unclaimed, then PUTs with last=revision. Two agents racing
         on the same task: exactly one update wins, the loser gets None.
 
-        Slice B: ``worker_id`` is instance-scoped (host~role~model~harness),
-        so ``node``/``role`` must be passed explicitly by the worker; legacy
+        ``worker_id`` is instance-scoped (host~role~model~harness), so
+        ``node``/``role`` must be passed explicitly by the worker; legacy
         callers that pass a ``node:role`` id still work (parse fallback).
         """
         assert self.kv is not None

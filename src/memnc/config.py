@@ -120,10 +120,10 @@ class Settings(BaseSettings):
     backend_probe_timeout_s: float = Field(default=4.0, gt=0.0)
     # A node with no backend at all (pure orchestrator, CI) can opt out.
     backend_probe_enabled: bool = True
-    # Slice A (fallback-by-rotation): when a worker-driven self-pipeline step
-    # dies on a HARD model fault (unreachable backend, HTTP 404/5xx, timeout),
-    # the worker releases the claim and the task goes back into the pool
-    # instead of failing terminal (docs/instance-pool-fallback.md D3/D4).
+    # When a worker-driven self-pipeline step dies on a hard model fault
+    # (unreachable backend, HTTP 404/5xx, timeout), the worker releases the
+    # claim and the task goes back into the pool instead of failing terminal.
+    # See docs/instance-pool-fallback.md.
     model_fault_recycle: bool = True
     # While a worker waits out a model fault, it stops claiming this role (any
     # task) so the remaining instances get the re-claimed task first.
@@ -212,9 +212,6 @@ class Settings(BaseSettings):
     # legacy direct-write behaviour.
     worktree_sandbox: bool = False
     worktree_repo_root: Path | None = None
-    # Timeout for the ``git show`` that reads a baselined file when artifacts
-    # are imported, per file. A slow NFS checkout shows up here.
-    git_show_timeout_s: float = 30.0
     # Parent directory for task worktrees. None keeps the historical default
     # (``/tmp``) so an existing deploy is unchanged.
     worktree_root: Path | None = None
@@ -280,11 +277,21 @@ class Settings(BaseSettings):
     apply_artifacts: bool = True
     max_artifact_bytes: int = 200_000
     # Cross-node artifact transfer: the node that harvested a task publishes
-    # the changed files into a NATS object store; every other node imports the
-    # newest revision before running its step, so a critic never inspects an
-    # empty checkout while the coder's work sits on a different host.
+    # the changed files and their deletions into a NATS object store; another
+    # node imports the newest revision into its own worktree, so a critic never
+    # inspects an untouched tree while the coder's work sits on a different
+    # host. Files travel as bytes, so binary output survives the trip.
     artifact_transfer: bool = True
     artifact_bucket: str = "memnc-artifacts"
+    artifact_max_file_bytes: int = 2 * 1024 * 1024
+    artifact_max_bytes: int = 8 * 1024 * 1024
+    # Writable private directory for importing another node's revision. None
+    # disables import: the shared checkout is never a target, because writing
+    # there rewrites the tree a human reviews.
+    artifact_import_root: Path | None = None
+    # Revisions kept per task. Enough to debug the last steps of a stuck task,
+    # few enough that a loop cannot fill the bucket.
+    artifact_keep: int = 20
 
     # agents as submitters + ledger-based self-claiming
     # max_submit_depth = how deep agent-initiated resubmissions may nest

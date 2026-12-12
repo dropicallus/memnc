@@ -64,8 +64,8 @@ def _probe_amdgpu_top() -> tuple[int, int] | None:
         if u is None or t is None:
             continue
         seen = True
-        used += int(u) * 2**20  # MiB -> bytes
-        total += int(t) * 2**20
+        used += int(u) * MIB  # MiB -> bytes
+        total += int(t) * MIB
     return (used, total) if seen else None
 
 
@@ -144,7 +144,7 @@ def _probe_gpus_amdgpu_top() -> list[tuple[int, int]]:
         u, t = vram.get("vram_used"), vram.get("total_vram")
         if u is None or t is None:
             continue
-        result.append((int(u) * 2**20, int(t) * 2**20))  # MiB -> bytes
+        result.append((int(u) * MIB, int(t) * MIB))  # MiB -> bytes
     return result
 
 

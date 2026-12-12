@@ -17,6 +17,7 @@ from pydantic import ValidationError
 from . import adaptive, clarify, debate, escalation, journal
 from .acceptance import acceptance_from_steps
 from .agent import extract_json, parse_role_output, run_agent
+from .artifacts import ArtifactError, ArtifactStore, base_manifest, deleted_since
 from .backends import make_backend
 from .bus import Bus, emit_debate
 from .config import Settings, get_settings
@@ -83,6 +84,7 @@ from .synergy import (
     last_server_seen_at,
     should_withdraw,
 )
+from .units import MIB
 from .version import code_version, is_stale
 from .vram_probe import fetch_loaded_models
 from .worktree import (
@@ -100,9 +102,8 @@ log = logging.getLogger(__name__)
 def is_model_fault(exc: BaseException) -> bool:
     """True when a step died on a HARD model/backend fault.
 
-    Slice A (docs/instance-pool-fallback.md): the backend is unreachable, the
-    model is gone (HTTP 404), the server is broken (5xx, after retries) or the
-    transport timed out. These are rotatable — the task must be re-claimed by
+    The backend is unreachable, the model is gone (HTTP 404), the server is
+    broken (5xx, after retries) or the transport timed out. These are rotatable — the task must be re-claimed by
     the remaining instances instead of failing terminal. Content failures
     (invalid output, syntax, tool errors) and budget failures are NOT model
     faults; context-overflow 5xx is a config problem ``run_agent`` already
@@ -466,11 +467,11 @@ class Worker:
         # models currently loaded in the local inference backend
         # (refreshed in the heartbeat loop; used by the alloc gate).
         self._loaded_models: set[str] = set()
-        # Slice A: epoch until which this worker stands down from claiming
-        # after a hard model fault (avoids immediately re-winning the very
+        # Epoch until which this worker stands down from claiming after a
+        # hard model fault (avoids immediately re-winning the very
         # task that just died on this instance).
         self._model_fault_until: float = 0.0
-        # 14.14: cached readiness of this node's inference backend. Starts
+        # Cached readiness of this node's inference backend. Starts
         # optimistic; the first heartbeat/claim poll replaces it with a real
         # probe so a dead :8095 keeps the node out of the pool.
         self._backend_ok: bool = True
@@ -717,14 +718,14 @@ class Worker:
             from memnc.vram_probe import fetch_loaded_models
 
             loaded = {e["model"]: e.get("vram_mb", 0.0) for e in fetch_loaded_models(base_url)}
-            vram_bytes = loaded.get(model, 0.0) * 2**20
+            vram_bytes = loaded.get(model, 0.0) * MIB
             if rest_split(vram_bytes, size):
                 log.warning(
                     "degraded:rest-split detected, unloading %s "
                     "(resident %.1f MB vs %.1f MB weights)",
                     model,
-                    vram_bytes / 2**20,
-                    size / 2**20,
+                    vram_bytes / MIB,
+                    size / MIB,
                 )
                 await unload_model(base_url, model)
         except Exception:  # noqa: BLE001 - post-load check is best effort
@@ -850,7 +851,7 @@ class Worker:
                     "role": self.role.value,
                     "node": self.settings.node_name,
                     "model": model,
-                    # Slice B: the harness this instance runs (registry info).
+                    # The harness this instance runs (registry info).
                     "harness": self.settings.harness_coder,
                     "busy": self._busy,
                     "task_id": self._current_task,
@@ -888,16 +889,16 @@ class Worker:
                         disk_models=list(self._disk_models),
                         vram_gb=self.settings.node_vram_gb,
                         gpu=self.settings.node_gpu,
-                        # Slice B: the harness this node's instances run by
-                        # default (per-task override via TaskSubmission).
+                        # The harness this node's instances run by default;
+                        # a task may override it via TaskSubmission.
                         harness=self.settings.harness_coder,
                         healthy=self._backend_ok,
                         health_error=self._backend_error,
                     )
                 )
-                # Slice C (prep): one roster entry per instance, so the pool
-                # can select among (host, role, model, harness) combinations
-                # instead of only among nodes.
+                # One roster entry per instance, so the pool selects among
+                # (host, role, model, harness) combinations instead of only
+                # among nodes.
                 await self.bus.advertise_instance(
                     InstanceInfo(
                         instance_id=self._instance_id(),
@@ -1011,20 +1012,6 @@ class Worker:
             )
             await message.ack()
             return
-        # Cross-node artifact transfer: commands may land on a host that never
-        # saw the coder's checkout. Import the newest published revision before
-        # this role reads the workspace, otherwise a critic rejects work that
-        # exists — just not here.
-        if getattr(self.settings, "artifact_transfer", False):
-            try:
-                await self.bus.import_artifacts(
-                    envelope.task_id, Path(self.settings.workspace_root)
-                )
-            except Exception as exc:  # noqa: BLE001 - never block a step on transfer
-                log.warning(
-                    "artifact import failed",
-                    extra={"task_id": envelope.task_id, "error": str(exc)},
-                )
         # planner allocation gate — a command with an alloc claim is for
         # the claimed node only, unless the claimed model is loaded here.
         alloc = envelope.payload.get("alloc") or None
@@ -1036,11 +1023,117 @@ class Worker:
                 )
                 return
 
+        # Cross-node artifact transfer: commands may land on a host that never
+        # saw the coder's checkout. Import the newest published revision only
+        # *after* the alloc gate — a command this node must not run also must
+        # not write files here — and only into a private target, never the
+        # shared checkout a human reviews.
+        await self._import_artifacts(envelope.task_id)
+
         # Concurrency: hand the run to a free slot and return to the pull
         # loop. The task acks the message itself when done, so a full
         # worker leaves backpressure on the NATS side instead of blocking
         # the consumer (and the other in-flight tasks).
         self._start(envelope.task_id, self._execute_command(message, envelope, snapshot))
+
+    # -- cross-node artifacts ------------------------------------------
+    def _artifacts(self) -> ArtifactStore:
+        store = getattr(self, "_artifact_store", None)
+        if store is None:
+            store = ArtifactStore(self.bus.js, self.settings)
+            self._artifact_store = store
+        return store
+
+    def _artifact_import_root(self, task_id: str) -> Path | None:
+        """Private import target for ``task_id``, or None when unpublished.
+
+        Never the shared checkout: importing there rewrote the very tree a
+        human reviews. A deployment that wants the handoff sets
+        ``artifact_import_root`` to a writable private directory.
+        """
+        base = getattr(self.settings, "artifact_import_root", None)
+        return None if base is None else Path(base) / task_id
+
+    async def _import_artifacts(self, task_id: str, target: Path | None = None) -> None:
+        """Materialise another node's latest revision.
+
+        ``target`` is the checkout the next step reads (a fresh worktree);
+        without it the configured ``artifact_import_root`` is used, which is
+        only useful for inspection. The shared checkout is never written to.
+        """
+        if not getattr(self.settings, "artifact_transfer", False):
+            return
+        destination = target if target is not None else self._artifact_import_root(task_id)
+        if destination is None:
+            return
+        store = self._artifacts()
+        try:
+            latest = await store.latest(task_id)
+            if latest is None:
+                return
+            if latest.get("node") == self.settings.node_name:
+                # Our own publish: the branch already carries these bytes.
+                return
+            report = await store.import_latest(
+                task_id, destination, shared_root=Path(self.settings.workspace_root)
+            )
+        except Exception as exc:  # noqa: BLE001 - never block a step on transfer
+            log.warning(
+                "artifact import failed",
+                extra={"task_id": task_id, "target": str(destination), "error": str(exc)},
+            )
+            return
+        if report.rejected:
+            log.warning(
+                "artifact import left files untouched",
+                extra={
+                    "task_id": task_id,
+                    "rejected": {p: str(c) for p, c in report.rejected.items()},
+                },
+            )
+
+    async def _publish_artifacts(
+        self,
+        task_id: str,
+        *,
+        attempt: int,
+        files: dict[str, bytes],
+        deletions: list[str],
+        base: str,
+        repo: Path,
+        manifest: dict[str, str] | None = None,
+    ) -> None:
+        """Publish this step's bytes and deletions for the other nodes.
+
+        ``manifest`` is the git blob index of ``base``; the caller passes it
+        when the checkout is about to be torn down.
+        """
+        if not getattr(self.settings, "artifact_transfer", False):
+            return
+        if not files and not deletions:
+            return
+        try:
+            if manifest is None:
+                manifest = await base_manifest(repo, base)
+            await self._artifacts().publish(
+                task_id,
+                files=files,
+                deletions=deletions,
+                node=self.settings.node_name,
+                attempt=attempt,
+                base=base,
+                base_files=manifest,
+            )
+        except ArtifactError as exc:
+            log.warning(
+                "artifact publish refused",
+                extra={"task_id": task_id, "code": str(exc.code), "detail": exc.detail},
+            )
+        except Exception as exc:  # noqa: BLE001 - transfer must not fail the task
+            log.warning(
+                "artifact publish failed",
+                extra={"task_id": task_id, "error": str(exc)},
+            )
 
     async def _execute_command(self, message, envelope: Envelope, snapshot: TaskSnapshot) -> None:
         """Run one command and publish its result (formerly inline in _handle)."""
@@ -1579,6 +1672,11 @@ class Worker:
                 workspace, _branch = await task.open()
             except Exception as exc:  # noqa: BLE001
                 return ResultPayload(ok=False, error=f"worktree sandbox failed: {exc}")
+            # A predecessor step may have run on another node; its branch is
+            # not always fetchable here, so bring the bytes over before the
+            # harness reads the tree.
+            if getattr(self.settings, "artifact_transfer", False):
+                await self._import_artifacts(envelope.task_id, Path(workspace))
         # The layout note must name the directory the harness actually runs in.
         # With a worktree sandbox that is the checkout, not workspace_root;
         # pointing the model at workspace_root made it write outside the diff.
@@ -1663,8 +1761,8 @@ class Worker:
             # write the module."). Without this check the empty diff surfaces
             # later as "worktree sandbox failed: worktree has no changes to
             # commit", which names the sandbox instead of the model.
-            #             # an empty diff is also what a retried step produces when its
-            # work is already on HEAD, so ask the acceptance criteria before
+            # An empty diff is also what a retried step produces when its work
+            # is already on HEAD, so ask the acceptance criteria before
             # blaming the harness.
             reason, detail = await self._no_change_verdict(workspace, {}, acceptance)
             if task is not None:
@@ -1694,6 +1792,9 @@ class Worker:
             )
         root = Path(self.settings.workspace_root)
         base = ""
+        payload: dict[str, bytes] = {}
+        deletions: list[str] = []
+        manifest: dict[str, str] | None = None
         if task is not None:
             root = task.repo
             base = str(getattr(task, "base", "") or "")
@@ -1734,6 +1835,17 @@ class Worker:
                     if asyncio.iscoroutine(outcome):
                         await outcome
                 await task.publish()
+                # Read the bytes while the worktree still exists; the branch
+                # carries the commit, not the directory.
+                payload = {
+                    rel: (Path(workspace) / rel).read_bytes()
+                    for rel in changed
+                    if (Path(workspace) / rel).is_file()
+                }
+                deletions = await deleted_since(root, base, str(commit or ""))
+                # The manifest is read from the worktree, so it has to happen
+                # before close(): the directory is gone afterwards.
+                manifest = await base_manifest(root, base)
             except Exception as exc:  # noqa: BLE001
                 return ResultPayload(
                     ok=False,
@@ -1752,26 +1864,15 @@ class Worker:
             # checkout. Publish them through the mesh object store so a critic
             # or repair step on another host inspects the same bytes.
             if getattr(self.settings, "artifact_transfer", False):
-                try:
-                    await self.bus.publish_artifacts(
-                        envelope.task_id,
-                        int(getattr(envelope, "attempt", 0) or 0),
-                        changed,
-                        {
-                            "node": self.settings.node_name,
-                            "commit": str(commit or "")[:12],
-                            # The commit the task branch was cut from. A
-                            # consumer overwrites a file only while it still
-                            # matches this base; otherwise the revision is
-                            # stale for that checkout and would revert work.
-                            "base": base,
-                        },
-                    )
-                except Exception as exc:  # noqa: BLE001 - transfer must not fail the task
-                    log.warning(
-                        "artifact publish failed",
-                        extra={"task_id": envelope.task_id, "error": str(exc)},
-                    )
+                await self._publish_artifacts(
+                    envelope.task_id,
+                    attempt=int(getattr(envelope, "attempt", 0) or 0),
+                    files=payload,
+                    deletions=deletions,
+                    base=base,
+                    repo=root,
+                    manifest=manifest,
+                )
         output = CoderOutput(
             summary=result.summary,
             files=[FileArtifact(path=path, content=content) for path, content in changed.items()],
@@ -1998,8 +2099,8 @@ class Worker:
         to the other node is the point of the mesh.
         When the task carries a next_role, only that role may claim it
         and the claiming worker runs the whole pipeline itself (self_pipeline).
-        Slice B: claims carry the instance id (host~role~model~harness), not
-        the plain node:role — two instances of the same role on one host are
+        Claims carry the instance id (host~role~model~harness), not the plain
+        node:role, so two instances of the same role on one host stay
         distinguishable in ``claimed_by`` and in the trust ledger.
         """
         worker_id = self._instance_id()
@@ -2199,7 +2300,7 @@ class Worker:
     async def _model_fault_recycle(
         self, snapshot: TaskSnapshot, role: Role, result: ResultPayload
     ) -> None:
-        """Slice A: recycle the claim after a hard model fault.
+        """Recycle the claim after a hard model fault.
 
         The task goes back into the pool (same role, claimable) and this
         worker stands down for ``model_fault_cooldown_s`` so the remaining

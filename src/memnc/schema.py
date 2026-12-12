@@ -94,9 +94,9 @@ REGISTRY_BUCKET = "registry"
 ROSTER_BUCKET = "roster"
 ROSTER_KEY = "roster.{node_id}"
 ROSTER_TTL = 60  # seconds; worker heartbeats refresh every ~20s
-# Slice C (prep): per-instance roster entries — one host runs several
-# instances, and the pool selects among instances, not nodes. Same bucket,
-# so the same TTL lifecycle applies.
+# Per-instance roster entries: one host runs several instances, and the
+# pool selects among instances, not nodes. Same bucket, so the same TTL
+# lifecycle applies.
 INSTANCE_KEY = "instance.{instance_id}"
 
 # --- model demand planning -------------------------------------
@@ -215,8 +215,8 @@ class NodeInfo(BaseModel):
     vram_total_mb: float = 0.0
     loaded_models: list[str] = Field(default_factory=list)
     gpu: str = ""
-    # Slice B: default harness this node's instances run (per-task override
-    # stays possible via TaskSubmission.harness).
+    # Default harness this node's instances run; a task may override it via
+    # TaskSubmission.harness.
     harness: str = ""
     load: float = 0.0
     paused: bool = False  # human pause — claim loop skips this node
@@ -261,7 +261,7 @@ class NodeInfo(BaseModel):
 
 
 class InstanceInfo(BaseModel):
-    """D1/D3 (Slice C prep): one worker instance's live registry entry.
+    """One worker instance's live registry entry.
 
     An instance is the (host, role, model, harness) combination that claims
     tasks; one host runs several. The roster keeps one entry per instance so
@@ -832,10 +832,10 @@ class ResultPayload(BaseModel):
     # (model-routing-visible): the model the worker actually ran, so the
     # orchestrator can record node:model per role on the task snapshot.
     model: str | None = None
-    # Slice A (fallback-by-rotation): hard model fault marker — "model" means
-    # the backend is unreachable/404/5xx/timeout (as opposed to a content or
-    # budget failure). Lets the self-pipeline recycle the claim instead of
-    # failing the task terminal. "" = no model fault.
+    # Hard model fault marker: "model" means the backend is unreachable,
+    # answers 404/5xx or times out, as opposed to a content or budget failure.
+    # The self-pipeline recycles the claim instead of failing the task
+    # terminal. "" = no model fault.
     fault: str = ""
     # a step can finish DONE without a diff when the state on HEAD
     # already satisfies it (retried step, or acceptance criteria already hold).
