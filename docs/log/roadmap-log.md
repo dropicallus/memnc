@@ -3716,3 +3716,42 @@ failure after that extension is terminal, with no further extension.
 route-profile budget sourcing and the single bounded retry extension. The
 budget tests pass; the remaining failures in that file are pre-existing
 classification-regression parameters unrelated to the budget path.
+
+## 2026-12-12 — Plan gate: a criterion, not a suggestion
+
+**Shipped.** The planner prompt now calls the acceptance criterion MANDATORY for
+every step with `changes=true` and names the failure consequence, and the
+orchestrator enforces it deterministically instead of trusting the prompt:
+`_store_output` runs `unverifiable_steps()` over `PlannerOutput.plan`, and a plan
+whose file-changing steps carry no parseable criterion is discarded
+(`snapshot.plan = None`) and raised as `UnverifiablePlan`. `_on_result` turns that
+into a failed result, so the FSM retries the planner instead of handing an
+unprovable plan to a coder. `acceptance_gate_message()` renders the offending
+steps, the lines the parser ignored, and the supported check kinds.
+`build_user_prompt` now shows `last_error` to the planner as "YOUR PREVIOUS PLAN
+WAS REJECTED", where before only the coder saw a failure reason and the planner
+would have re-emitted the same plan until its attempts ran out.
+
+**Why.** `1a269e13d047` failed twice with `stopReason=length`, no diff and an
+empty summary: the plan carried no machine-checkable criterion, so the harness
+could not prove completion and ran into the length limit. A prompt-level rule
+would have left that reproducible; the gate makes it a hard intake error with a
+message the planner can act on.
+
+**Also.** `file_contains` takes the rest of the line as the pattern, so an
+unquoted regex with a space (`def main`) is a pattern, not an arity error.
+
+**Verified.** `pytest tests/test_plan_acceptance_gate.py tests/test_acceptance.py
+tests/test_roles.py -q` -> 32 passed; full run 1576 passed, 7 skipped, ruff clean,
+gitleaks clean.
+
+**Nebenfix (gleicher Lauf).** `classify_exception` gave 429, cas conflicts and
+unparseable model output their typed class only when the text also matched a
+terminal marker; otherwise they fell through to SERVER or UNKNOWN, which made a
+rate limit look like a 5xx and a bad model answer look terminal. The typed
+transient kinds now precede the generic fallbacks, which is what the three
+pre-existing red parameters in `tests/test_failclass_budget.py` were asserting.
+
+**Open.** `docs/roadmap.md` T3.13 still reads done while `stop_trigger()` has no
+caller in the worker loop; the wiring task is the one that failed. The gate is not
+yet active in the running orchestrator: it needs a restart to load.
