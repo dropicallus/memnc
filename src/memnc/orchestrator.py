@@ -10,7 +10,7 @@ import time
 from datetime import datetime
 from pathlib import Path
 
-from . import acl, capacity, clarify, journal
+from . import acl, capacity, clarify, escalation, journal
 from . import consolidate as _consolidate
 from .acceptance import UnverifiablePlan, acceptance_gate_message, unverifiable_steps
 from .acl import check_registry_write
@@ -2012,6 +2012,19 @@ class Orchestrator:
                 extra={"task_id": reaped.task_id, "reaps": reaped.reaps},
             )
             return
+        # T4.8 (plan §6.4): a task reaped for requeue more than once is stuck
+        # work, not a transient failure. With stuck escalation enabled, route
+        # it through the review ladder (ledger event + ask/consult parking)
+        # instead of requeueing it silently. Off by default: the requeue stays
+        # exactly as before.
+        if self.settings.stuck_escalation and reaped.reaps >= 2:
+            await escalation.escalate_stuck(
+                self.bus,
+                reaped,
+                f"requeued {reaped.reaps} times without progress",
+                settings=self.settings,
+                kind=escalation.STUCK_ESCALATION,
+            )
         log.warning(
             "stale claim reaped",
             extra={

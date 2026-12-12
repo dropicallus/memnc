@@ -14,7 +14,7 @@ from pathlib import Path
 
 from pydantic import ValidationError
 
-from . import adaptive, clarify, debate, journal
+from . import adaptive, clarify, debate, escalation, journal
 from .acceptance import acceptance_from_steps
 from .agent import extract_json, parse_role_output, run_agent
 from .backends import make_backend
@@ -2281,6 +2281,25 @@ class Worker:
                         and should_separate_critic(critic_rep, self.settings.retire_threshold)
                     ):
                         await self._propose_retirement(critic_model, critic_rep)
+                    # T4.8 (plan §6.4): a critic-coder deadlock streak
+                    # (consecutive rejections up to deadlock_streak_threshold)
+                    # escalates through the review ladder instead of a silent
+                    # retry. Additive: the retirement semantics above are
+                    # unchanged, and cloud is only the last ladder rung.
+                    if (
+                        rejected
+                        and self.settings.deadlock_streak_threshold > 0
+                        and critic_rep.critic_streak
+                        >= self.settings.deadlock_streak_threshold
+                    ):
+                        await escalation.escalate_stuck(
+                            self.bus,
+                            snapshot,
+                            f"critic-coder deadlock: "
+                            f"{critic_rep.critic_streak} consecutive rejections",
+                            settings=self.settings,
+                            kind=escalation.DEADLOCK_ESCALATION,
+                        )
                 except Exception:  # noqa: BLE001 - reputation is best effort
                     log.warning("reputation recording failed", exc_info=True)
                 await self._acceptance_gate(snapshot)
