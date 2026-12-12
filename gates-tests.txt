@@ -1,0 +1,11 @@
+tests/test_bench_runner.py
+tests/test_budget_failures.py
+tests/test_consolidate.py
+tests/test_debate_evidence_delta.py
+tests/test_durable_retry.py
+tests/test_escalation.py
+tests/test_failclass_budget.py
+tests/test_m10.py
+tests/test_observations.py
+tests/test_pheromone.py
+tests/test_pheromone_select.py
