@@ -36,6 +36,7 @@ from .backlog import (
 from .backup import dump_buckets, restore_buckets
 from .bus import Bus
 from .config import Settings, get_settings
+from .consolidate import consolidate_runs
 from .harnesses import get_harness
 from .roadmap import missing as missing_roadmap_rows
 from .roadmap import open_tasks
@@ -248,6 +249,14 @@ async def cmd_trace(args: argparse.Namespace, settings: Settings) -> int:
         return 0
     finally:
         await bus.close()
+
+
+async def cmd_consolidate(args: argparse.Namespace, settings: Settings) -> int:
+    """T5.7: consolidate a batch of finished worktree runs into one review artifact."""
+    runs = json.loads(Path(args.runs).read_text())
+    result = consolidate_runs(runs, dry_run=args.dry_run, out_dir=args.out_dir)
+    print(json.dumps(result, indent=2, sort_keys=True))
+    return 0 if result["ok"] else 1
 
 
 async def cmd_tasks(args: argparse.Namespace, settings: Settings) -> int:
@@ -2255,6 +2264,18 @@ def build_parser() -> argparse.ArgumentParser:
     tasks = subparsers.add_parser("tasks", help="list tasks")
     tasks.add_argument("--json", action="store_true", help="machine-readable output")
     tasks.set_defaults(func=cmd_tasks)
+
+    consolid = subparsers.add_parser(
+        "consolidate",
+        help="T5.7: consolidate finished worktree runs into one review artifact",
+    )
+    consolid.add_argument("--runs", required=True,
+                          help="path to a JSON file with a list of run records")
+    consolid.add_argument("--out-dir", default=None,
+                          help="output directory (default reports/consolidation/)")
+    consolid.add_argument("--dry-run", action="store_true",
+                          help="compute the summary without writing artifacts")
+    consolid.set_defaults(func=cmd_consolidate)
 
     mreqs = subparsers.add_parser("mreqs", help="T7.5: list model requests (pending first)")
     mreqs.add_argument("--json", action="store_true", help="machine-readable output")
