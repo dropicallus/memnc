@@ -15,6 +15,7 @@ from __future__ import annotations
 
 import argparse
 import re
+import shutil
 import subprocess
 import sys
 from pathlib import Path
@@ -38,6 +39,22 @@ def run(cmd: list[str], *, timeout: int = 600) -> tuple[int, str]:
         cmd, cwd=str(REPO), capture_output=True, text=True, timeout=timeout, check=False
     )
     return proc.returncode, (proc.stdout + proc.stderr).strip()
+
+
+def tool(name: str) -> str:
+    """Locate a console script next to this checkout, this interpreter or PATH.
+
+    A linked worktree has no .venv of its own, and the hooks run this script
+    with the main checkout's interpreter, so the sibling bin directory is the
+    most reliable source after the local venv.
+    """
+    for candidate in (REPO / ".venv/bin" / name, Path(sys.executable).parent / name):
+        if candidate.exists():
+            return str(candidate)
+    found = shutil.which(name)
+    if found:
+        return found
+    raise SystemExit(f"{name} not found: activate the repo venv or run scripts/setup-env.sh")
 
 
 def changed_files(base: str) -> list[str]:
@@ -65,7 +82,7 @@ def main() -> int:
     rc, out = run([sys.executable, "scripts/check_no_personal.py"])
     results.append(("personal-info scan", rc == 0, out.splitlines()[-1] if out else ""))
 
-    rc, out = run([str(REPO / ".venv/bin/ruff"), "check", "src", "tests"])
+    rc, out = run([tool("ruff"), "check", "src", "tests"])
     results.append(("ruff", rc == 0, out.splitlines()[-1] if out else ""))
 
     if args.skip_tests:
