@@ -766,17 +766,23 @@ class Orchestrator:
         """
         try:
             payload = Envelope.model_validate_json(message.data).payload or {}
+            # T11.2: the node id comes exclusively from the reply subject
+            # (mesh.node.<node>.heartbeat), never from the payload body, so a
+            # forged ``node`` field grants nothing. Parse from the subject.
+            subject = str(message.subject or "")
+            parts = subject.split(".")
+            node = parts[2] if len(parts) >= 4 and parts[0] == "mesh" and parts[1] == "node" else ""
+            if not node:
+                return
+            # M7: a node carrying a revocation tombstone skips grant
+            # bootstrapping entirely (same check as the bus roster gate).
+            if await self.bus.revocation_of(node) is not None:
+                log.warning("skipping heartbeat grant bootstrap for revoked node %s", node)
+                return
             # P5.1: liveness bookkeeping happens before the grant bootstrap so
             # a heartbeat counts even when no grant pattern matches.
-            node = payload.get("node") or ""
-            if not node:
-                node = str(message.subject).split(".")[2] if message.subject else ""
-            if node:
-                self._last_seen[node] = time.time()
+            self._last_seen[node] = time.time()
             patterns = [p for p in self.settings.grant_nodes.split(",") if p.strip()]
-            node = message.subject.split(".")[2] if message.subject.count(".") >= 3 else ""
-            if not node or await self.bus.revocation_of(node) is not None:
-                return
             for agent_id in acl.auto_grant_agents(node, payload, patterns):
                 if await self.bus.grant_read(agent_id) is not None:
                     continue
