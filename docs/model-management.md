@@ -203,7 +203,8 @@ our planner-as-allocator approach:
 
 ### Implementation Order (Milestones)
 
-- **MM1** — Model manager reads `/api/ps` + VRAM, publishes the health announce.
+- **MM1** — ✅ closed: Model manager reads `/api/ps` + VRAM, publishes the health
+  announce; the announce now carries the full capability matrix fields.
   (Digital twin visible, still no routing behavior.)
 - **MM2** — Orchestrator collects twin state, logs routing decisions with a rationale
   ("node-a: coder loaded, VRAM free 9 GB → chosen").
@@ -268,7 +269,8 @@ which node" is made by the planner.
 - **Model manager**: executes `load/unload/drain` intents (Mesh-LLM verbs).
 
 ### Milestones (adjusted)
-- **MM1** — Model manager: health announce with the capability matrix (fields above).
+- **MM1** — ✅ closed: Model manager: health announce with the capability matrix
+  (fields above) — the announce now carries the full capability matrix fields.
 - **MM2** — Orchestrator: collect twin state, `mesh.resources.view` endpoint
   (request/reply), log twin state visibly.
 - **MM3** — Planner: mesh access (NATS user with `mesh.resources.view` permission),
