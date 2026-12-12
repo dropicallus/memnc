@@ -1089,6 +1089,10 @@ class ModelEntry(BaseModel):
     load_s: float = 0.0
     tok_s: float = 0.0
     roles: list[str] = Field(default_factory=list)
+    # MM1 capability matrix: served-model facts as reported by the backend
+    # (/api/ps). Optional so older announces stay valid.
+    context_length: int | None = None
+    quantization: str | None = None
 
 
 class NodeHealth(BaseModel):
@@ -1101,6 +1105,10 @@ class NodeHealth(BaseModel):
     queue_depth: int = 0
     serving: str = "llauncher"
     healthy: bool = True
+    # MM1 capability matrix additions (optional; announce stays backward-
+    # compatible for subscribers that only read the fields above).
+    roles: list[str] = Field(default_factory=list)
+    health_error: str | None = None
 
 
 class AllocRequest(BaseModel):

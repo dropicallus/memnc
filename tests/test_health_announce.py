@@ -154,3 +154,74 @@ async def test_publisher_degraded_when_api_ps_probe_fails(monkeypatch, settings)
         16_000_000_000 / 2**20, rel=1e-3
     )
     assert payload["ts"]
+
+
+def test_model_entry_capability_fields_roundtrip():
+    """MM1 additions (context_length, quantization) serialize optionally."""
+    entry = ModelEntry(
+        loaded=True,
+        vram_mb=5120.0,
+        roles=["chat"],
+        context_length=32768,
+        quantization="Q4_K_M",
+    )
+    restored = ModelEntry.model_validate_json(entry.model_dump_json())
+    assert restored.context_length == 32768
+    assert restored.quantization == "Q4_K_M"
+    # Older announces without the new fields stay valid (backward compatible).
+    legacy = ModelEntry.model_validate_json('{"loaded": true, "vram_mb": 1.0}')
+    assert legacy.context_length is None
+    assert legacy.quantization is None
+
+
+def test_nodehealth_capability_additions_are_optional():
+    """roles/health_error default so existing subscribers keep working."""
+    h = NodeHealth(node="node-a")
+    assert h.roles == []
+    assert h.health_error is None
+    restored = NodeHealth.model_validate_json(h.model_dump_json())
+    assert restored.health_error is None
+
+
+def test_collect_health_sets_health_error_when_ps_probe_fails(monkeypatch):
+    """Degraded announce: healthy=False and health_error explains why."""
+    monkeypatch.setattr("memnc.model_manager.probe_gpus", lambda: [])
+    monkeypatch.setattr("memnc.model_manager.probe_vram", lambda: (0, 16 << 30))
+
+    def boom(base_url):
+        raise RuntimeError("/api/ps down")
+
+    monkeypatch.setattr("memnc.model_manager.fetch_loaded_models", boom)
+    from memnc.model_manager import ModelManager
+
+    h = ModelManager(node="node-a", base_url="http://x").collect_health()
+    assert h.healthy is False
+    assert h.health_error is not None
+    assert "/api/ps" in h.health_error
+    assert h.models == {}
+
+
+def test_collect_health_carries_ps_capability_fields(monkeypatch):
+    """Loaded models report context_length/quantization from /api/ps."""
+    monkeypatch.setattr("memnc.model_manager.probe_gpus", lambda: [])
+    monkeypatch.setattr("memnc.model_manager.probe_vram", lambda: (0, 16 << 30))
+    loaded = [
+        {
+            "model": "qwen3:8b",
+            "vram_mb": 5120.0,
+            "roles": ["chat"],
+            "context_length": 32768,
+            "quantization": "Q4_K_M",
+        }
+    ]
+    monkeypatch.setattr(
+        "memnc.model_manager.fetch_loaded_models", lambda base_url: loaded
+    )
+    from memnc.model_manager import ModelManager
+
+    h = ModelManager(node="node-a", base_url="http://x").collect_health()
+    entry = h.models["qwen3:8b"]
+    assert entry.context_length == 32768
+    assert entry.quantization == "Q4_K_M"
+    assert h.health_error is None
+    assert h.healthy is True
