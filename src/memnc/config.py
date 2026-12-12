@@ -309,6 +309,13 @@ class Settings(BaseSettings):
     # carries parseable criteria.
     acceptance_gate: bool = True
 
+    # Deterministic plan gate: a plan whose file-changing steps carry no
+    # parseable acceptance criterion is rejected at intake and sent back to
+    # the planner with the offending steps instead of being executed on the
+    # critic's opinion alone. This is what makes "no machine-checkable
+    # criterion" a hard mistake rather than a prompt suggestion.
+    require_plan_acceptance: bool = True
+
     # 15.4.3 error-aware retry: on a model-level failure (timeout / 5xx /
     # invalid output) the orchestrator rotates the failed role to another
     # advertised model from the roster instead of re-picking the broken one.

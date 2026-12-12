@@ -12,6 +12,7 @@ from pathlib import Path
 
 from . import acl, capacity, clarify, journal
 from . import consolidate as _consolidate
+from .acceptance import UnverifiablePlan, acceptance_gate_message, unverifiable_steps
 from .acl import check_registry_write
 from .api import ApiServer
 from .bus import Bus
@@ -836,6 +837,16 @@ class Orchestrator:
                     payload.output,
                     tool_failures=payload.tool_failures,
                 )
+            except UnverifiablePlan as exc:
+                # Deterministic plan gate: a file-changing step without a
+                # parseable criterion would pass on opinion alone. Send the
+                # plan back with the exact fix instead of executing it.
+                snapshot.error = str(exc)
+                log.warning(
+                    "plan rejected at intake",
+                    extra={"task_id": snapshot.task_id, "reason": str(exc)},
+                )
+                event = Event("result", ok=False, reason=str(exc))
             except Exception as exc:  # noqa: BLE001
                 event = Event("result", ok=False, reason=f"invalid output: {exc}")
             # An agent can ask a clarifying question instead of producing
@@ -960,6 +971,11 @@ class Orchestrator:
     ) -> None:
         if role is Role.PLANNER:
             snapshot.plan = PlannerOutput.model_validate(output)
+            if getattr(self.settings, "require_plan_acceptance", False):
+                offenders = unverifiable_steps(snapshot.plan.plan)
+                if offenders:
+                    snapshot.plan = None
+                    raise UnverifiablePlan(acceptance_gate_message(offenders))
         elif role is Role.CODER:
             snapshot.code = CoderOutput.model_validate(output)
             if tool_failures:

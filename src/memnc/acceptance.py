@@ -115,6 +115,52 @@ def parse_criteria(text: str) -> tuple[list[AcceptanceCriterion], list[str]]:
     return criteria, unparsed
 
 
+class UnverifiablePlan(ValueError):
+    """A plan whose file-changing steps declare no machine-checkable criterion."""
+
+
+def unverifiable_steps(steps) -> list[tuple[int, str, list[str]]]:
+    """Steps that write files but name no parseable acceptance criterion.
+
+    A prose-only ``acceptance`` field is the same as none: the checker can only
+    run the listed kinds, so an unparsable line proves nothing and the step
+    would pass on the critic's opinion alone. Every step that changes files can
+    always name at least ``file_exists <path>``, so the rule is fair and total.
+    Returns ``(step, summary, ignored_lines)`` per offender.
+    """
+    offenders: list[tuple[int, str, list[str]]] = []
+    for step in steps or []:
+        changes = getattr(step, "changes", None)
+        writes = bool(getattr(step, "files", None)) if changes is None else bool(changes)
+        if not writes:
+            continue
+        criteria, unparsed = parse_criteria(getattr(step, "acceptance", "") or "")
+        if criteria:
+            continue
+        description = (getattr(step, "description", "") or "").strip()
+        offenders.append((int(getattr(step, "step", 0) or 0), description[:120], unparsed))
+    return offenders
+
+
+def acceptance_gate_message(offenders: list[tuple[int, str, list[str]]]) -> str:
+    """Planner-facing rejection text: what is wrong and exactly how to fix it."""
+    lines = [
+        "plan rejected: every step with changes=true must declare at least one "
+        "machine-checkable acceptance criterion (prose is not a criterion).",
+    ]
+    for step, description, unparsed in offenders:
+        lines.append(f"- step {step}: {description or '(no description)'}")
+        for line in unparsed:
+            lines.append(f"    ignored (not a known check kind): {line}")
+    lines.append(
+        "rewrite the acceptance fields using only: file_exists <path>, "
+        "file_min_size <path> <min_bytes>, file_contains <path> <regex>, "
+        "command <argv>, ffprobe_duration_min <path> <min_seconds>. "
+        "Paths are workspace-relative."
+    )
+    return "\n".join(lines)
+
+
 async def run_acceptance(criteria: list[AcceptanceCriterion], root: Path) -> AcceptanceReport:
     results: list[CheckResult] = []
     for c in criteria:
@@ -151,9 +197,12 @@ async def _check_file_min_size(args: list[str], root: Path) -> CheckResult:
 
 
 async def _check_file_contains(args: list[str], root: Path) -> CheckResult:
-    line = f"file_contains {args[0]} {args[1]}"
+    # Everything after the path is the regex: an unquoted pattern with spaces
+    # ("def main") stays one pattern instead of becoming an arity error.
+    pattern_text = " ".join(args[1:])
+    line = f"file_contains {args[0]} {pattern_text}"
     try:
-        pattern = re.compile(args[1])
+        pattern = re.compile(pattern_text)
     except re.error as exc:
         return CheckResult(line, False, f"invalid regex: {exc}")
     path = _resolve_rel(root, args[0])
@@ -231,7 +280,7 @@ async def _check_ffprobe_duration(args: list[str], root: Path) -> CheckResult:
 _CHECK_ARITY: dict[str, tuple[int, int | None]] = {
     "file_exists": (1, 1),
     "file_min_size": (2, 2),
-    "file_contains": (2, 2),
+    "file_contains": (2, None),
     "command": (1, None),
     "ffprobe_duration_min": (2, 2),
 }

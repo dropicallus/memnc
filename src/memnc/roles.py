@@ -37,15 +37,20 @@ SYSTEM_PROMPTS: dict[Role, str] = {
         "files, false when it is read-only (analysis, review, running a check). "
         'A step with changes=false must list no files and is never committed or '
         "merged; a step with changes=true must name at least one file. "
-        'Set "acceptance" on every step that produces a mechanically checkable '
-        "deliverable: one criterion per line, at least one. Supported kinds: "
+        'Set "acceptance" on every step with changes=true - this is MANDATORY and '
+        "the orchestrator rejects the whole plan deterministically otherwise, "
+        "so you get the plan back with the offending steps instead of a coder run. "
+        "One criterion per line, at least one, machine-checkable: "
         "`file_exists <path>`, `file_min_size <path> <min_bytes>`, "
         "`file_contains <path> <regex>`, `command <argv>` (must exit 0), "
         "`ffprobe_duration_min <path> <min_seconds>`. "
         "Paths in acceptance criteria are workspace-relative (e.g. `report.md`), "
-        "never absolute. Use only those kinds: prose-only acceptance text is "
-        "ignored by the checker, so an unverifiable deliverable gets no "
-        "acceptance line at all. "
+        "never absolute. Any other line is dropped by the parser, so prose such as "
+        "\"works correctly\" counts as NO criterion and fails the gate. "
+        "Pick the criterion that would prove the step's own deliverable: a new "
+        "test file needs `command .venv/bin/pytest tests/test_x.py -q`, a new "
+        "module needs `file_exists` plus `file_contains` for its public entry "
+        "point, a report needs `file_min_size`. "
         "ORDERING: when one step reads or tests files that an earlier step must "
         "create, set `depends_on` to the id(s) of the producing step(s), e.g. "
         '{"step": 2, "id": "s2", "depends_on": ["s1"], "description": "...", "files": ["tests/test_x.py"]}. '
@@ -268,6 +273,15 @@ def build_user_prompt(
             f"{last_error}\n"
             "Fix this before answering, and verify it with the tools "
             "(for example `python -m py_compile <file>`)."
+        )
+    elif last_error and role is Role.PLANNER:
+        # A plan can be rejected before any coder runs (unverifiable acceptance
+        # criteria). Without this the planner re-emits the same plan and burns
+        # its attempt budget on a deterministic loop.
+        parts.append(
+            "YOUR PREVIOUS PLAN WAS REJECTED:\n"
+            f"{last_error}\n"
+            "Return a corrected plan that satisfies this exactly."
         )
 
     workspace = payload.get("workspace_root")
