@@ -35,13 +35,12 @@ Generated from the Part I tables by `scripts/board.py`. Edit the rows, not this 
 | T11.7 | VRAM reservation released when the task is terminal | WORKING |
 | T11.20 | Live verification of #47 on both nodes (T11.1–T11.7) and the history rewrite (owner for... | SUBMITTED |
 
-### P1 — next (16)
+### P1 — next (15)
 
 | ID | Task | State |
 |---|---|---|
 | T1.7 | Complexity hotspots: split the largest functions so each change is testable. Done: fsm.... | WORKING |
 | T4.2 | Mid-turn suspension: AWAITING_HUMAN + continuation cursor | SUBMITTED |
-| T5.7 | Consolidation step: finished worktree runs become one reviewed PR on upstream | SUBMITTED |
 | T6.7 | Capacity profile per node:model: candidate probation (20 tasks), Wilson-bound promotion... | WORKING |
 | T6.8 | Roster and budgets read the profile: Thompson selection over proven routes, 5 % candida... | SUBMITTED |
 | T6.9 | Score panel: independent blind judges, log-odds pooling, ledger weights | SUBMITTED |
@@ -97,9 +96,9 @@ None.
 | T10.4 | AutoSwarm outlook (heterogeneous harnesses under one roof) | DEFERRED |
 | T11.16 | Per-task subject isolation (NATS accounts) — plan §21.4 item 4 | DEFERRED |
 
-### Completed (53)
+### Completed (54)
 
-T1.1, T1.2, T1.3, T1.5, T1.6, T2.1, T2.2, T2.3, T2.4, T2.5, T2.6, T3.1, T3.2, T3.3, T3.4, T3.5, T3.6, T3.7, T3.13, T3.9, T4.1, T4.3, T4.4, T4.5, T4.6, T4.8, T5.2, T6.1, T7.1, T7.3, T8.1, T8.2, T8.3, T8.4, T8.5, T8.6, T8.7, T8.8, T8.9, T9.1, T9.2, T9.3, T9.4, T9.5, T10.1, T10.3, T10.6, T10.7, T11.8, T11.9, T11.10, T11.11, T11.28
+T1.1, T1.2, T1.3, T1.5, T1.6, T2.1, T2.2, T2.3, T2.4, T2.5, T2.6, T3.1, T3.2, T3.3, T3.4, T3.5, T3.6, T3.7, T3.13, T3.9, T4.1, T4.3, T4.4, T4.5, T4.6, T4.8, T5.2, T5.7, T6.1, T7.1, T7.3, T8.1, T8.2, T8.3, T8.4, T8.5, T8.6, T8.7, T8.8, T8.9, T9.1, T9.2, T9.3, T9.4, T9.5, T10.1, T10.3, T10.6, T10.7, T11.8, T11.9, T11.10, T11.11, T11.28
 
 ### Canceled (2)
 
@@ -232,7 +231,7 @@ Issue #36, on the existing planner→coder→critic pools. No new roles.
 | T5.4 | Synthesis prompt: classify children, reimplement `Δ_int` | ⏸ | P6.4 · deferred, roadmap §22 |
 | T5.5 | Per-generation observability, `/approve_promote` before hot-reload | ⏸ | P6.5 · deferred, roadmap §22 |
 | T5.6 | First real run: 10 generations, width 7, idle window | ⏸ | P6.6 · deferred, roadmap §22 |
-| T5.7 | Consolidation step: finished worktree runs become one reviewed PR on upstream | ☐ | **P1** · single-flight rebase onto `origin/main`, one coder conflict repair, `ruff`/`ty`/`pytest`, critic keep/drop/split, one PR per batch; `main` stays branch-protected. Design: log 2026-12-10 |
+| T5.7 | Consolidation step: finished worktree runs become one reviewed PR on upstream | ✅ | **P1** · single-flight rebase onto `origin/main`, one coder conflict repair, `ruff`/`ty`/`pytest`, critic keep/drop/split, one PR per batch; `main` stays branch-protected. Implemented as `scripts/mesh-consolidate.sh`; design + implementation notes: log 2026-12-10, 2026-12-12. Usage: docs/mesh-worktrees.md §Consolidation |
 
 ## E6 Routing and learning
 

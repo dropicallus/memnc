@@ -70,7 +70,7 @@ fi
 git -C "$REPO" fetch "$REMOTE" --quiet 2>/dev/null || echo "warning: fetch $REMOTE failed; using local refs" >&2
 git -C "$REPO" rev-parse --verify --quiet "$MAIN_REF" >/dev/null || die "base ref $MAIN_REF not found (set MAIN_REF or fetch $REMOTE)"
 
-BATCH="consolidate/$(date -u +%Y%m%d)-$(( $(wc -l < "$LEDGER") / 1000 + 1 ))"
+BATCH="consolidate/$(date -u +%Y%m%d-%H%M%S)-$$"
 echo "batch $BATCH: ${BRANCHES[*]}"
 if [ "$DRY" = 1 ]; then
   echo "dry-run: would rebase onto $MAIN_REF, gate (ruff/ty/pytest), push and open one PR"
