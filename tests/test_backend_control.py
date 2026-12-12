@@ -263,3 +263,78 @@ def test_drain_docker_routes_to_stop_not_start_or_restart(monkeypatch):
     assert result.ok is True
     assert result.action == "stop"
     assert calls == [("stop", "ollama_power")]
+
+
+class _RecordingDelegate:
+    """Records every lifecycle verb so a drain test can prove what was *not* called."""
+
+    name = "recorder"
+
+    def __init__(self, endpoint: str = "127.0.0.1:11434"):
+        self.calls: list[tuple] = []
+        self._endpoint = endpoint
+
+    def services(self):
+        return [
+            Service(
+                backend="llauncher", name="ollama", endpoint=self._endpoint, state=RUNNING
+            )
+        ]
+
+    def start(self, name):
+        self.calls.append(("start", name))
+        return ActionResult(True, "start", self.name, name)
+
+    def stop(self, name):
+        self.calls.append(("stop", name))
+        return ActionResult(True, "stop", self.name, name)
+
+    def restart(self, name):
+        self.calls.append(("restart", name))
+        return ActionResult(True, "restart", self.name, name)
+
+    def logs(self, name, lines=100):
+        return ""
+
+
+def test_drain_ollama_delegates_stop_and_never_starts_or_restarts():
+    delegate = _RecordingDelegate()
+    adapter = OllamaControl(delegate=delegate)
+    result = adapter.stop("ollama")  # the drain surface: stop, nothing else
+    assert result.ok is True
+    assert result.action == "stop"
+    assert delegate.calls == [("stop", "ollama")]
+
+
+def test_drain_ollama_without_delegate_falls_back_to_systemctl(monkeypatch):
+    calls: list[tuple] = []
+
+    def fake_run(cmd, **kwargs):
+        calls.append(tuple(cmd))
+        return _fake_proc(cmd)
+
+    monkeypatch.setattr(subprocess, "run", fake_run)
+    result = OllamaControl().stop("ollama")
+    assert result.ok is True
+    assert result.action == "stop"
+    assert calls == [("systemctl", "--user", "stop", "ollama.service")]
+
+
+def test_drain_llamacpp_stops_unit_without_start_or_restart(monkeypatch):
+    from memnc.control.llamacpp import LlamaCppControl
+
+    calls: list[tuple] = []
+    svc = Service(
+        backend="llamacpp", name="swift", state=RUNNING, service="swift.service"
+    )
+    monkeypatch.setattr(LlamaCppControl, "services", lambda self: [svc])
+
+    def fake_systemctl(self, *args: str):
+        calls.append(args)
+        return _fake_proc(["systemctl", "--user", *args])
+
+    monkeypatch.setattr(LlamaCppControl, "_systemctl", fake_systemctl)
+    result = LlamaCppControl().stop("swift")  # the drain surface: stop, nothing else
+    assert result.ok is True
+    assert result.action == "stop"
+    assert calls == [("stop", "swift.service")]

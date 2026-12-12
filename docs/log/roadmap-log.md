@@ -3823,3 +3823,11 @@ damit vorhandene Skripte unveraendert laufen.
 **Change.** T9.9 (roadmap E9, Planner allocation as structured output, executed by the orchestrator — MM3) is done and verified: planners now hold view permission on the model-management twin (`mesh.resources.view`), so the planner can read the twin, and the structured allocation output it produces is parsed and executed by the orchestrator.
 
 **Update.** T9.9 set to ✅ in the E9 chapter table; the board block was regenerated with `scripts/board.py` (row moves from WORKING to COMPLETED).
+
+## 2026-12-13 — T9.10: offline drain-intent coverage + fleet runbook (not fleet-verified yet)
+
+**Change.** T9.10 (roadmap E9, serving/control adapters llauncher/Ollama/docker/llama-server, `memnc.control`) gains offline drain-intent coverage and a fleet runbook. `tests/test_backend_control.py` now proves for every adapter family that a drain routes only through the stop surface and never launches or restarts: llauncher and docker via a faked `_run`, ollama via a recording delegate plus the `systemctl --user stop` fallback, and native llama-server via a faked `_systemctl` on a unit-managed service. The intent level (`ModelIntentOp.DRAIN` through `ModelManager.handle_intent`) was already covered in `tests/test_model_intents.py`. `docs/model-management.md` gained a "Fleet verification (T9.10)" section: what to run on node-a/node-b and which evidence goes into this log.
+
+**Verified (offline).** `python -m pytest tests/test_backend_control.py tests/test_control.py -q` -> 32 passed; `tests/test_model_intents.py` -> 11 passed. No live backend was started or stopped.
+
+**Still open.** Live fleet verification per the new runbook on node-a and node-b is pending; T9.10 stays `WORKING` until both nodes' evidence is recorded here.

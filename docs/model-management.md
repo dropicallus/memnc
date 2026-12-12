@@ -344,6 +344,31 @@ stdout outside systemd cannot be captured. `memnc.backend` labels on the real co
 services are still missing (that is why `ollama_power` currently does not appear via the
 Docker adapter, only via llauncher).
 
+### Fleet verification (T9.10)
+
+The offline tests above prove the drain contract without touching a backend;
+what is still open is proof on the real fleet. This runbook is executed by a
+human on **node-a** and **node-b** — not from a development checkout, and no
+step here may start or stop a backend outside the drain check below.
+
+1. **Offline suite on each node.** Run on the node itself, in the repo checkout:
+   `python -m pytest tests/test_backend_control.py tests/test_control.py tests/test_model_intents.py -q`
+   All must pass; the drain-intent cases must be among them.
+2. **Drain-intent check against the node's configured backend.** Issue a
+   `ModelIntentOp.DRAIN` intent (schema `mesh.model.intent`, handled by
+   `memnc.model_manager.ModelManager.handle_intent`) with the node's own MCP
+   connection. With one task in flight against the loaded model, confirm:
+   the intent returns `ok` with `stopped_ports` listing the running port, the
+   model server stops, and **no** `start_server`/restart follows — worker
+   containers are never recreated while a task is in flight. Then let the
+   normal ENSURE path bring the model back and confirm it serves again.
+3. **Evidence into the log.** For each node append a dated entry to
+   `docs/log/roadmap-log.md` with: the pytest command line and exit code, node
+   name, backend/model id, the drain intent request and its reply (`stopped_ports`),
+   and the confirmation lines that the server stopped without being recreated.
+
+Until step 1–3 are recorded for both nodes, T9.10 stays `WORKING`.
+
 ## Machine check: `scripts/model-manager.sh check-models`
 
 The advertised-vs-served mismatch (a node advertising a model its backend cannot
