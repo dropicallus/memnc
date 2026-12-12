@@ -155,7 +155,7 @@ Bus, FSM, attribution, node membership.
 | T1.2 | Attribution entries and grants (single-writer `mesh.control`). Entries are recorded, not signed; signatures are T11.18 | ✅ | §14.4, §14.14 |
 | T1.3 | M14/M15/M16 live tests on both nodes | ✅ | §P2a |
 | T1.4 | node-c (192.168.8.180) back on the bus and on mesh HEAD | 🟡 | **P0** · §15.4.2; mesh task `1a212915d13e…` |
-| T1.5 | Durable tasks instead of one-shot (retry, error-aware) | ✅ | **P2** · §15.4.3 — slice 1 shipped; error-aware retry with failure classification and model rotation (`src/memnc/failclass.py`, `Orchestrator._maybe_rotate_model`) replaces one-shot execution |
+| T1.5 | Durable tasks instead of one-shot (retry, error-aware) | ✅ | **P2** · §15.4.3 — slice 1 shipped (error-aware retry, failure classification, model rotation: `src/memnc/failclass.py`, `Orchestrator._maybe_rotate_model`); slice 2 shipped: durable task records survive restarts, bounded retry with exponential backoff + jitter, error-aware retry vs. fail-fast (`src/memnc/durable_tasks.py`, `tests/test_durable_tasks.py`, `tests/test_durable_retry.py`) |
 | T1.6 | VRAM as a schedulable resource on the admission path | ✅ | **P2** · §15.4.6; `Allocator` reserves VRAM before routing, denies with a typed reason, releases on terminal; `tests/test_alloc_vram.py` + alloc/gate/capacity/vram suites 25 passed |
 | T1.7 | Complexity hotspots: split the largest functions so each change is testable. Done: `fsm.transition`, result intake (`results.py`), `_apply` actions. Open: `agent.run_agent`, worker run path, `orchestrator._on_control` | 🟡 | **P1** · log §24, §25; each step checked by a differential run against HEAD |
 
