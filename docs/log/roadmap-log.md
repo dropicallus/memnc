@@ -3782,9 +3782,12 @@ erneut" nicht als neues Argument zaehlt.
 Regel war korrekt, aber ohne Aufrufer wirkungslos. Der Eintrag von gestern bleibt
 stehen, dieser Eintrag korrigiert ihn.
 
-**Verified.** `pytest tests/test_debate_wiring.py -q` -> 19 passed (Regelgrenze
+**Verified.** `pytest tests/test_debate_wiring.py -q` -> 20 passed (Regelgrenze
 R=2, unveraenderte Runde zaehlt weiter, neuer Defekt/neuer Diff/neuer Check
 resetten, `always`-Gate vorrangig, beide Worker-Aufrufstellen und die
-FSM-Weitergabe per Quelltext-Assertion); `ruff check src tests` clean; volle
-Suite gruen. Die zwei bestehenden Gate-Tests brauchten `failed_checks=[]` in
-ihren SimpleNamespace-Fakes, weil der Snapshot echt ein Pydantic-Modell ist.
+FSM-Weitergabe per Quelltext-Assertion; zusaetzlich `Worker._debate_round`
+direkt auf einem echten `TaskSnapshot` gefahren: nach zwei unfruchtbaren Runden
+steht der Stempel, das `debate.stop`-Event entsteht genau einmal); `ruff check
+src tests` clean; volle Suite 1595 passed, 7 skipped. Die zwei bestehenden
+Gate-Tests brauchten `failed_checks=[]` in ihren SimpleNamespace-Fakes, weil der
+Snapshot echt ein Pydantic-Modell ist.
