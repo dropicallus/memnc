@@ -68,6 +68,7 @@ fi
 [ ${#BRANCHES[@]} -gt 0 ] || { echo "nothing to consolidate"; exit 0; }
 
 git -C "$REPO" fetch "$REMOTE" --quiet 2>/dev/null || echo "warning: fetch $REMOTE failed; using local refs" >&2
+git -C "$REPO" rev-parse --verify --quiet "$MAIN_REF" >/dev/null || die "base ref $MAIN_REF not found (set MAIN_REF or fetch $REMOTE)"
 
 BATCH="consolidate/$(date -u +%Y%m%d)-$(( $(wc -l < "$LEDGER") / 1000 + 1 ))"
 echo "batch $BATCH: ${BRANCHES[*]}"
@@ -100,20 +101,29 @@ run_gates() {
   return 0
 }
 
-# --- rebase each branch, one repair attempt, park on failure -----------------
+# --- stack each branch onto the integration branch --------------------------
+# Stacking primitive: cherry-pick the branch's commits that are ahead of
+# $MAIN_REF onto the consolidation branch (which starts at $MAIN_REF). That
+# puts each mem-* branch's changes on top of main and on top of the previous
+# branch, without checking out the mem-* branch itself.
 rc=0
 landed=()
 blocked=()
 PREV=$(git -C "$WT" rev-parse HEAD)
 for b in "${BRANCHES[@]}"; do
   echo "== $b"
-  if ! git -C "$WT" rebase "$b" >/dev/null 2>&1; then
+  mapfile -t commits < <(git -C "$REPO" rev-list --reverse "$MAIN_REF..$b" 2>/dev/null)
+  if [ ${#commits[@]} -eq 0 ]; then
+    echo "   skipped: no commits ahead of $MAIN_REF"
+    continue
+  fi
+  if ! git -C "$WT" cherry-pick -x "${commits[@]}" >/dev/null 2>&1; then
     if [ -n "${REPAIR_CMD:-}" ]; then
       echo "   conflict: one repair attempt via REPAIR_CMD"
-      ( cd "$WT" && $REPAIR_CMD ) && git -C "$WT" rebase --continue >/dev/null 2>&1 || true
+      ( cd "$WT" && $REPAIR_CMD ) && git -C "$WT" cherry-pick --continue >/dev/null 2>&1 || true
     fi
-    if [ -d "$WT/.git" ] && [ -f "$WT/.git/rebase-merge" -o -f "$WT/.git/rebase-apply" ]; then
-      git -C "$WT" rebase --abort
+    if git -C "$WT" rev-parse -q --verify CHERRY_PICK_HEAD >/dev/null 2>&1; then
+      git -C "$WT" cherry-pick --abort >/dev/null 2>&1
       echo "   parked (BLOCKED): conflict not repaired" >&2
       blocked+=("$b"); rc=1; continue
     fi
@@ -127,3 +137,29 @@ for b in "${BRANCHES[@]}"; do
   landed+=("$b")
   PREV=$(git -C "$WT" rev-parse HEAD)
 done
+
+# --- publish: one branch, one PR, ledger, cleanup -----------------------------
+if [ ${#landed[@]} -gt 0 ]; then
+  if git -C "$WT" push -u "$REMOTE" "$BATCH" >/dev/null 2>&1; then
+    base=${MAIN_REF#"$REMOTE"/}
+    if command -v gh >/dev/null 2>&1; then
+      gh pr create --repo "$(git -C "$REPO" remote get-url "$REMOTE" 2>/dev/null || echo "")" \
+        --base "$base" --head "$BATCH" \
+        --title "consolidation: ${#landed[@]} mem-* branch(es)" \
+        --body "Single-flight consolidation of: ${landed[*]}. Gates: ruff/ty/pytest. Critic keep/drop/split applies to this PR review; main stays branch-protected." \
+        || { echo "gh pr create failed; open the PR manually: base $base, head $BATCH" >&2; rc=1; }
+    else
+      echo "gh not found: open one PR manually — base $base, head $BATCH (one PR per batch)" >&2
+    fi
+    for b in "${landed[@]}"; do echo "$b" >> "$LEDGER"; done
+    git -C "$REPO" worktree remove --force "$WT" >/dev/null 2>&1 || true
+  else
+    echo "push $BATCH failed; keeping worktree $WT for retry" >&2
+    rc=1
+  fi
+fi
+
+if [ ${#blocked[@]} -gt 0 ]; then
+  echo "blocked branches (parked, retry after repair): ${blocked[*]}" >&2
+fi
+exit $rc
