@@ -441,11 +441,11 @@ class Settings(BaseSettings):
     capacity_routing: bool = False
     # E6 tuning knobs (plan §6.5): candidate probation length, Wilson-bound
     # confidence and evidence half-life. Defaults match capacity.py's module
-    # constants (20 tasks, z=1.96, 30-day half-life); behaviour is unchanged
-    # when the env vars are unset.
+    # constants (20 tasks, z=1.96, seven-day half-life); behaviour is
+    # unchanged when the env vars are unset.
     capacity_probation_tasks: int = Field(default=20, ge=1, le=10000)
     capacity_wilson_z: float = Field(default=1.96, gt=0.0, le=10.0)
-    capacity_half_life_days: float = Field(default=30.0, gt=0.0, le=3650.0)
+    capacity_half_life_days: float = Field(default=7.0, gt=0.0, le=3650.0)
 
     log_level: Literal[
         "CRITICAL", "FATAL", "ERROR", "WARN", "WARNING", "INFO", "DEBUG", "NOTSET"
