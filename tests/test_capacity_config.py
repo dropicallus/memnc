@@ -11,7 +11,7 @@ def test_defaults():
     s = Settings(node_name="test")
     assert s.capacity_probation_tasks == 20
     assert s.capacity_wilson_z == 1.96
-    assert s.capacity_half_life_days == 30.0
+    assert s.capacity_half_life_days == 7.0
 
 
 @pytest.mark.parametrize("value", [0, -1, 10001])
@@ -58,4 +58,4 @@ def test_resolver_default_settings_match_module_behaviour():
     tasks, z, half_life_s = capacity.resolve_thresholds(s)
     assert tasks == 20
     assert z == 1.96
-    assert half_life_s == 30.0 * 86400.0
+    assert half_life_s == 7.0 * 86400.0

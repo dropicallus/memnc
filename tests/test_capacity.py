@@ -6,9 +6,9 @@ import pytest
 
 from memnc.capacity import (
     DEFAULT_HALF_LIFE_S,
-    Profile,
     PROBATION_TRIALS,
     Phase,
+    Profile,
     choose_route,
     current,
     in_roster,
