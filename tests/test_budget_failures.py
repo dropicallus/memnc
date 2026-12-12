@@ -3,9 +3,24 @@ budget extension (memnc.failclass)."""
 
 from __future__ import annotations
 
+import sys
+from pathlib import Path
+
 import pytest
 
-from memnc import failclass as fc
+# Prefer the in-repo sources over any stale installed memnc package so the
+# file works both under pytest and when executed directly. If a stale copy
+# was already imported (e.g. by conftest), drop it so the reload picks src.
+_SRC = Path(__file__).resolve().parents[1] / "src"
+if str(_SRC) not in sys.path:
+    sys.path.insert(0, str(_SRC))
+
+_stale = sys.modules.get("memnc.failclass")
+if _stale is None or not hasattr(_stale, "TURN_LIMIT"):
+    for _name in [n for n in sys.modules if n == "memnc" or n.startswith("memnc.")]:
+        del sys.modules[_name]
+
+from memnc import failclass as fc  # noqa: E402
 
 
 @pytest.fixture(autouse=True)
