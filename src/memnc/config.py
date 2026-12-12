@@ -411,6 +411,20 @@ class Settings(BaseSettings):
     moe_hot_cache_models: list[str] = Field(default_factory=list)
     # T7: consecutive critic rejections before a retirement proposal is raised.
     retire_threshold: int = 3
+    # T4.8 (plan §6.4): critic-coder deadlock streak. When the streak of
+    # consecutive rejections reaches this many, the task escalates through the
+    # review ladder (ask/consult) instead of a silent retry. 0 keeps the
+    # current behavior: retirement proposals only, no escalation.
+    deadlock_streak_threshold: int = 0
+    # T4.8: stuck-work escalation on no-progress requeue. Off by default;
+    # when on, a task reaped for requeue more than once records a
+    # stuck_escalation ledger event and parks on the ask path instead of
+    # being requeued silently.
+    stuck_escalation: bool = False
+    # T4.8: review-ladder knobs (plan §6.4). Cloud is opt-in and only ever
+    # the last rung; an empty model name keeps the default delegate target.
+    escalation_max_revisions: int = 2
+    escalation_cloud_model: str = ""
     # roadmap #2: larger model to escalate the planner to once the primary
     # planner is unhealthy/retired. Bolt-74B-A9B (9B active params) -- the
     # verified-in-VRAM escalation choice.
