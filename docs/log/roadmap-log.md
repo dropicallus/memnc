@@ -3674,4 +3674,5 @@ prerequisite rows are still `SUBMITTED` on the board.
 **Decision.** Park T3.14 — not done, not cancelled. The prerequisites listed
 in the park note are not yet in place; per the gate rule, do not substitute
 and revisit once T3.12 and T6.9 land. Details in
-`docs/bench/t3.14-ablation-park.md`. The roadmap row stays unticked.
+`docs/bench/t3.14-ablation-park.md`. The roadmap row stays unticked and its
+board state remains `SUBMITTED` — parking is not a state transition.
