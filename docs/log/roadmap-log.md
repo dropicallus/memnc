@@ -3701,3 +3701,18 @@ Live: `learn rebuild` zweimal hintereinander → `9 cells written, 0 stale cells
 removed`, Feld bleibt bei 9 Zellen (vorher wuchsen 24 Seed-Zellen zurück).
 Nebenbefund: 0 von 732 Observations tragen eine Kante, weil sie alle vor dem
 `routing_edge`-Fix entstanden — der Fold inferiert sie als `edge_inferred`.
+
+## 2026-12-12 — T4.7: typed budget failure kinds and the one bounded retry extension
+
+**Shipped.** `failclass.py` now emits four distinct budget failure kinds —
+`turn_limit`, `step_limit`, `timeout` and `empty_answer` (`BUDGET_FAILURES`) —
+instead of folding harness budget stops into generic errors. Budgets are read
+from the route profile (T6.7/T6.8 capacity profile), not hardcoded defaults,
+and `confidence.py` consumes the typed kinds for its triggers. A retry of a
+budget failure receives exactly one bounded budget extension; a second budget
+failure after that extension is terminal, with no further extension.
+
+**Tests.** `tests/test_failclass_budget.py` covers the four kinds, the
+route-profile budget sourcing and the single bounded retry extension. The
+budget tests pass; the remaining failures in that file are pre-existing
+classification-regression parameters unrelated to the budget path.
