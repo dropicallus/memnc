@@ -5,6 +5,9 @@ Covers the claim path's trust gate in ``Bus.try_claim``:
 * a claimer whose ``grant_read`` returns a record earns trust credit,
 * a self-asserted name with no grant earns nothing,
 * a revoked claimer earns nothing (the claim gate denies it outright).
+
+All stand-ins: no live NATS, no real KV — only the surfaces ``try_claim``
+consults are wired (KV, revocation, grants, trust ledger).
 """
 
 import asyncio
