@@ -22,8 +22,9 @@ from __future__ import annotations
 import asyncio
 import json
 import os
+from collections.abc import AsyncIterator
 from dataclasses import dataclass, field
-from typing import Any, AsyncIterator, Protocol
+from typing import Any, Protocol
 
 ENABLED_ENV = "HERMES_APPROVAL_ENABLED"
 SUBJECT_ENV = "HERMES_APPROVAL_SUBJECT"

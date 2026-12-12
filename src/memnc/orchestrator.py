@@ -4,10 +4,10 @@ from __future__ import annotations
 
 import asyncio
 import json
-from dataclasses import asdict
 import logging
 import random
 import time
+from dataclasses import asdict
 from datetime import datetime
 from pathlib import Path
 

@@ -16,10 +16,10 @@ from memnc.capacity import (
     current,
     in_roster,
     new_profile,
-    record,
-    recompute_score,
-    to_dict,
     profile_from_dict,
+    recompute_score,
+    record,
+    to_dict,
     wilson_lower,
 )
 

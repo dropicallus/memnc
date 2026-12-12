@@ -110,7 +110,7 @@ def main() -> int:
                 "artifact_id": artifact.get("artifact_id", path.stem),
                 "source_file": source + path.name,
                 "judges": {n: artifact["judge_scores"][n] for n in names},
-                "weights": dict(zip(names, judge_weights)),
+                "weights": dict(zip(names, judge_weights, strict=False)),
                 "pooled_score": panel.score,
                 "decision": panel.decision,
                 "n_judges": panel.n_judges,

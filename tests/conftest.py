@@ -11,9 +11,9 @@ _SRC = str(Path(__file__).resolve().parent.parent / "src")
 if _SRC not in sys.path:
     sys.path.insert(0, _SRC)
 
-import pytest
+import pytest  # noqa: E402  (sys.path is set up above, before the package import)
 
-from memnc.config import Settings, get_settings
+from memnc.config import Settings, get_settings  # noqa: E402
 
 PINNED_NODE_NAME = "test-node"
 
