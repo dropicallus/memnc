@@ -66,6 +66,11 @@ class Settings(BaseSettings):
     # deployment topology: 1 = solo/duo (single JetStream), 3 = mesh
     # (Raft-replicated, needs a >=3-voter NATS cluster).
     nats_kv_replicas: int = 1
+    # Connect retries: how often the first connect (and a reconnect after
+    # a lost server) is tried before the process gives up, and the ceiling
+    # of the linear backoff between attempts.
+    nats_connect_attempts: int = 20
+    nats_connect_backoff_max_s: float = 5.0
     # M11d: model-mediated API agent. Backend is pluggable — any
     # OpenAI-compatible /v1 endpoint works (local llauncher, trace-proxy,
     # LM Studio, cloud). agent_allowed_verbs is the fail-closed allowlist.

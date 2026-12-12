@@ -52,7 +52,7 @@ class FakeObjectStore:
 
 
 def _store(tmp_path, **overrides) -> tuple[ArtifactStore, FakeObjectStore]:
-    settings = Settings(**{"artifact_transfer": True, "node_name": "node-a", **overrides})
+    settings = Settings(**{"artifact_transfer": True, "node_name": "test-node", **overrides})
     store = ArtifactStore(js=None, settings=settings)
     fake = FakeObjectStore()
     store._store = fake
@@ -83,7 +83,7 @@ def _repo(tmp_path) -> str:
 async def test_publish_then_import_on_another_node(tmp_path):
     store, fake = _store(tmp_path)
     name = await store.publish("t1", files={"pkg/mod.py": b"x = 1\n"}, attempt=3)
-    assert name == "t1/node-a/000003-000000.json"
+    assert name == "t1/test-node/000003-000000.json"
     assert fake.headers[name]["sha256"]
 
     report = await store.import_latest("t1", tmp_path / "other")

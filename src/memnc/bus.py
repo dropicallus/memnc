@@ -135,7 +135,15 @@ class Bus:
         self._revocations = None
 
     # -- lifecycle ---------------------------------------------------------
-    async def connect(self, attempts: int = 20) -> None:
+    async def connect(self, attempts: int | None = None) -> None:
+        """Connect until the server answers or the attempt budget is spent.
+
+        ``attempts`` overrides the configured budget for one call; the backoff
+        between attempts is linear and capped by the settings so a NATS restart
+        is survived without flooding the logs or the socket.
+        """
+        attempts = attempts or self.settings.nats_connect_attempts
+        backoff_max = self.settings.nats_connect_backoff_max_s
         last_error: Exception | None = None
         for attempt in range(1, attempts + 1):
             try:
@@ -169,7 +177,7 @@ class Bus:
             except Exception as exc:  # noqa: BLE001 - retry any connect failure
                 last_error = exc
                 log.warning("nats connect failed (%s/%s): %s", attempt, attempts, exc)
-                await asyncio.sleep(min(attempt, 5))
+                await asyncio.sleep(min(attempt, backoff_max))
         else:
             raise RuntimeError(f"could not connect to NATS: {last_error}")
 

@@ -311,10 +311,12 @@ async def create_worktree(
     branch: str | None = None,
     root: Path | None = None,
 ) -> tuple[Path, str]:
-    """Create a worktree on a per-task branch under the system temp dir.
+    """Create a worktree on a per-task branch outside the repository.
 
-    The worktree lives outside the repo (temp dir) so it never pollutes the main
-    checkout and can be discarded wholesale. ``branch`` names the branch
+    ``root`` (``settings.worktree_root`` in the worker) decides where the tree
+    lives; without it the system temp dir is used. Either way the tree sits
+    outside the checkout, so it never pollutes it and can be discarded
+    wholesale. ``branch`` names the branch
     explicitly, which is how one task keeps a single branch across its steps;
     without it a throwaway name is generated.
 
