@@ -287,7 +287,7 @@ Per-node llauncher, monitors, the model index.
 | T9.4 | Model/server index (host file, not in the repo) | ✅ | **P2** · created; node-c entry [x] done (2026-12-11; mesh task `1a212916ac96…`) |
 | T9.5 | node-c: update to HEAD + Inkling-2-Mini iGPU evaluation | ✅ | **P2** · done via mesh tasks `1a212915d13e…`, `1a2129169b3b…`, `1a2662b83db612fb47c891e` (step s4); evidence in docs/log/roadmap-log.md |
 | T9.6 | LAN model sharing and demand planning | ☐ | **P2** · §14.7 |
-| T9.7 | Model-management twin: health announce and capability matrix (MM1) | ✅ | **P2** · `mesh.node.health` now carries the full capability matrix fields; MM2–MM5 remain open (docs/model-management.md) |
+| T9.7 | Model-management twin: health announce and capability matrix (MM1) | ✅ | **P2** · COMPLETED: MM1 closed — `mesh.node.health` now carries the full capability matrix fields; MM2–MM5 remain open (docs/model-management.md) |
 | T9.8 | Twin collected by the orchestrator; `mesh.resources.view` request/reply endpoint (MM2) | 🟡 | **P2** · collection is built (`_on_health`); the endpoint does not exist |
 | T9.9 | Planner allocation as structured output, executed by the orchestrator (MM3) | ✅ | **P2** · planner view permission on the model-management twin granted; structured allocation output parsed and executed by the orchestrator |
 | T9.10 | Serving and control adapters: llauncher, Ollama, docker, llama-server (MM4, `memnc.control`) | 🟡 | **P2** · adapters and tests exist; not verified on the fleet; drain intents are in the code |
