@@ -8,7 +8,6 @@ PYTHONPATH stripped, Restart policy present.
 
 from __future__ import annotations
 
-import os
 from pathlib import Path
 
 REPO = Path(__file__).resolve().parent.parent
@@ -18,7 +17,9 @@ UNIT = REPO / "scripts" / "systemd" / "memnc-backlog-driver.service"
 
 def test_launcher_exists_and_executable() -> None:
     assert SCRIPT.is_file(), f"missing {SCRIPT}"
-    assert os.access(SCRIPT, os.X_OK), "launcher must be executable"
+    # Mode bits, not os.access(X_OK): noexec mounts (e.g. /tmp tmpfs) report
+    # False for a perfectly executable 755 file, which is host-dependent.
+    assert SCRIPT.stat().st_mode & 0o111, "launcher must be executable"
 
 
 def test_launcher_never_sources_env() -> None:
