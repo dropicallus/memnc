@@ -3817,3 +3817,9 @@ damit vorhandene Skripte unveraendert laufen.
 **Behavior.** Collects finished `mem-*` branches oldest-first (cap `CONSOLIDATE_MAX`, default 8; explicit branches accepted as args), skips branches already merged into `main` or recorded in the landing ledger, and cherry-pick-stacks them onto one batch branch `consolidate/<YYYYMMDD-HHMMSS>-<pid>` created from `origin/main` in a throwaway integration worktree. Single-flight via `flock`; batch names carry time+pid so two same-day runs cannot collide. Per branch: `ruff` / `ty` / `pytest -x -q` gate in the worktree; on conflict exactly one coder repair attempt via `REPAIR_CMD`; unrepaired conflicts and red gates park the branch (reported, non-zero exit) without blocking the others. Publish: push the batch branch once, `gh pr create` for one PR per batch (manual base/head printed when `gh` is absent), then ledger the landed branches. `--dry-run` previews; the shared mount stays read-only.
 
 **Guards unchanged.** Critic keep/drop/split applies to the PR review; `main` stays branch-protected — only a human merges.
+
+## 2026-12-13 — T9.9 (MM3): planner view permission + structured allocation output — done/verified
+
+**Change.** T9.9 (roadmap E9, Planner allocation as structured output, executed by the orchestrator — MM3) is done and verified: planners now hold view permission on the model-management twin (`mesh.resources.view`), so the planner can read the twin, and the structured allocation output it produces is parsed and executed by the orchestrator.
+
+**Update.** T9.9 set to ✅ in the E9 chapter table; the board block was regenerated with `scripts/board.py` (row moves from WORKING to COMPLETED).
