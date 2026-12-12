@@ -249,6 +249,9 @@ class Settings(BaseSettings):
     discuss_models: list[str] = []
     # Judge for the debate; empty uses the first discuss model.
     judge_model: str = ""
+    # E6 score panel: independent blind judges with log-odds pooling and
+    # ledger weights. Off by default; opt-in per node.
+    judge_panel: bool = False
     critic_timeout_s: int = 180
     orchestrator_grace_s: int = 30
     # 15.4.5 gap: a CAS claim whose worker died (restart/crash) must not
