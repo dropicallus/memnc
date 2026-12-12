@@ -1,5 +1,7 @@
 """Capacity profile per node:model: probation, Wilson promotion, demotion and decay (plan §6.5)."""
 
+import random
+
 import pytest
 
 from memnc.capacity import (
@@ -7,6 +9,7 @@ from memnc.capacity import (
     Profile,
     PROBATION_TRIALS,
     Phase,
+    choose_route,
     current,
     in_roster,
     new_profile,
@@ -81,6 +84,30 @@ def test_decayed_profile_at_the_promotion_bound_no_longer_promotes():
     assert decayed.successes == pytest.approx(7.5)
     assert decayed.phase is Phase.CANDIDATE
     assert not in_roster(decayed)
+
+
+def test_probation_blocks_routing_before_twenty_tasks_and_allows_it_after():
+    # Before the 20th recorded task the route is a candidate: with the explore
+    # share off it never receives routed traffic while a proven route exists.
+    proven = _run(new_profile("node-a:qwen", 0.0), [True] * PROBATION_TRIALS)
+    on_probation = _run(new_profile("node-b:llama", 0.0), [True] * (PROBATION_TRIALS - 1))
+    profiles = {proven.route: proven, on_probation.route: on_probation}
+    routes = [proven.route, on_probation.route]
+    rng = random.Random(0)
+    picks = {
+        choose_route(profiles, routes, now=0.0, rng=rng, explore_share=0.0)
+        for _ in range(50)
+    }
+    assert picks == {proven.route}
+    # The 20th recorded task promotes it; now it competes for routed traffic.
+    promoted = record(on_probation, True, 0.0)
+    assert promoted.phase is Phase.PROVEN
+    profiles[promoted.route] = promoted
+    picks = {
+        choose_route(profiles, routes, now=0.0, rng=rng, explore_share=0.0)
+        for _ in range(50)
+    }
+    assert picks == set(routes)
 
 
 def test_idle_proven_route_loses_its_evidence_and_is_demoted_by_current():
