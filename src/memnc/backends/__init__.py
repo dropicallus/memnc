@@ -9,7 +9,7 @@ from typing import Any, Protocol
 
 import httpx
 
-from ..config import Settings
+from ..config import Settings, secret_text
 
 log = logging.getLogger(__name__)
 
@@ -92,7 +92,7 @@ def make_backend(settings: Settings) -> ChatBackend:
     primary = _single_backend(
         settings.inference_provider,
         settings.inference_base_url,
-        api_key=settings.inference_api_key,
+        api_key=secret_text(settings.inference_api_key),
         timeout=settings.inference_timeout_s,
         max_retries=settings.inference_max_retries,
     )
@@ -101,7 +101,7 @@ def make_backend(settings: Settings) -> ChatBackend:
     fallback = _single_backend(
         settings.inference_fallback_provider,
         settings.inference_fallback_base_url,
-        api_key=settings.inference_fallback_api_key,
+        api_key=secret_text(settings.inference_fallback_api_key),
         timeout=settings.inference_timeout_s,
         max_retries=settings.inference_max_retries,
     )

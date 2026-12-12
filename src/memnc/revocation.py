@@ -1,4 +1,4 @@
-"""M7: revocation tombstones — hard cut for a withdrawn/untrusted node.
+"""revocation tombstones — hard cut for a withdrawn/untrusted node.
 
 The grant ledger and the claim gate already control what an agent may do
 while it cooperates. Revocation covers the case where it must be cut

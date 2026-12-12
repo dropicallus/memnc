@@ -90,3 +90,16 @@ async def test_registry_closes_bus(monkeypatch):
 
     await cli.cmd_registry(__import__("argparse").Namespace(), _make_settings())
     assert fake.closed is True
+
+
+def test_submit_is_claimable_by_default():
+    """Referee mode never dispatches, so a plain submit must be claimable.
+
+    A non-claimable task left the orchestrator in PLANNING with no owner and
+    no claim: nobody could pick it up until the orphan reaper fired after the
+    full claim TTL.
+    """
+    parser = cli.build_parser()
+    assert parser.parse_args(["submit", "do a thing"]).claimable is True
+    assert parser.parse_args(["submit", "do a thing", "--claimable"]).claimable is True
+    assert parser.parse_args(["submit", "do a thing", "--no-claimable"]).claimable is False

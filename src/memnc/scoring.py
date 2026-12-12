@@ -60,7 +60,7 @@ def score_candidates(
 
 
 def router_candidates(nodes, trust: dict[str, float]):
-    """M8: build SwarmHarness Candidates from T6 roster + trust ledger.
+    """Build SwarmHarness candidates from the roster + trust ledger.
 
     Pure function so the live router can be unit-tested without NATS.
     Paused nodes are skipped (human pause wins over any utility score).
@@ -84,7 +84,7 @@ def router_candidates(nodes, trust: dict[str, float]):
 
 
 def signed_attribution(snapshot) -> str:
-    """M8: one ledger entry = task, submitting node (the signature) + claimer."""
+    """one ledger entry = task, submitting node (the signature) + claimer."""
     return (
         f"task_{snapshot.task_id}"
         f":submit={getattr(snapshot, 'origin_node', '')}"

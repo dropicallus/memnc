@@ -1,4 +1,4 @@
-"""Durable task records (roadmap 15.4.3 slice 2): work survives a restart.
+"""Durable task records: work survives a restart.
 
 One-shot work vanishes when the process dies: a failed step simply stops.
 This module persists task records (id, kind/payload, state, attempt count)

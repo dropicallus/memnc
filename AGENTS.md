@@ -53,6 +53,27 @@ mechanical ones. Detailed, task-focused versions of these rules live in
   hostname/environment-dependent values; never rely on the runner hostname.
 - Branch protection on `main`: required checks `CI / test` and
   `CI / gitleaks`, strict. Do not bypass them without the owner's say-so.
+- The hooks run from linked worktrees too: they resolve the interpreter via
+  `scripts/hooks/_venv.sh`. Never hard-code `.venv/bin/...` in a hook.
+
+## Configuration
+
+- Every deployment knob is a field on `Settings` (`src/memnc/config.py`).
+  Module-level constants are reserved for things that cannot vary per
+  deployment; if an operator would want to change it, it is a field.
+- `Settings` runs with `extra="forbid"`: a misspelled keyword in
+  `Settings(...)` aborts startup instead of silently falling back to a
+  default. `.env` is shared with docker-compose, so `dotenv_filtering=
+  "only_existing"` limits file entries to actual fields — a stray compose key
+  is fine, but a misspelled field name in `.env` is still dropped rather than
+  rejected. Export the variable to catch it: unmatched process variables are
+  dropped by pydantic before validation either way.
+- Secrets (`nats_token`, `telegram_bot_token`, `inference_api_key`,
+  `inference_fallback_api_key`) are `SecretStr` fields: `repr(Settings())`
+  and any log line printing the model show `**********`. Call sites unwrap
+  with `config.secret_text(...)`, which maps unset and empty to `None` —
+  never call `get_secret_value()` at a random place, and never give a secret
+  field a real default.
 
 ## Copyright
 

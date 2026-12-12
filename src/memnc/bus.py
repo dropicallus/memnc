@@ -3,12 +3,10 @@
 from __future__ import annotations
 
 import asyncio
-import hashlib
 import json
 import logging
 import os
 import time
-from pathlib import Path
 
 import nats
 from nats.aio.client import Client as NATSClient
@@ -19,8 +17,6 @@ from nats.js.api import (
     ConsumerConfig,
     DeliverPolicy,
     KeyValueConfig,
-    ObjectMeta,
-    ObjectStoreConfig,
     RetentionPolicy,
     StreamConfig,
 )
@@ -33,8 +29,7 @@ from nats.js.errors import (
 
 from . import acl
 from .capacity import Phase, Profile
-from .config import Settings
-from .fsutil import atomic_write, safe_path
+from .config import Settings, secret_text
 from .observations import OBSERVATIONS_BUCKET, TaskObservation
 from .pheromone import PheromoneStore
 from .revocation import (
@@ -90,14 +85,10 @@ from .schema import (
 from .scoring import signed_attribution
 
 # How long a capability record lives without a refresh. Short TTL = presence:
-# dead/hung agents fall out of the registry on their own (plan §0.5, D5).
+# dead/hung agents fall out of the registry on their own.
 REGISTRY_TTL = 120  # seconds
 
 log = logging.getLogger(__name__)
-
-# Object-store payload cap for one task revision (the artifact set, not one
-# file: individual files are already capped by max_artifact_bytes).
-ARTIFACT_MAX_BYTES = 8_000_000
 
 
 def _profile_to_json(profile: Profile) -> bytes:
@@ -114,14 +105,15 @@ def _profile_to_json(profile: Profile) -> bytes:
 
 
 def _profile_from_json(raw: bytes) -> Profile:
+    """Decode a stored profile; fields added after a profile was written fall back to defaults."""
     body = json.loads(raw)
     return Profile(
         route=str(body["route"]),
-        phase=Phase(body["phase"]),
-        seen=int(body["seen"]),
-        trials=float(body["trials"]),
-        successes=float(body["successes"]),
-        updated_at=float(body["updated_at"]),
+        phase=Phase(body.get("phase", "candidate")),
+        seen=int(body.get("seen", 0)),
+        trials=float(body.get("trials", 0.0)),
+        successes=float(body.get("successes", 0.0)),
+        updated_at=float(body.get("updated_at", 0.0)),
     )
 
 
@@ -141,10 +133,17 @@ class Bus:
         self._observations = None
         self._pheromones = None
         self._revocations = None
-        self._artifacts = None
 
     # -- lifecycle ---------------------------------------------------------
-    async def connect(self, attempts: int = 20) -> None:
+    async def connect(self, attempts: int | None = None) -> None:
+        """Connect until the server answers or the attempt budget is spent.
+
+        ``attempts`` overrides the configured budget for one call; the backoff
+        between attempts is linear and capped by the settings so a NATS restart
+        is survived without flooding the logs or the socket.
+        """
+        attempts = attempts or self.settings.nats_connect_attempts
+        backoff_max = self.settings.nats_connect_backoff_max_s
         last_error: Exception | None = None
         for attempt in range(1, attempts + 1):
             try:
@@ -169,7 +168,7 @@ class Bus:
                 else:
                     self.nc = await nats.connect(
                         self.settings.nats_servers,
-                        token=self.settings.nats_token or None,
+                        token=secret_text(self.settings.nats_token),
                         name=self.settings.nats_name or self.settings.node_name,
                         max_reconnect_attempts=-1,
                         reconnect_time_wait=1,
@@ -178,7 +177,7 @@ class Bus:
             except Exception as exc:  # noqa: BLE001 - retry any connect failure
                 last_error = exc
                 log.warning("nats connect failed (%s/%s): %s", attempt, attempts, exc)
-                await asyncio.sleep(min(attempt, 5))
+                await asyncio.sleep(min(attempt, backoff_max))
         else:
             raise RuntimeError(f"could not connect to NATS: {last_error}")
 
@@ -240,8 +239,7 @@ class Bus:
         missing = sorted(set(cfg.subjects) - set(info.config.subjects))
         if not missing:
             return
-        # A deployment that existed before a subject was introduced (P5.1's
-        # requeue) keeps its old stream config otherwise; the publish then
+        # A deployment that existed before a subject was introduced (the requeue path) keeps its old stream config otherwise; the publish then
         # fails with NoStreamResponseError and the notification is lost.
         migrated = info.config
         migrated.subjects = sorted(set(migrated.subjects) | set(missing))
@@ -266,134 +264,7 @@ class Bus:
             )
             log.info("created KV bucket %s", self.settings.kv_bucket)
 
-    # -- cross-node artifact transfer --------------------------------------
-    async def ensure_artifacts(self) -> None:
-        """Ensure the artifact object store exists (idempotent)."""
-        if self._artifacts is not None:
-            return
-        assert self.js is not None
-        bucket = self.settings.artifact_bucket
-        try:
-            self._artifacts = await self.js.object_store(bucket)
-        except NotFoundError:
-            # nats-py overwrites config.bucket with the positional value, so
-            # the bucket must be passed twice or it becomes None.
-            self._artifacts = await self.js.create_object_store(
-                bucket,
-                config=ObjectStoreConfig(
-                    bucket=bucket,
-                    description="memnc task artifacts shared across nodes",
-                    replicas=self.settings.nats_kv_replicas,
-                ),
-            )
-            log.info("created object store %s", bucket)
-
-    async def publish_artifacts(
-        self,
-        task_id: str,
-        rev: int,
-        files: dict[str, str],
-        meta: dict[str, str] | None = None,
-    ) -> str | None:
-        """Publish one task revision's changed files to the mesh object store.
-
-        NATS already carries every command and result; the object store keeps
-        the bytes themselves, so a worker on another host can reconstruct what
-        the harvesting node merged without ssh or a shared filesystem.
-        """
-        if not self.settings.artifact_transfer or not files:
-            return None
-        body = json.dumps(
-            {"task_id": task_id, "rev": rev, "files": files, "meta": meta or {}},
-            ensure_ascii=False,
-            sort_keys=True,
-        ).encode()
-        if len(body) > ARTIFACT_MAX_BYTES:
-            log.warning(
-                "artifact set too large to publish",
-                extra={"task_id": task_id, "rev": rev, "bytes": len(body)},
-            )
-            return None
-        await self.ensure_artifacts()
-        assert self._artifacts is not None
-        name = f"{task_id}/rev-{rev:04d}.json"
-        await self._artifacts.put(
-            name,
-            body,
-            meta=ObjectMeta(
-                name=name,
-                description=f"memnc task {task_id} rev {rev}",
-                headers={
-                    "sha256": hashlib.sha256(body).hexdigest(),
-                    "task": task_id,
-                    "rev": str(rev),
-                    **{str(k): str(v) for k, v in (meta or {}).items()},
-                },
-            ),
-        )
-        log.info(
-            "published task artifacts",
-            extra={"task_id": task_id, "rev": rev, "object": name, "bytes": len(body)},
-        )
-        return name
-
-    async def latest_artifacts(self, task_id: str) -> dict | None:
-        """Return the newest published artifact set for ``task_id``."""
-        if not self.settings.artifact_transfer:
-            return None
-        await self.ensure_artifacts()
-        assert self._artifacts is not None
-        prefix = f"{task_id}/rev-"
-        names = sorted(
-            info.name for info in await self._artifacts.list() if info.name.startswith(prefix)
-        )
-        if not names:
-            return None
-        res = await self._artifacts.get(names[-1])
-        raw = res.data or b""
-        try:
-            data = json.loads(raw)
-        except (ValueError, TypeError):
-            log.warning("artifact object is not json", extra={"object": names[-1]})
-            return None
-        data["object"] = names[-1]
-        return data
-
-    async def import_artifacts(self, task_id: str, root, min_rev: int = -1) -> list[str]:
-        """Write the newest foreign artifacts into ``root`` (idempotent)."""
-        if not self.settings.artifact_transfer:
-            return []
-        data = await self.latest_artifacts(task_id)
-        if not data or int(data.get("rev", -1)) <= min_rev:
-            return []
-        files = data.get("files") or {}
-        written: list[str] = []
-        for path, content in files.items():
-            if not isinstance(path, str) or not isinstance(content, str):
-                continue
-            try:
-                target = safe_path(Path(root), path)
-                # Skip identical bytes: re-importing the same revision on every
-                # command must not churn mtimes or touch files needlessly.
-                if target.is_file():
-                    try:
-                        if target.read_text(encoding="utf-8", errors="replace") == content:
-                            continue
-                    except OSError:
-                        pass
-                atomic_write(target, content)
-            except (OSError, ValueError):
-                log.warning("skipped unsafe artifact path", extra={"path": path})
-                continue
-            written.append(path)
-        if written:
-            log.info(
-                "imported task artifacts",
-                extra={"task_id": task_id, "rev": data.get("rev"), "files": written[:20]},
-            )
-        return written
-
-    # -- M7: capability registry -------------------------------------------
+    # -- capability registry -------------------------------------------
     async def ensure_registry(self) -> None:
         """Ensure the TTL capability-registry KV bucket exists."""
         assert self.js is not None
@@ -419,7 +290,7 @@ class Bus:
         grantless writes raise ``PermissionError``.
         """
         assert self._registry is not None
-        # M7 capability gate: a revoked node may not (re)publish capabilities.
+        # Capability gate: a revoked node may not (re)publish capabilities.
         if await self.revocation_of(cap.node) is not None:
             raise PermissionError(f"registry write denied for {cap.agent_id}: node revoked")
         if self.settings.mesh_gate:
@@ -457,7 +328,7 @@ class Bus:
             out.append(Capability.model_validate_json(entry.value))
         return out
 
-    # -- T6: node roster ----------------------------------------------------
+    # -- node roster ----------------------------------------------------
 
     async def ensure_roster(self) -> None:
         """Ensure the TTL node-roster KV bucket exists."""
@@ -480,7 +351,7 @@ class Bus:
     async def advertise_node(self, info: NodeInfo) -> None:
         """Refresh one node's roster entry (merge with existing roles/models).
 
-        M7 roster gate: a revoked node's heartbeats are refused outright —
+        Roster gate: a revoked node's heartbeats are refused outright —
         reinstate deletes the tombstone and the next heartbeat rejoins it.
         """
         if await self.revocation_of(info.node_id) is not None:
@@ -517,7 +388,7 @@ class Bus:
         return out
 
     async def advertise_instance(self, info: InstanceInfo) -> None:
-        """D1/D3 (Slice C prep): refresh one instance's roster entry.
+        """Refresh one instance's roster entry.
 
         Instances live in the same KV bucket as nodes (same TTL lifecycle)
         under ``instance.{instance_id}``; one host runs several. A revoked
@@ -557,7 +428,7 @@ class Bus:
         return out
 
     async def set_node_paused(self, node_id: str, paused: bool) -> NodeInfo | None:
-        """T4: force the paused flag on a roster entry (bypasses the merge)."""
+        """force the paused flag on a roster entry (bypasses the merge)."""
         await self.ensure_roster()
         assert self._roster is not None
         info = await self.get_node(node_id)
@@ -568,7 +439,7 @@ class Bus:
         await self._roster.put(info.key(), info.model_dump_json().encode())
         return info
 
-    # -- T7.5: model requests (human-gated model provisioning) --------------
+    # -- model requests (human-gated model provisioning) --------------
     async def ensure_model_requests(self) -> None:
         """Ensure the model-request KV bucket exists (history keeps decisions)."""
         assert self.js is not None
@@ -613,7 +484,7 @@ class Bus:
             out.append(ModelRequest.model_validate_json(entry.value))
         return sorted(out, key=lambda r: r.created_at, reverse=True)
 
-    # -- T7: model reputation ------------------------------------------------
+    # -- model reputation ------------------------------------------------
     async def get_reputation(self, model: str) -> ModelReputation:
         """Fetch the reputation entry for a model; defaults if never recorded."""
         assert self.kv is not None
@@ -624,7 +495,7 @@ class Bus:
             return ModelReputation(model=model)
 
     async def record_reputation(self, model: str, approved: bool) -> ModelReputation:
-        """Record a critic verdict against the coder model (T7).
+        """Record a critic verdict against the coder model.
 
         An approval clears the consecutive-rejection streak; a rejection
         increments it. Best effort only.
@@ -648,7 +519,7 @@ class Bus:
         *,
         verdict_rejected: bool | None = None,
     ) -> tuple[ModelReputation, ModelReputation]:
-        """Record a feedback event that touches *both* the coder and critic (roadmap #3).
+        """Record a feedback event that touches *both* the coder and critic.
 
         When the critic has rejected a coder output ``k`` times in a row
         (``verdict_rejected=True`` is passed from the k-th rejection), the
@@ -692,7 +563,7 @@ class Bus:
                 out.append(ModelReputation.model_validate_json(entry.value))
         return sorted(out, key=lambda r: r.model)
 
-    # -- T6.8: capacity profile per route --------------------------------------
+    # -- capacity profile per route --------------------------------------
     async def get_capacity(self, route: str) -> Profile | None:
         """Fetch the capacity profile for a ``node:model`` route; None if never recorded."""
         assert self.kv is not None
@@ -733,7 +604,7 @@ class Bus:
         await self.nc.publish(SUBJECT_MODEL_DECISION, envelope.model_dump_json().encode())
 
     async def publish_model_intent(self, intent: ModelIntent) -> None:
-        """Send a model-manager intent (Baustein 3, E9 T9.10).
+        """Send a model-manager intent.
 
         The orchestrator states *demand* (e.g. ENSURE), the ModelManager
         process — subscribing on ``mesh.model.intent`` — executes it against
@@ -768,7 +639,7 @@ class Bus:
         )
         await self.nc.publish(SUBJECT_SHUTDOWN, envelope.model_dump_json().encode())
 
-    # -- M9: capability grants (permission chain) --------------------------
+    # -- capability grants (permission chain) --------------------------
     async def ensure_grants(self) -> None:
         """Ensure the grant-ledger KV bucket exists."""
         assert self.js is not None
@@ -828,7 +699,7 @@ class Bus:
             out.append(GrantRecord.model_validate_json(entry.value))
         return out
 
-    # -- M7: revocation tombstones -------------------------------------------
+    # -- revocation tombstones -------------------------------------------
 
     async def ensure_revocations(self) -> None:
         """Ensure the revocation-tombstone KV bucket exists."""
@@ -988,7 +859,7 @@ class Bus:
             out.append(TaskObservation.model_validate_json(entry.value))
         return out
 
-    # -- M8: trust ledger --------------------------------------------------
+    # -- trust ledger --------------------------------------------------
     async def ensure_trust(self) -> None:
         """Ensure the trust-ledger KV bucket exists."""
         assert self.js is not None
@@ -1063,11 +934,11 @@ class Bus:
             out.append(TrustEntry.model_validate_json(entry.value))
         return out
 
-    # -- M10: queryable mesh ledger (hive tracker) -------------------------
+    # -- queryable mesh ledger (hive tracker) -------------------------
     async def read_ledger(self) -> dict:
         """Consolidated mesh state: registry + grants + trust + task states.
 
-        The "weak pheromone field" (plan §0.5, D5): any coordinating agent can
+        The "weak pheromone field": any coordinating agent can
         read this instead of exchanging ad-hoc state messages. Task entries are
         kept light (no plan/code/critique payloads).
         """
@@ -1160,14 +1031,14 @@ class Bus:
         role: str | None = None,
         node: str | None = None,
     ) -> TaskSnapshot | None:
-        """M11: CAS-claim a claimable RECEIVED task. Conflict => None.
+        """CAS-claim a claimable RECEIVED task. Conflict => None.
 
         Reads the raw KV entry (revision included), mutates only if the task
         is still unclaimed, then PUTs with last=revision. Two agents racing
         on the same task: exactly one update wins, the loser gets None.
 
-        Slice B: ``worker_id`` is instance-scoped (host~role~model~harness),
-        so ``node``/``role`` must be passed explicitly by the worker; legacy
+        ``worker_id`` is instance-scoped (host~role~model~harness), so
+        ``node``/``role`` must be passed explicitly by the worker; legacy
         callers that pass a ``node:role`` id still work (parse fallback).
         """
         assert self.kv is not None
@@ -1176,7 +1047,7 @@ class Bus:
         except (KeyError, NotFoundError):
             return None
         snapshot = TaskSnapshot.model_validate_json(entry.value)
-        # M14: an intermediate state may be claimable ONLY as a worker-driven
+        # an intermediate state may be claimable ONLY as a worker-driven
         # role handoff (next_role set); legacy tasks must be in RECEIVED.
         if (
             snapshot.state in TERMINAL_STATES
@@ -1185,16 +1056,16 @@ class Bus:
             or (snapshot.state is not TaskState.RECEIVED and not snapshot.next_role)
         ):
             return None
-        # M7: revocation gate — a claim from a revoked node is denied outright
+        # revocation gate — a claim from a revoked node is denied outright
         # (fail-closed, before any CAS write). In-flight tasks are untouched.
         node_id = node if node is not None else worker_id.partition(":")[0]
         if node_id and await self.revocation_of(node_id) is not None:
             log.warning("claim %s denied: node %s revoked", task_id, node_id)
             return None
-        # M14: worker-driven pipeline — only the next scheduled role may claim.
+        # worker-driven pipeline — only the next scheduled role may claim.
         if role is not None and snapshot.next_role and snapshot.next_role != role:
             return None
-        # T6: resource-aware claim — a task with needs is only claimable by a
+        # resource-aware claim — a task with needs is only claimable by a
         # node whose live roster entry satisfies them (fail-closed).
         # VRAM/model constraints apply to the executing (coder) claim only;
         # infrastructure roles (planner/critic) run fixed per-node models.
@@ -1214,7 +1085,7 @@ class Bus:
             )
         except Exception:  # noqa: BLE001 - CAS conflict: someone else was faster
             return None
-        # M8: submitter-signed attribution into the trust ledger — written at
+        # submitter-signed attribution into the trust ledger — written at
         # the moment the CAS claim wins, because the orchestrator referee loop
         # ticks every 5s and loses the race against a fast worker otherwise.
         # Only ids that hold a grant earn trust on claim. A self-asserted name
@@ -1235,7 +1106,7 @@ class Bus:
     async def release_claim(
         self, task_id: str, reason: str, role: Role | None = None
     ) -> TaskSnapshot | None:
-        """P5.1: release a dead claim and make the task claimable again.
+        """Release a dead claim and make the task claimable again.
 
         CAS on the KV revision: if the snapshot changed under us (a live
         worker advanced it, or another reaper won) the update is rejected and
@@ -1369,7 +1240,7 @@ class Bus:
         )
 
     async def pull_model_decisions(self, durable: str = "worker-model-decisions"):
-        """T7.5: subscribe to approve/reject decisions for model requests."""
+        """subscribe to approve/reject decisions for model requests."""
         assert self.js is not None
         return await self._pull(
             SUBJECT_MODEL_DECISION,
@@ -1422,7 +1293,7 @@ def SUBJECT_CMD_FOR(role: Role) -> str:
 
 
 async def emit_debate(bus: Bus, snapshot: TaskSnapshot, role: Role) -> None:
-    """T5: stream the coder/critic negotiation as readable events.
+    """stream the coder/critic negotiation as readable events.
 
     Emits `debate.code` (coder summary + files) or `debate.critique`
     (verdict + summary + top issues) and records them into the snapshot

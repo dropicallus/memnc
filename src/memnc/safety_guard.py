@@ -1,4 +1,4 @@
-"""Pre-act guard (roadmap E4 / T4.3): per-role tool allowlists + destructive cards.
+"""Pre-act guard: per-role tool allowlists + destructive cards.
 
 Two gates, both checked BEFORE a tool or shell command runs:
 

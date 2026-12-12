@@ -1,0 +1,10 @@
+{
+  "artifact_id": "fixture-001",
+  "prompt": "Summarize the mesh runtime in one sentence.",
+  "response": "The memnc mesh is a distributed runtime of workers, a bus, and a CLI that coordinate tasks on a message bus.",
+  "judge_scores": {
+    "judge_a": 0.82,
+    "judge_b": 0.74,
+    "judge_c": 0.69
+  }
+}

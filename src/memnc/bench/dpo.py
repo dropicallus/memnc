@@ -1,4 +1,4 @@
-"""DPO pair generator over bench runs (roadmap 15.3 item 6, Flow-DPO).
+"""DPO pair generator over bench runs.
 
 Evidence: Flow-DPO-style preference learning needs (chosen, rejected)
 solution pairs for the SAME task. The bench JSONL + deterministic checkers

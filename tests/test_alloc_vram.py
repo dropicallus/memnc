@@ -1,4 +1,4 @@
-"""T1.6: VRAM as a schedulable resource on the admission path (§15.4.6).
+"""VRAM as a schedulable resource on the admission path (§15.4.6).
 
 Admission reads the per-node VRAM budget, checks the task's estimated
 requirement against the free capacity (minus live reservations) before the

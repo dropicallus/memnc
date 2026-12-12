@@ -110,6 +110,9 @@ class TestNodeDenyList:
         assert text.count("deny: [") == 2
         assert text.count("'$KV.mesh_grants.>'") == 2
         assert text.count("'$KV.mesh_revocations.>'") == 2
+        assert text.count("'$JS.API.STREAM.CREATE.>'") == 2
+        assert text.count("'$JS.API.STREAM.UPDATE.>'") == 2
+        assert text.count("'$JS.API.STREAM.PURGE.>'") == 2
         assert text.count("'$JS.API.STREAM.DELETE.>'") == 2
 
     def test_orchestrator_has_no_deny_list(self, tmp_path: Path):

@@ -1,4 +1,4 @@
-"""T4.9: a clean worktree is only a failure when nothing can prove the step.
+"""a clean worktree is only a failure when nothing can prove the step.
 
 37 runs died as "worktree has no changes to commit (task produced nothing)"
 even when the earlier attempt had already merged the work. The rule now: a
@@ -99,7 +99,7 @@ def test_echo_without_acceptance_is_not_a_done(repo: Path) -> None:
     res = asyncio.run(Worker._run_in_worktree(fake, _output(("base.txt", "base\n")), 3))
 
     assert not res.ok
-    assert "no changes to commit" in res.error
+    assert "WORKTREE_NOTHING_COMMITTED" in res.error
     assert "no machine-checkable acceptance criteria" in res.error
 
 
@@ -116,17 +116,22 @@ def test_failing_acceptance_on_head_names_the_criteria(repo: Path) -> None:
     assert "ghost.txt missing" in res.error
 
 
-def test_real_diff_still_merges(repo: Path) -> None:
+def test_real_diff_is_committed_on_the_task_branch(repo: Path) -> None:
     fake = _worker(repo, repo.parent)
     res = asyncio.run(
         Worker._run_in_worktree(
-            fake, _output(("new.py", "x = 1\n")), 2, acceptance="file_exists new.py"
+            fake,
+            _output(("new.py", "x = 1\n")),
+            2,
+            acceptance="file_exists new.py",
+            task_id="noc0de01",
         )
     )
 
     assert res.ok, res.error
     assert res.no_change == ""
-    assert (repo / "new.py").read_text() == "x = 1\n"
+    assert _sh("git", "show", "mem-noc0de01:new.py", cwd=repo) == "x = 1"
+    assert not (repo / "new.py").exists()
 
 
 class _SilentHarness:

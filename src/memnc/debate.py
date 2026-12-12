@@ -1,4 +1,4 @@
-"""T3.13 wiring: turn a critique round into verifiable evidence facts.
+"""Turn a critique round into verifiable evidence facts.
 
 ``schema.should_stop``/``stop_trigger`` are the rule; this module produces their
 inputs from what a round actually *did*: which checks failed, which defect ids

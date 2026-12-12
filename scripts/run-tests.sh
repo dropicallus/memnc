@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# P4/Q1/Q2 Gate-Runner: shields the repo venv from a contaminated PYTHONPATH,
+# Gate runner: shields the repo venv from a contaminated PYTHONPATH,
 # then runs ruff + the full test suite with a coverage gate.
 #
 # Why: the retros flagged that a leaked PYTHONPATH/PYTHONHOME from the host
@@ -25,9 +25,9 @@ if [ ! -x "$PY" ]; then
     exit 3
 fi
 
-# Coverage gate (Q2): fail if below the threshold in pyproject [tool.coverage.run].
+# Coverage gate: fail if below the threshold in pyproject [tool.coverage.run].
 COV_FLAGS=(--cov=memnc --cov-report=term-missing:skip-covered --cov-branch)
-COV_FLAGS+=(-m "not integration")   # integration needs a live NATS; run those separately (Q3)
+COV_FLAGS+=(-m "not integration")   # integration needs a live NATS; run those separately
 
 echo "==> [1/2] ruff check src tests" 
 .venv/bin/ruff check src tests

@@ -67,6 +67,44 @@ writes into the shared mount and the step dies with
 `ship-gate #116: coder reported no artifacts`. `_run_harness` therefore builds
 the note after `WorktreeTask.open()`, with the checkout path.
 
+## Consolidation
+
+Finished `mem-<task8>` branches do not merge themselves. The consolidation
+step (roadmap T5.7) sits **after coder harvest / revision publish** — the
+worker pushes `mem-<task8>` and never merges — and **before the manual merge
+into `main`**: it turns the collected branches into one reviewed PR on
+upstream.
+
+Run it from the host with `scripts/mesh-consolidate.sh`:
+
+```bash
+scripts/mesh-consolidate.sh --dry-run        # preview the next batch
+scripts/mesh-consolidate.sh                  # collect all pending mem-* branches
+scripts/mesh-consolidate.sh mem-<task8> ...  # or name the branches explicitly
+```
+
+- **Batch.** The script collects finished per-task branches (oldest first,
+  cap `CONSOLIDATE_MAX`, default 8), skips anything already merged into
+  `main` or already landed (ledger `.worktrees/consolidation/landed.txt`),
+  and stacks them cherry-pick-style onto one branch
+  `consolidate/<YYYYMMDD>-...` created from `origin/main`. Single-flight:
+  a `flock` guard prevents a second run.
+- **Gate.** After each branch lands on the integration branch, `ruff`,
+  `ty` and `pytest -x -q` run in a throwaway worktree; a red gate parks the
+  branch and exits non-zero. On a conflict there is exactly **one**
+  coder-repair attempt (`REPAIR_CMD`); if it fails, the branch is parked
+  `BLOCKED` and the run exits non-zero — other branches are unaffected.
+- **One PR per batch.** The integration branch is pushed once and
+  `gh pr create` opens a single PR against upstream (`gh` missing → the
+  command prints base/head so the PR can be opened manually). The PR is
+  reviewed with the critic **keep/drop/split** decision; drops are reported,
+  never silently discarded. `main` stays branch-protected — only a human
+  merges.
+- **Shared truth stays NATS.** The object store remains the authority on
+  *what the code looked like* per task revision; consolidation is about the
+  git side (branches → one reviewed PR), and the shared `/workspace` mount is
+  treated read-only — all git surgery happens in the throwaway worktree.
+
 ## Rules
 
 - **One worktree per claim.** Never mount the same worktree into two coder

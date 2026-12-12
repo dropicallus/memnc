@@ -1,4 +1,4 @@
-"""T6.8 selection: choose_route is Thompson over proven routes plus a 5 % probation share."""
+"""Selection: choose_route is Thompson over proven routes plus a 5 % probation share."""
 
 import random
 

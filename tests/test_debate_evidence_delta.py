@@ -1,4 +1,4 @@
-"""T3.13: debates stop on evidence delta, never on agreement.
+"""debates stop on evidence delta, never on agreement.
 
 Acceptance cases for the pure stop rule in ``memnc.schema``
 (``should_stop`` / ``stop_trigger``):
@@ -31,7 +31,7 @@ def _snap() -> TaskSnapshot:
 
 
 def _run_debate(deltas, cap: int = 0, budget: int = 10, snap=None) -> TaskSnapshot:
-    """Drive the T3.13 loop over per-round deltas until it stops.
+    """Drive the debate loop over per-round deltas until it stops.
 
     ``deltas`` is one EvidenceDelta per round. The counter ``rounds`` is the
     number of consecutive fruitless rounds since the last new evidence, and

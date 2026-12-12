@@ -1,4 +1,4 @@
-"""T6.8 wiring: step results feed the capacity profile; routing reads it (plan §6.5).
+"""Wiring: step results feed the capacity profile; routing reads it.
 
 Every test runs with capacity_routing off unless it says otherwise, so the
 default path stays the behaviour the rest of the suite already pins.

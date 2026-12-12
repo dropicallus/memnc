@@ -1,7 +1,7 @@
-"""T1: Telegram observer (plan §14.6).
+"""Telegram observer.
 
 Mirrors mesh ledger activity into Telegram and answers read-only commands,
-plus the single gated write path for T7.5 model requests: /mreqs lists them,
+plus the single gated write path for model requests: /mreqs lists them,
 /approve and /reject decide one and publish the decision on
 mesh.model.decision. Nothing else writes. Authorization is a static
 allow-list of chat ids (TELEGRAM_ALLOW, comma-separated); anything else is
@@ -31,7 +31,7 @@ import httpx
 from nats.aio.msg import Msg
 
 from .bus import Bus
-from .config import Settings
+from .config import Settings, secret_text
 from .observations import TaskObservation  # noqa: F401  (format_status typing)
 from .schema import (
     SUBJECT_EVENTS,
@@ -329,14 +329,14 @@ def format_task(snapshot_dict: dict[str, Any]) -> str:
 
 
 def format_trace(snapshot_dict: dict[str, Any], max_entries: int = 25) -> str:
-    """T5: replay the coder/critic debate from the snapshot history."""
+    """replay the coder/critic debate from the snapshot history."""
     tid = str(snapshot_dict.get("task_id", "?"))[:12]
     state = snapshot_dict.get("state", "?")
     lines = [f"#trace {tid} ({state}, rev{snapshot_dict.get('revisions', 0)})"]
     title = (snapshot_dict.get("task") or "").strip().splitlines()[0][:60]
     if title:
         lines.append(f"task: {title}")
-    # T4 (model-routing-visible): which node:model ran each role step.
+    # Model-routing-visible: which node:model ran each role step.
     for role_name, target in (snapshot_dict.get("route") or {}).items():
         lines.append(f"route {role_name}: {target}")
     entries = snapshot_dict.get("history") or []
@@ -561,7 +561,7 @@ def _task_argument(cmd: str, parts: list[str]) -> tuple[str, str]:
 
 class TelegramObserver:
     """NATS events -> Telegram; read commands plus the ONE gated write path
-    (approve/reject on model requests, plan §14.7)."""
+    (approve/reject on model requests)."""
 
     def __init__(self, settings: Settings, bot: BotAPI):
         self.settings = settings
@@ -913,7 +913,7 @@ class TelegramObserver:
         return True
 
     async def _cmd_mrep(self, chat: str, parts: list[str], cmd: str) -> bool:
-        # T7: model reputation (critic verdict streaks, retirements).
+        # model reputation (critic verdict streaks, retirements).
         reps = await self.bus.list_reputation()
         if not reps:
             await self.bot.send_message(chat, "no reputation entries")
@@ -935,7 +935,7 @@ class TelegramObserver:
         return True
 
     async def _cmd_gate(self, chat: str, parts: list[str], cmd: str) -> bool:
-        # T3 task approval gate (distinct from T7.5 /approve model requests)
+        # Task approval gate (distinct from /approve model requests)
         if len(parts) < 3 or parts[1] not in ("approve", "reject"):
             return False
         tid = await self._resolve_task(chat, parts[2])
@@ -996,7 +996,7 @@ class TelegramObserver:
         "stop": _cmd_stop_worker,
     }
 
-    # -- T2: human intervention — Telegram is an M11b API client --------------
+    # -- human intervention — Telegram is an M11b API client --------------
     async def _resolve_task(self, chat: str, prefix: str) -> str:
         """Resolve a task-id prefix; reply in-chat when it does not resolve.
 
@@ -1125,7 +1125,7 @@ class TelegramObserver:
         except Exception as exc:  # noqa: BLE001
             await self.bot.send_message(chat, f"answer failed: {exc}")
 
-    # -- T7.5: minimal model-request write path -----------------------------
+    # -- minimal model-request write path -----------------------------
     async def _decide(self, chat: str, action: str, request_id: str) -> None:
         """The ONLY write path: approve/reject on a model request."""
         status = "approved" if action == "approve" else "rejected"
@@ -1142,7 +1142,7 @@ class TelegramObserver:
         if request.status != "pending":
             await self.bot.send_message(chat, f"{request.request_id} already {request.status}")
             return
-        # T7: an approved pull is refused when the model is not whitelisted.
+        # an approved pull is refused when the model is not whitelisted.
         if (
             status == "approved"
             and request.action == "pull"
@@ -1311,7 +1311,7 @@ class BotAPI:
         await self._client.aclose()
 
 
-# Second approval surface (Roadmap E8): tools registered from the hermes-mesh
+# Second approval surface : tools registered from the hermes-mesh
 # plugin when HERMES_APPROVAL_ENABLED is set. Empty while the flag is off.
 HERMES_APPROVAL_TOOLS: dict[str, Any] = {}
 
@@ -1385,9 +1385,10 @@ async def amain() -> int:
     # httpx logs every request URL at INFO, and the Bot API URL carries the token.
     for name in ("httpx", "httpcore"):
         logging.getLogger(name).setLevel(logging.WARNING)
-    if not settings.telegram_bot_token:
+    token = secret_text(settings.telegram_bot_token)
+    if not token:
         raise SystemExit("TELEGRAM_BOT_TOKEN not set")
-    bot = BotAPI(settings.telegram_bot_token, settings.telegram_poll_s)
+    bot = BotAPI(token, settings.telegram_poll_s)
     observer = TelegramObserver(settings, bot)
     try:
         await observer.run()

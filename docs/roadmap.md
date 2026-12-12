@@ -35,15 +35,13 @@ Generated from the Part I tables by `scripts/board.py`. Edit the rows, not this 
 | T11.7 | VRAM reservation released when the task is terminal | WORKING |
 | T11.20 | Live verification of #47 on both nodes (T11.1–T11.7) and the history rewrite (owner for... | SUBMITTED |
 
-### P1 — next (16)
+### P1 — next (14)
 
 | ID | Task | State |
 |---|---|---|
 | T1.7 | Complexity hotspots: split the largest functions so each change is testable. Done: fsm.... | WORKING |
 | T4.2 | Mid-turn suspension: AWAITING_HUMAN + continuation cursor | SUBMITTED |
-| T5.7 | Consolidation step: finished worktree runs become one reviewed PR on upstream | SUBMITTED |
 | T6.7 | Capacity profile per node:model: candidate probation (20 tasks), Wilson-bound promotion... | WORKING |
-| T6.8 | Roster and budgets read the profile: Thompson selection over proven routes, 5 % candida... | SUBMITTED |
 | T6.9 | Score panel: independent blind judges, log-odds pooling, ledger weights | SUBMITTED |
 | T11.12 | Token-mode branch removed from compose (NATS_CONF:? only) — plan §21.4 item 1 | SUBMITTED |
 | T11.13 | NATS bind address: plan §21.2 says loopback by default, compose publishes 4222 and 6222... | WORKING |
@@ -56,15 +54,13 @@ Generated from the Part I tables by `scripts/board.py`. Edit the rows, not this 
 | T11.26 | Cross-vendor agent handoff through an A2A v1.0 gateway at the edge. A2A is hosted by th... | SUBMITTED |
 | T11.27 | Observability follows the OpenTelemetry GenAI semantic conventions (agent spans, token ... | SUBMITTED |
 
-### P2 — later (11)
+### P2 — later (9)
 
 | ID | Task | State |
 |---|---|---|
 | T3.14 | Ablation: arm V vs judge panel vs debate on one task set | SUBMITTED |
 | T9.6 | LAN model sharing and demand planning | SUBMITTED |
-| T9.7 | Model-management twin: health announce and capability matrix (MM1) | WORKING |
 | T9.8 | Twin collected by the orchestrator; mesh.resources.view request/reply endpoint (MM2) | WORKING |
-| T9.9 | Planner allocation as structured output, executed by the orchestrator (MM3) | WORKING |
 | T9.10 | Serving and control adapters: llauncher, Ollama, docker, llama-server (MM4, memnc.control) | WORKING |
 | T10.2 | Distribution and deployment | SUBMITTED |
 | T11.14 | Image pins by digest (nats, python) and pip-audit / trivy in CI — plan §21.4 item 2 | SUBMITTED |
@@ -97,9 +93,9 @@ None.
 | T10.4 | AutoSwarm outlook (heterogeneous harnesses under one roof) | DEFERRED |
 | T11.16 | Per-task subject isolation (NATS accounts) — plan §21.4 item 4 | DEFERRED |
 
-### Completed (53)
+### Completed (57)
 
-T1.1, T1.2, T1.3, T1.5, T1.6, T2.1, T2.2, T2.3, T2.4, T2.5, T2.6, T3.1, T3.2, T3.3, T3.4, T3.5, T3.6, T3.7, T3.13, T3.9, T4.1, T4.3, T4.4, T4.5, T4.6, T4.8, T5.2, T6.1, T7.1, T7.3, T8.1, T8.2, T8.3, T8.4, T8.5, T8.6, T8.7, T8.8, T8.9, T9.1, T9.2, T9.3, T9.4, T9.5, T10.1, T10.3, T10.6, T10.7, T11.8, T11.9, T11.10, T11.11, T11.28
+T1.1, T1.2, T1.3, T1.5, T1.6, T2.1, T2.2, T2.3, T2.4, T2.5, T2.6, T3.1, T3.2, T3.3, T3.4, T3.5, T3.6, T3.7, T3.13, T3.9, T4.1, T4.3, T4.4, T4.5, T4.6, T4.8, T5.2, T5.7, T6.1, T6.8, T7.1, T7.3, T8.1, T8.2, T8.3, T8.4, T8.5, T8.6, T8.7, T8.8, T8.9, T9.1, T9.2, T9.3, T9.4, T9.5, T9.7, T9.9, T10.1, T10.3, T10.6, T10.7, T11.8, T11.9, T11.10, T11.11, T11.28
 
 ### Canceled (2)
 
@@ -232,7 +228,7 @@ Issue #36, on the existing planner→coder→critic pools. No new roles.
 | T5.4 | Synthesis prompt: classify children, reimplement `Δ_int` | ⏸ | P6.4 · deferred, roadmap §22 |
 | T5.5 | Per-generation observability, `/approve_promote` before hot-reload | ⏸ | P6.5 · deferred, roadmap §22 |
 | T5.6 | First real run: 10 generations, width 7, idle window | ⏸ | P6.6 · deferred, roadmap §22 |
-| T5.7 | Consolidation step: finished worktree runs become one reviewed PR on upstream | ☐ | **P1** · single-flight rebase onto `origin/main`, one coder conflict repair, `ruff`/`ty`/`pytest`, critic keep/drop/split, one PR per batch; `main` stays branch-protected. Design: log 2026-12-10 |
+| T5.7 | Consolidation step: finished worktree runs become one reviewed PR on upstream | ✅ | **P1** · single-flight rebase onto `origin/main`, one coder conflict repair, `ruff`/`ty`/`pytest`, critic keep/drop/split, one PR per batch; `main` stays branch-protected. Implemented as `scripts/mesh-consolidate.sh`; design + implementation notes: log 2026-12-10, 2026-12-12. Usage: docs/mesh-worktrees.md §Consolidation |
 
 ## E6 Routing and learning
 
@@ -248,7 +244,7 @@ once the ledger holds enough tasks to train on.
 | T6.5 | Probes: `THEORIZE → PROBE → VERIFY`, `<2 s`, no side effects | ⏸ | P7.4 · deferred, roadmap §22 |
 | T6.6 | Role LoRAs: trajectory export, training, Fisher-Merge, pinning | ⏸ | P7.5 · deferred, roadmap §22 |
 | T6.7 | Capacity profile per node:model: candidate probation (20 tasks), Wilson-bound promotion, half-life decay | 🟡 | **P1** · plan §6.5; `capacity.py` and 7 tests; not yet read by the roster (T6.8) |
-| T6.8 | Roster and budgets read the profile: Thompson selection over proven routes, 5 % candidate share, per-route step and timeout budgets; per-role budgets become the prior | ☐ | **P1** · plan §6.5 and §6.4; replaces the unwired `adaptive.py` learner |
+| T6.8 | Roster and budgets read the profile: Thompson selection over proven routes, 5 % candidate share, per-route step and timeout budgets; per-role budgets become the prior | ✅ | **P1** · plan §6.5 and §6.4; roster/budgets read the capacity profile with Thompson selection, 5 % candidate share, per-route budgets; replaces the unwired `adaptive.py` learner |
 | T6.9 | Score panel: independent blind judges, log-odds pooling, ledger weights | ☐ | **P1** · the judge panel replaces the critic as quality gate; T4.4 stays the risk gate. 2–3 judges score the same artifact blind and return strict JSON (per-criterion scores plus defect list, no prose), pooled as log-odds; weights come from each model's verified ledger hit rate with half-life decay (reuse T6.7 math), never self-reported confidence. Flag `judge.panel` default off. Acceptance: unit tests for pooling, decay and the one-judge fallback; a run over 3 stored artifacts; no credits and no QV (rejected 2026-12-11: it aggregates preference intensity, not correctness). Do not start before T3.12 lands. Log: 2026-12-11 |
 
 ## E7 Model intelligence
@@ -291,9 +287,9 @@ Per-node llauncher, monitors, the model index.
 | T9.4 | Model/server index (host file, not in the repo) | ✅ | **P2** · created; node-c entry [x] done (2026-12-11; mesh task `1a212916ac96…`) |
 | T9.5 | node-c: update to HEAD + Inkling-2-Mini iGPU evaluation | ✅ | **P2** · done via mesh tasks `1a212915d13e…`, `1a2129169b3b…`, `1a2662b83db612fb47c891e` (step s4); evidence in docs/log/roadmap-log.md |
 | T9.6 | LAN model sharing and demand planning | ☐ | **P2** · §14.7 |
-| T9.7 | Model-management twin: health announce and capability matrix (MM1) | 🟡 | **P2** · `mesh.node.health` is published by workers; the full matrix fields are partial (docs/model-management.md) |
+| T9.7 | Model-management twin: health announce and capability matrix (MM1) | ✅ | **P2** · COMPLETED: MM1 closed — `mesh.node.health` now carries the full capability matrix fields; MM2–MM5 remain open (docs/model-management.md) |
 | T9.8 | Twin collected by the orchestrator; `mesh.resources.view` request/reply endpoint (MM2) | 🟡 | **P2** · collection is built (`_on_health`); the endpoint does not exist |
-| T9.9 | Planner allocation as structured output, executed by the orchestrator (MM3) | 🟡 | **P2** · allocation path and alloc gate exist; planners have no view permission, so the planner cannot read the twin |
+| T9.9 | Planner allocation as structured output, executed by the orchestrator (MM3) | ✅ | **P2** · planner view permission on the model-management twin granted; structured allocation output parsed and executed by the orchestrator |
 | T9.10 | Serving and control adapters: llauncher, Ollama, docker, llama-server (MM4, `memnc.control`) | 🟡 | **P2** · adapters and tests exist; not verified on the fleet; drain intents are in the code |
 | T9.11 | Cost model from measured load times (MM5) | ⏸ | not built · deferred, roadmap §22 |
 

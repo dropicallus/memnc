@@ -1,4 +1,4 @@
-"""P5.1 lease by liveness: release_claim CAS + orchestrator reaper triggers."""
+"""Lease by liveness: release_claim CAS + orchestrator reaper triggers."""
 
 from __future__ import annotations
 
@@ -220,7 +220,7 @@ def test_reaper_falls_back_to_ttl_for_a_never_seen_worker():
 
 # -- stream coverage for the requeue subject ---------------------------------
 def test_stream_subjects_cover_the_requeue_subject():
-    """A requeue publish must land in the stream, not bounce (P5.1)."""
+    """A requeue publish must land in the stream, not bounce."""
     assert "mesh.task.*.requeue" in Bus.STREAM_SUBJECTS
     # the submit channel stays a plain request/reply subject
     assert not any(s.startswith("mesh.task.submit") for s in Bus.STREAM_SUBJECTS)

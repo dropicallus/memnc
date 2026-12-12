@@ -1,4 +1,4 @@
-"""Learning timeouts and tool-step budgets (roadmap #1).
+"""Learning timeouts and tool-step budgets.
 
 Instead of the fixed ``planner_timeout_s=180`` / ``planner_max_tool_steps=3``
 config constants, the mesh *learns* a per-role budget from observed outcome

@@ -1,4 +1,4 @@
-"""T1: digital-twin wire schema (NodeHealth et al.) + config constants.
+"""digital-twin wire schema (NodeHealth et al.) + config constants.
 
 The model_manager publishes NodeHealth on mesh.node.health; the orchestrator
 aggregates it into the MODEL_MATRIX KV (T3). Allocation (T5) speaks

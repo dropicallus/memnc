@@ -5,8 +5,16 @@ mapping logic plus a fake adapter for registry behaviour. Live end-to-end
 checks are the manual smoke test (`meshctl backend list`).
 """
 
+import subprocess
+
 from memnc.control import collect, find_control
-from memnc.control.base import CLOUD, HEALTH_OK, RUNNING, Service
+from memnc.control.base import (
+    CLOUD,
+    HEALTH_OK,
+    RUNNING,
+    ActionResult,
+    Service,
+)
 from memnc.control.docker import DockerControl, _endpoint, _parse_labels
 from memnc.control.llamacpp import parse_cmdline, unit_from_cgroup
 from memnc.control.llauncher import LlauncherControl
@@ -216,3 +224,282 @@ def test_discovery_matches_only_processes_whose_argv0_is_the_server(tmp_path):
     ctl = LlamaCppControl(proc_root=str(tmp_path))
     matched = [pid for pid in sorted(ctl._pids()) if ctl._matches(ctl._cmdline(pid))]
     assert matched == [100]
+
+
+# -- drain intents --------------------------------------------------
+#
+# Drain must reach the backend as a *stop*: no launch, no restart, no
+# recreation. Every adapter routes drain through its stop/drain surface; the
+# subprocess and kill boundaries are faked here so nothing real is started.
+
+
+def _fake_proc(args, returncode=0, stdout="", stderr=""):
+    return subprocess.CompletedProcess(list(args), returncode, stdout, stderr)
+
+
+def test_drain_llauncher_routes_to_stop_not_start_or_restart(monkeypatch):
+    calls: list[tuple] = []
+
+    def fake_run(self, *args, timeout=None):
+        calls.append(args)
+        return _fake_proc(args, stdout="stopped swift")
+
+    monkeypatch.setattr(LlauncherControl, "_run", fake_run)
+    result = LlauncherControl().stop("swift")
+    assert result.ok is True
+    assert result.action == "stop"
+    assert calls == [("backend", "stop", "swift")]
+
+
+def test_drain_docker_routes_to_stop_not_start_or_restart(monkeypatch):
+    calls: list[tuple] = []
+
+    def fake_run(self, *args, timeout=None):
+        calls.append(args)
+        return _fake_proc(args)
+
+    monkeypatch.setattr(DockerControl, "_run", fake_run)
+    result = DockerControl().stop("ollama_power")
+    assert result.ok is True
+    assert result.action == "stop"
+    assert calls == [("stop", "ollama_power")]
+
+
+class _RecordingDelegate:
+    """Records every lifecycle verb so a drain test can prove what was *not* called."""
+
+    name = "recorder"
+
+    def __init__(self, endpoint: str = "127.0.0.1:11434"):
+        self.calls: list[tuple] = []
+        self._endpoint = endpoint
+
+    def services(self):
+        return [
+            Service(
+                backend="llauncher", name="ollama", endpoint=self._endpoint, state=RUNNING
+            )
+        ]
+
+    def start(self, name):
+        self.calls.append(("start", name))
+        return ActionResult(True, "start", self.name, name)
+
+    def stop(self, name):
+        self.calls.append(("stop", name))
+        return ActionResult(True, "stop", self.name, name)
+
+    def restart(self, name):
+        self.calls.append(("restart", name))
+        return ActionResult(True, "restart", self.name, name)
+
+    def logs(self, name, lines=100):
+        return ""
+
+
+def test_drain_ollama_delegates_stop_and_never_starts_or_restarts():
+    delegate = _RecordingDelegate()
+    adapter = OllamaControl(delegate=delegate)
+    result = adapter.stop("ollama")  # the drain surface: stop, nothing else
+    assert result.ok is True
+    assert result.action == "stop"
+    assert delegate.calls == [("stop", "ollama")]
+
+
+def test_drain_ollama_without_delegate_falls_back_to_systemctl(monkeypatch):
+    calls: list[tuple] = []
+
+    def fake_run(cmd, **kwargs):
+        calls.append(tuple(cmd))
+        return _fake_proc(cmd)
+
+    monkeypatch.setattr(subprocess, "run", fake_run)
+    result = OllamaControl().stop("ollama")
+    assert result.ok is True
+    assert result.action == "stop"
+    assert calls == [("systemctl", "--user", "stop", "ollama.service")]
+
+
+def test_drain_llamacpp_stops_unit_without_start_or_restart(monkeypatch):
+    from memnc.control.llamacpp import LlamaCppControl
+
+    calls: list[tuple] = []
+    svc = Service(
+        backend="llamacpp", name="swift", state=RUNNING, service="swift.service"
+    )
+    monkeypatch.setattr(LlamaCppControl, "services", lambda self: [svc])
+
+    def fake_systemctl(self, *args: str):
+        calls.append(args)
+        return _fake_proc(["systemctl", "--user", *args])
+
+    monkeypatch.setattr(LlamaCppControl, "_systemctl", fake_systemctl)
+    result = LlamaCppControl().stop("swift")  # the drain surface: stop, nothing else
+    assert result.ok is True
+    assert result.action == "stop"
+    assert calls == [("stop", "swift.service")]
+
+
+# -- drain intent via the model manager ------------------------------
+#
+# ModelIntentOp.DRAIN (schema) reaches ModelManager.handle_intent, which must
+# drain by stopping every running server — never by launching, restarting or
+# recreating a backend. Every backend here is a fake; nothing real runs.
+
+
+def _drain_registry():
+    """llauncher list_models shape: two running, one stopped."""
+    return {
+        "models": [
+            {
+                "identification": {"name": "coder-7b"},
+                "status": {"state": "running", "port": 8097},
+            },
+            {
+                "identification": {"name": "critic-3b"},
+                "status": {"state": "running", "port": 8098},
+            },
+            {
+                "identification": {"name": "idle-1b"},
+                "status": {"state": "stopped"},
+            },
+        ]
+    }
+
+
+class _RecordingMCP:
+    """Records every llauncher tool call so a drain test can prove which
+    verbs were *not* issued (start_server / restart_server)."""
+
+    def __init__(self, models):
+        self.calls: list[tuple[str, dict]] = []
+        self._models = models
+
+    def call(self, name, arguments=None):
+        self.calls.append((name, arguments or {}))
+        if name == "list_models":
+            return self._models
+        return {"ok": True}
+
+    def close(self):
+        pass
+
+
+def test_drain_intent_stops_every_running_model_without_launch():
+    from memnc.model_manager import ModelManager
+    from memnc.schema import ModelIntentOp
+
+    manager = ModelManager(node="node-a", base_url="http://x")
+    mcp = _RecordingMCP(_drain_registry())
+    result = manager.handle_intent(ModelIntentOp.DRAIN, mcp=mcp)
+
+    assert result["ok"] is True
+    assert sorted(result["stopped_ports"]) == [8097, 8098]
+    stopped = [a["port"] for n, a in mcp.calls if n == "stop_server"]
+    assert sorted(stopped) == [8097, 8098]
+    # a drain must never launch, restart or recreate anything
+    assert not any(
+        n in ("start_server", "restart_server", "validate_models")
+        for n, _ in mcp.calls
+    )
+
+
+def test_drain_intent_with_nothing_running_is_a_noop():
+    from memnc.model_manager import ModelManager
+    from memnc.schema import ModelIntentOp
+
+    manager = ModelManager(node="node-a", base_url="http://x")
+    mcp = _RecordingMCP({"models": []})
+    result = manager.handle_intent(ModelIntentOp.DRAIN, mcp=mcp)
+
+    assert result["ok"] is True
+    assert result["stopped_ports"] == []
+    assert not any(n == "stop_server" for n, _ in mcp.calls)
+    assert not any(n == "start_server" for n, _ in mcp.calls)
+
+
+async def test_drain_intent_via_listener_stops_without_recreating():
+    """A mesh.model.intent carrying DRAIN drains through the listener and
+    the manager: backends are stopped, never recreated (fake bus + fake MCP)."""
+    from memnc.model_manager import IntentListener, ModelManager
+    from memnc.schema import Envelope, Kind, ModelIntent, ModelIntentOp
+
+    manager = ModelManager(node="node-a", base_url="http://x")
+    mcp = _RecordingMCP(_drain_registry())
+    handlers: dict[str, object] = {}
+
+    class _FakeSub:
+        async def unsubscribe(self):
+            pass
+
+    class _FakeNats:
+        async def subscribe(self, subject, cb=None, **k):
+            handlers[subject] = cb
+            return _FakeSub()
+
+    class _FakeBus:
+        nc = _FakeNats()
+
+    listener = IntentListener(manager=manager, mcp=mcp, bus=_FakeBus(), node="node-a")
+    await listener.subscribe()
+    assert listener.subscribed is True
+
+    intent = ModelIntent(op=ModelIntentOp.DRAIN, node="node-a")
+    envelope = Envelope(
+        task_id="model", trace_id="tr", kind=Kind.COMMAND, node=intent.node,
+        payload={"intent": intent.model_dump()},
+    )
+    msg = type("_M", (), {"data": envelope.model_dump_json().encode(),
+                          "subject": "mesh.model.intent"})()
+    await handlers["mesh.model.intent"](msg)
+
+    stopped = sorted(a["port"] for n, a in mcp.calls if n == "stop_server")
+    assert stopped == [8097, 8098]
+    assert not any(
+        n in ("start_server", "restart_server") for n, _ in mcp.calls
+    )
+
+
+class _VerbatimAdapter:
+    """Minimal adapter that records every lifecycle verb verbatim."""
+
+    name = "verbatim"
+
+    def __init__(self, services):
+        self._services = services
+        self.calls: list[tuple] = []
+
+    def services(self):
+        return list(self._services)
+
+    def start(self, name):
+        self.calls.append(("start", name))
+        return ActionResult(True, "start", self.name, name)
+
+    def stop(self, name):
+        self.calls.append(("stop", name))
+        return ActionResult(True, "stop", self.name, name)
+
+    def restart(self, name):
+        self.calls.append(("restart", name))
+        return ActionResult(True, "restart", self.name, name)
+
+    def logs(self, name, lines=100):
+        return ""
+
+
+def test_drain_routes_through_owning_adapter_stop_surface():
+    """find_control locates the owning adapter; a drain of that backend goes
+    through its stop() surface only — no start/restart while draining."""
+    svc = Service(
+        backend="llauncher", name="swift", endpoint="127.0.0.1:8097", state=RUNNING
+    )
+    adapter = _VerbatimAdapter([svc])
+    found = find_control("swift", [adapter])
+    assert found is not None
+    owner, service = found
+    assert owner is adapter
+    result = owner.stop(service.name)
+    assert result.ok is True
+    assert adapter.calls == [("stop", "swift")]
+    assert not any(verb in ("start", "restart") for verb, _ in adapter.calls)

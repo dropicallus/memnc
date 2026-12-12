@@ -1,4 +1,4 @@
-"""LAN model sharing: advertise and discover locally served models (plan §14.7, task T9.6).
+"""LAN model sharing: advertise and discover locally served models.
 
 Nodes on the same LAN publish a JSON manifest describing which models they
 serve and fetch the manifests of their configured peers. The result is an

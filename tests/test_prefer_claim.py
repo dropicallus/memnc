@@ -1,4 +1,4 @@
-"""Weak->strong routing on the M14 claim path (prefer_node binding).
+"""Weak->strong routing on the claim path (prefer_node binding).
 
 Slice 14.15.6: the claim loop must (a) never let a non-preferred node claim
 a snapshot that carries prefer_node, and (b) let the preferred node claim

@@ -1,4 +1,4 @@
-"""T5.2 wiring: worker._run_in_worktree writes artifacts into a git worktree
+"""Wiring: worker._run_in_worktree writes artifacts into a git worktree
 and only reports DONE once the task commit is reachable from repo HEAD."""
 
 from __future__ import annotations
@@ -48,7 +48,9 @@ class _Out:
         return {"files": self.files}
 
 
-def _run_in_worktree(repo: Path, files: list[dict]) -> ResultPayload:
+def _run_in_worktree(
+    repo: Path, files: list[dict], task_id: str | None = None
+) -> ResultPayload:
     """Call the worker's sandbox path without a live backend."""
     fake = SimpleNamespace(
         settings=SimpleNamespace(
@@ -57,20 +59,22 @@ def _run_in_worktree(repo: Path, files: list[dict]) -> ResultPayload:
     )
     async def _go() -> ResultPayload:
         return await Worker._run_in_worktree(  # type: ignore[arg-type]
-            fake, _Out(files), tool_steps=3
+            fake, _Out(files), tool_steps=3, task_id=task_id
         )
 
     return asyncio.run(_go())
 
 
-def test_commit_lands_reachable_on_main(repo: Path) -> None:
-    res = _run_in_worktree(repo, [{"path": "src/new.py", "content": "x = 1\n"}])
+def test_commit_lands_on_the_task_branch(repo: Path) -> None:
+    res = _run_in_worktree(
+        repo, [{"path": "src/new.py", "content": "x = 1\n"}], task_id="wiring01"
+    )
     assert res.ok, res.error
-    # The artifact must be tracked, not just written to a stray dir.
-    assert _sh("git", "ls-files", "src/new.py", cwd=repo) == "src/new.py"
-    # And the merge-back commit is reachable from HEAD (the DONE gate).
-    _sh("git", "merge-base", "--is-ancestor", "HEAD", "HEAD", cwd=repo)
-    # merge-back produced a commit; worktree branch cleaned up.
+    # The work is a commit on the task branch, not on the shared checkout.
+    assert _sh("git", "show", "mem-wiring01:src/new.py", cwd=repo) == "x = 1"
+    assert not (repo / "src" / "new.py").exists()
+    assert _sh("git", "log", "-1", "--format=%s", "main", cwd=repo) == "base"
+    # No sandbox directory is left behind.
     assert "mtree-" not in _sh("git", "worktree", "list", cwd=repo)
 
 

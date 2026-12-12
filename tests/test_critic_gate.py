@@ -1,4 +1,4 @@
-"""T4.4: blinded critic JSON gate — repair retry, blinding, duplicate-diff escalation."""
+"""blinded critic JSON gate — repair retry, blinding, duplicate-diff escalation."""
 
 from __future__ import annotations
 

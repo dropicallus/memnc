@@ -3,10 +3,17 @@
 from __future__ import annotations
 
 import os
+import sys
+from pathlib import Path
 
-import pytest
+# Exercise the working tree, not a build-time installed copy of the package.
+_SRC = str(Path(__file__).resolve().parent.parent / "src")
+if _SRC not in sys.path:
+    sys.path.insert(0, _SRC)
 
-from memnc.config import Settings, get_settings
+import pytest  # noqa: E402  (sys.path is set up above, before the package import)
+
+from memnc.config import Settings, get_settings  # noqa: E402
 
 PINNED_NODE_NAME = "test-node"
 

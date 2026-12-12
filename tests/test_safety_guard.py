@@ -1,4 +1,4 @@
-"""T4.3 pre-act guard: per-role allowlists, destructive classifier, cards."""
+"""Pre-act guard: per-role allowlists, destructive classifier, cards."""
 
 import json
 

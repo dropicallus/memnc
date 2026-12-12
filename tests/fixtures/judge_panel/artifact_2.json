@@ -1,0 +1,10 @@
+{
+  "artifact_id": "fixture-002",
+  "prompt": "List two quality gates this repository enforces.",
+  "response": "CI runs ruff and pytest over src and tests, and a gitleaks scan runs over the git history.",
+  "judge_scores": {
+    "judge_a": 0.91,
+    "judge_b": 0.88,
+    "judge_c": 0.55
+  }
+}

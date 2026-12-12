@@ -1,4 +1,4 @@
-"""T6: node roster — pure-logic tests (satisfies predicate + entry merge)."""
+"""node roster — pure-logic tests (satisfies predicate + entry merge)."""
 
 from __future__ import annotations
 

@@ -3,7 +3,7 @@
 Pure computation over deposited observations: which model pairs served
 together, how often, with what success ratio and revision cost. No
 routing decisions derive from these numbers yet -- measure first, act
-later (plan 14.13 rule of thumb).
+later.
 """
 
 from __future__ import annotations

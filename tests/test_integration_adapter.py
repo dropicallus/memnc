@@ -1,4 +1,4 @@
-"""Integration test for AgentAdapter (M7)."""
+"""Integration test for AgentAdapter."""
 
 from __future__ import annotations
 

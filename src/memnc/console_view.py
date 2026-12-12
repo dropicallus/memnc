@@ -1,4 +1,4 @@
-"""E8 / roadmap §14.10 — view models for the live console.
+"""View models for the live console.
 
 Pure functions over the same dicts the mesh API already returns
 (``task.list`` / ``node.list`` / ``task.detail``). No I/O, no NATS, so the
@@ -24,7 +24,7 @@ from datetime import UTC, datetime
 from typing import Any
 
 # Parked work is the operator's job: surface it immediately, escalate after
-# this many seconds (roadmap §14.10: "park > 10 min -> Telegram DM").
+# this many seconds.
 PARK_ALERT_AFTER_S = 600
 # A node re-announces itself every few seconds; three minutes of silence is a
 # real signal, not jitter.

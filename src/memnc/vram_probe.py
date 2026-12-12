@@ -1,4 +1,4 @@
-"""T2: VRAM live-probe — real free/total VRAM per node, never registry JSON.
+"""VRAM live-probe — real free/total VRAM per node, never registry JSON.
 
 Order of preference (all-AMD fleet):
 1. sysfs /sys/class/drm/cardN/device/mem_info_vram_{used,total} (works on
@@ -14,6 +14,8 @@ from __future__ import annotations
 import json
 import subprocess  # noqa: S404 - fixed-argv fallback probes only
 from pathlib import Path
+
+from .units import MIB
 
 SYSFS_DRM = Path("/sys/class/drm")
 VRAM_TOTAL_FILE = "mem_info_vram_total"
@@ -62,8 +64,8 @@ def _probe_amdgpu_top() -> tuple[int, int] | None:
         if u is None or t is None:
             continue
         seen = True
-        used += int(u) * 2**20  # MiB -> bytes
-        total += int(t) * 2**20
+        used += int(u) * MIB  # MiB -> bytes
+        total += int(t) * MIB
     return (used, total) if seen else None
 
 
@@ -142,7 +144,7 @@ def _probe_gpus_amdgpu_top() -> list[tuple[int, int]]:
         u, t = vram.get("vram_used"), vram.get("total_vram")
         if u is None or t is None:
             continue
-        result.append((int(u) * 2**20, int(t) * 2**20))  # MiB -> bytes
+        result.append((int(u) * MIB, int(t) * MIB))  # MiB -> bytes
     return result
 
 
@@ -173,7 +175,7 @@ def vram_summary(
     sysfs_used: float = 0.0, sysfs_total: float = 0.0
 ) -> tuple[float, float]:
     """Bytes -> MB (as the twin reports them)."""
-    return sysfs_used / 2**20, sysfs_total / 2**20
+    return sysfs_used / MIB, sysfs_total / MIB
 
 
 def _urlopen(url: str, timeout: float):
@@ -197,7 +199,18 @@ def fetch_loaded_models(base_url: str) -> list[dict]:
     loaded = []
     for m in data.get("models", []):
         if m.get("size_vram", 0) > 0:
-            loaded.append(
-                {"model": m["name"], "vram_mb": round(m["size_vram"] / 2**20, 1)}
-            )
+            entry: dict = {
+                "model": m["name"],
+                "vram_mb": round(m["size_vram"] / MIB, 1),
+            }
+            # Capability matrix: best-effort extras from the /api/ps
+            # payload; keys are omitted when the backend does not report them.
+            details = m.get("details") or {}
+            quant = details.get("quantization_level")
+            if quant:
+                entry["quantization"] = str(quant)
+            ctx = m.get("context_length")
+            if isinstance(ctx, int) and ctx > 0:
+                entry["context_length"] = ctx
+            loaded.append(entry)
     return loaded

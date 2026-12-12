@@ -1,10 +1,10 @@
-"""T2: model_manager — llauncher MCP client + per-node health collection.
+"""model_manager — llauncher MCP client + per-node health collection.
 
 The model_manager is the thin per-node process that owns serving control:
 it talks MCP (stdio, newline-delimited JSON-RPC) to llauncher and reports
 live NodeHealth. The MCP client is minimal on purpose — initialize +
 tools/call is all memnc needs (start/stop/swap, list_models,
-validate_models, backend_status). Health collection reuses the T2
+validate_models, backend_status). Health collection reuses the
 vram_probe numbers and Ollama /api/ps truth; it never crashes the node.
 """
 
@@ -28,6 +28,7 @@ from memnc.schema import (
     ModelIntentOp,
     NodeHealth,
 )
+from memnc.units import MIB
 from memnc.vram_probe import (  # noqa: F401
     fetch_loaded_models,
     probe_gpus,
@@ -131,31 +132,41 @@ class ModelManager:
                 worst_used, worst_total = min(
                     cards, key=lambda ut: ut[1] - ut[0]
                 )
-                gpu.vram_total_mb = worst_total / 2**20
-                gpu.vram_free_mb = (worst_total - worst_used) / 2**20
+                gpu.vram_total_mb = worst_total / MIB
+                gpu.vram_used_mb = worst_used / MIB
+                gpu.vram_free_mb = (worst_total - worst_used) / MIB
                 gpu.cards = [
                     GpuCardHealth(
                         card=f"card{i}",
-                        vram_free_mb=(t - u) / 2**20,
-                        vram_total_mb=t / 2**20,
+                        vram_free_mb=(t - u) / MIB,
+                        vram_total_mb=t / MIB,
                     )
                     for i, (u, t) in enumerate(cards)
                 ]
             else:
                 used, total = probe_vram()
-                gpu.vram_total_mb = total / 2**20
-                gpu.vram_free_mb = (total - used) / 2**20
+                gpu.vram_total_mb = total / MIB
+                gpu.vram_used_mb = used / MIB
+                gpu.vram_free_mb = (total - used) / MIB
         except Exception:  # noqa: BLE001 - health must never crash the node
             pass
 
         models: dict[str, ModelEntry] = {}
+        models_ok = True
+        health_error: str | None = None
         try:
             for entry in fetch_loaded_models(self.base_url):
                 models[entry["model"]] = ModelEntry(
-                    loaded=True, vram_mb=float(entry.get("vram_mb", 0.0))
+                    loaded=True,
+                    vram_mb=float(entry.get("vram_mb", 0.0)),
+                    roles=list(entry.get("roles", [])),
+                    # Capability matrix: backend-reported model facts.
+                    context_length=entry.get("context_length"),
+                    quantization=entry.get("quantization"),
                 )
-        except Exception:  # noqa: BLE001
-            pass
+        except Exception as exc:  # noqa: BLE001 - degraded: /api/ps probe failed
+            models_ok = False
+            health_error = f"/api/ps probe failed: {exc}"
 
         # Union with llauncher-driven models: a model started via llauncher is
         # a llama-server (never in Ollama /api/ps), so the health dict must
@@ -175,9 +186,16 @@ class ModelManager:
             except Exception:  # noqa: BLE001
                 pass
 
-        return NodeHealth(node=self.node, gpu=gpu, models=models, queue_depth=queue_depth)
+        return NodeHealth(
+            node=self.node,
+            gpu=gpu,
+            models=models,
+            queue_depth=queue_depth,
+            healthy=models_ok,
+            health_error=health_error,
+        )
 
-    # -- T4: intents (load/unload/drain/ensure) → llauncher tools -----------
+    # -- intents (load/unload/drain/ensure) → llauncher tools -----------
 
     def handle_intent(
         self,
@@ -276,7 +294,7 @@ class ModelManager:
 
 
 class HealthPublisher:
-    """T3: publishes NodeHealth on mesh.node.health.<node> every interval.
+    """publishes NodeHealth on mesh.node.health.<node> every interval.
 
     Health must never crash the node: collect errors produce zeroed
     numbers (still published) and the loop only exits on the stop event.
@@ -337,7 +355,7 @@ class HealthPublisher:
 
 
 class IntentListener:
-    """T4/E9 T9.10: executes model intents requested by the mesh orchestrator.
+    """Executes model intents requested by the mesh orchestrator.
 
     Subscribes to ``mesh.model.intent`` (plain NATS core, no stream). Each
     envelope carries a ``ModelIntent``; an empty ``node`` means every
@@ -392,7 +410,7 @@ class IntentListener:
         )
 
 
-def main() -> int:  # pragma: no cover - real process entry (T3)
+def main() -> int:  # pragma: no cover - real process entry
     """model_manager process: NATS health loop until SIGINT/SIGTERM."""
     import asyncio
 
@@ -414,7 +432,7 @@ def main() -> int:  # pragma: no cover - real process entry (T3)
         loop = asyncio.get_running_loop()
         for sig in (signal.SIGINT, signal.SIGTERM):
             loop.add_signal_handler(sig, stop.set)
-        # E9 T9.10: spin up the llauncher MCP so intents from the orchestrator
+        # Spin up the llauncher MCP so intents from the orchestrator
         # (load/ensure/…) can be executed. Failsoft: a missing MCP binary or
         # a subscribe error just logs — health keeps flowing.
         import subprocess

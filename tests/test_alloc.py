@@ -1,4 +1,4 @@
-"""T5: planner allocation — first claim wins, loaded model beats free VRAM."""
+"""planner allocation — first claim wins, loaded model beats free VRAM."""
 
 from __future__ import annotations
 

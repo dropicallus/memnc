@@ -1,4 +1,4 @@
-"""T4: model intents (load/unload/drain/ensure) map onto llauncher MCP tools.
+"""model intents (load/unload/drain/ensure) map onto llauncher MCP tools.
 
 Fake-MCP records every tool call; drain must stop every running model.
 """

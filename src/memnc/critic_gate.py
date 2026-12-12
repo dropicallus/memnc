@@ -1,4 +1,4 @@
-"""T4.4: blinded critic JSON gate and duplicate-diff escalation.
+"""blinded critic JSON gate and duplicate-diff escalation.
 
 The critic sees only the task text, the diff and verifiable evidence —
 never the coder's identity (model name, agent id, node/host, worker role)
@@ -7,8 +7,7 @@ single JSON object ``{"verdict": "approve"|"revise"|"reject", "defects":
 [...]}``; malformed JSON earns exactly one repair retry, and a second
 malformed response raises ``CriticGateError`` so the caller escalates
 instead of silently accepting. An identical consecutive diff never earns
-another retry either: it escalates through the ask/consult path (M16
-clarify), so a stuck coder cannot deadlock on the critic.
+another retry either: it escalates through the ask/consult path (clarify), so a stuck coder cannot deadlock on the critic.
 
 Pure and offline: ``run`` delivers prompts to whatever backend the caller
 wires in, ``ask`` is the escalation sink. No network access happens here.
@@ -151,7 +150,7 @@ class CriticGate:
     """JSON gate with one repair retry and duplicate-diff escalation.
 
     ``run`` sends a prompt to the critic and returns raw response text.
-    ``ask`` is the ask/consult escalation path (M16 clarify); it receives
+    ``ask`` is the ask/consult escalation path (clarify); it receives
     the escalation reason and is never used for the repair retry. The gate
     remembers the last diff it saw so an identical consecutive diff
     escalates instead of burning another critic round.

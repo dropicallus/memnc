@@ -1,4 +1,4 @@
-"""Pre-act safety guard (roadmap E4 / T4.3).
+"""Pre-act safety guard.
 
 Two gates, both checked before a tool runs:
 

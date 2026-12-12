@@ -3,8 +3,10 @@
 # Skip with: git commit --no-verify
 cd "$(git rev-parse --show-toplevel)" || exit 1
 
+. "$(dirname "$0")/_venv.sh"
+
 echo "pre-commit: ruff check ..."
-.venv/bin/ruff check src tests || {
+"$VENV/bin/ruff" check src tests || {
   echo "pre-commit: ruff failed (git commit --no-verify to skip)" >&2
   exit 1
 }
@@ -12,7 +14,11 @@ echo "pre-commit: ruff check ..."
 echo "pre-commit: pytest tests/ -q ..."
 # Shield the repo venv from a leaked host PYTHONPATH/PYTHONHOME (same as
 # scripts/run-tests.sh) or a contaminated pydantic_core breaks collection.
-env -u PYTHONPATH -u PYTHONHOME .venv/bin/python -m pytest tests/ -q || {
+# Git exports GIT_DIR/GIT_INDEX_FILE to hooks; the tests build throwaway
+# repositories and would inherit them, so drop those too.
+env -u PYTHONPATH -u PYTHONHOME -u GIT_DIR -u GIT_WORK_TREE -u GIT_INDEX_FILE \
+  -u GIT_OBJECT_DIRECTORY -u GIT_COMMON_DIR \
+  "$VENV/bin/python" -m pytest tests/ -q || {
   echo "pre-commit: pytest failed (git commit --no-verify to skip)" >&2
   exit 1
 }

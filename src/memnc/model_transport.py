@@ -1,4 +1,4 @@
-"""T6: NATS model transport — GGUF via JetStream Object Store.
+"""NATS model transport — GGUF via JetStream Object Store.
 
 offer_model(node, path): chunked upload (~1 MiB morsels, fine on LAN for
 5-20 GB files) + manifest publish to KV `model-manifest`.
@@ -17,6 +17,8 @@ from typing import Any
 
 from nats.js import JetStreamContext
 from nats.js.errors import KeyNotFoundError
+
+from .units import MIB
 
 log = logging.getLogger(__name__)
 
@@ -74,7 +76,7 @@ class ModelTransport:
         manifest = {
             "name": path.name,
             "sha256": digest.hexdigest(),
-            "size_mb": round(path.stat().st_size / 2**20, 1),
+            "size_mb": round(path.stat().st_size / MIB, 1),
             "node_sources": [self.node],
         }
         kv = await self._kv()

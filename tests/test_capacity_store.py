@@ -1,4 +1,4 @@
-"""T6.8 storage: capacity profiles persisted per node:model route in the KV."""
+"""Storage: capacity profiles persisted per node:model route in the KV."""
 
 from __future__ import annotations
 
@@ -71,3 +71,20 @@ async def test_missing_key_not_found_error_reads_as_none():
     bus = _bus()
     bus.kv = MissingKV()  # type: ignore[assignment]
     assert await bus.get_capacity("node-a:qwen") is None
+
+
+async def test_legacy_profile_without_new_fields_loads_with_defaults():
+    """A file written before the phase/evidence fields existed must still load."""
+    import json
+
+    bus = _bus()
+    legacy = json.dumps({"route": "node-a:qwen", "updated_at": 1.0}).encode("utf-8")
+    await bus.kv.put(capacity_key("node-a:qwen"), legacy)
+    fetched = await bus.get_capacity("node-a:qwen")
+    assert fetched is not None
+    assert fetched.route == "node-a:qwen"
+    assert fetched.phase is Phase.CANDIDATE
+    assert fetched.seen == 0
+    assert fetched.trials == 0.0
+    assert fetched.successes == 0.0
+    assert fetched.updated_at == 1.0

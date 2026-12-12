@@ -5,7 +5,7 @@ Stdlib-only HTTP server (no framework) that renders the same state as
 browser. Every request opens its own short-lived NATS connection, so the
 console stays stateless and poll-friendly.
 
-T4: the console can also forward a small set of human control commands
+The console can also forward a small set of human control commands
 (pause/resume a node, cancel/retry a task) via ``POST /api/control``. It
 always acts as agent ``console`` — the orchestrator grant-checks that id,
 so without ``meshctl grant console`` the buttons answer with a deny.
@@ -38,7 +38,7 @@ from .console_view import (
 from .schema import TERMINAL_STATES
 
 _REFRESH_MS = 3000
-# E8 push stream (/api/events). The poll interval is the server-side check
+# Push stream (/api/events). The poll interval is the server-side check
 # for change; the browser's own reconnect interval comes from `retry:`.
 STREAM_POLL_S = 2.0
 STREAM_TTL_S = 600.0
@@ -564,7 +564,7 @@ class ConsoleHandler(BaseHTTPRequestHandler):
         return build_timeline(await self._task(task_id))
 
     def _events(self) -> None:
-        """E8: server-sent events — push state only when it actually changes.
+        """server-sent events — push state only when it actually changes.
 
         The page still polls as a safety net, but an idle mesh costs one
         request per change instead of one per interval. The stream expires
@@ -613,7 +613,7 @@ class ConsoleHandler(BaseHTTPRequestHandler):
         return origin is None or urlparse(origin).hostname == host
 
     def do_POST(self) -> None:
-        """T4: forward a human control command through the API write path."""
+        """forward a human control command through the API write path."""
         path = urlparse(self.path).path
         if path != "/api/control":
             self._send(404, b"not found", "text/plain")
@@ -672,7 +672,7 @@ def serve(port: int) -> None:
     settings = get_settings()
     ConsoleHandler.settings = settings
     _shared = Bus(settings)
-    # Optional second approval surface (Roadmap E8); no-op unless
+    # Optional second approval surface ; no-op unless
     # HERMES_APPROVAL_ENABLED is set. The console itself is unchanged.
     from .telegram import _maybe_register_hermes_approval
 

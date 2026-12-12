@@ -170,3 +170,67 @@ async def test_prune_stale_drops_records_of_vanished_worktrees(repo):
 
     assert dropped >= 1
     assert "mem-ghost" not in git(repo, "worktree", "list").stdout
+
+
+@pytest.mark.asyncio
+async def test_task_reuses_one_branch_across_steps(repo):
+    """Step 2 must see step 1's commit: one task, one branch."""
+    task_id = "1a26b07b77c9aa8c2bb"
+    first = WorktreeTask(repo, task_id=task_id)
+    wt1, branch1 = await first.open()
+    assert branch1 == "mem-1a26b07b"
+    (wt1 / "one.txt").write_text("step one\n")
+    commit1 = await first.commit("step one")
+    await first.close()
+
+    second = WorktreeTask(repo, task_id=task_id)
+    wt2, branch2 = await second.open()
+    try:
+        assert branch2 == branch1
+        assert (wt2 / "one.txt").read_text() == "step one\n"
+        (wt2 / "two.txt").write_text("step two\n")
+        commit2 = await second.commit("step two")
+        assert await second.committed_on_task(commit1)
+        assert await second.committed_on_task(commit2)
+    finally:
+        await second.close(discard=False)
+    # The branch outlives the sandbox; the shared checkout never moved.
+    assert git(repo, "branch", "--list", branch1).stdout.strip()
+    assert git(repo, "log", "-1", "--format=%s", "main").stdout.strip() == "base"
+
+
+@pytest.mark.asyncio
+async def test_task_branch_does_not_touch_the_shared_checkout(repo):
+    """A harness run must not merge into the operator's checkout any more."""
+    task = WorktreeTask(repo, task_id="deadbeef12")
+    wt, branch = await task.open()
+    (wt / "feature.py").write_text("x = 1\n")
+    commit = await task.commit("feat")
+    await task.close(discard=False)
+
+    assert git(repo, "rev-parse", "HEAD").stdout.strip() == git(
+        repo, "rev-parse", "main"
+    ).stdout.strip()
+    assert not (repo / "feature.py").exists()
+    assert git(repo, "log", "-1", "--format=%s", branch).stdout.strip() == "feat"
+    assert git(repo, "branch", "--contains", commit).stdout.count(branch) == 1
+    git(repo, "branch", "-D", branch)
+
+
+@pytest.mark.asyncio
+async def test_commit_only_includes_the_reported_files(repo):
+    """`git add -A` must not sweep foreign content into a task commit."""
+    task = WorktreeTask(repo)
+    wt, _branch = await task.open()
+    (wt / "mine.py").write_text("x = 1\n")
+    (wt / "foreign.py").write_text("not this task's work\n")
+
+    await task.commit("task work", paths=["mine.py"])
+
+    committed = git(wt, "show", "--name-only", "--format=", "HEAD").stdout.split()
+    assert committed == ["mine.py"]
+
+    await task.merge_back("merge task work")
+    assert (repo / "mine.py").exists()
+    assert not (repo / "foreign.py").exists()
+    await task.close()

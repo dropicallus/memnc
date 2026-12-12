@@ -1,7 +1,7 @@
-"""M9: subject-carried identity, ACL gate and capability grants (pure logic).
+"""subject-carried identity, ACL gate and capability grants (pure logic).
 
 Three ormica/Synadia-derived rules, implemented as NATS-free pure functions so
-they are unit-testable without a broker (plan §0.5 M9):
+they are unit-testable without a broker:
 
 * **Sender identity rides the subject** (Cotal/D4): a sender-carried subject is
   ``mesh.<space>.<mode>.<target>.<sender>``; the trailing token *is* the
@@ -28,7 +28,7 @@ from dataclasses import dataclass
 from .schema import GrantLevel, GrantRecord
 
 # Subject an agent may subscribe for direct (pinned) work delivery. The
-# anycast subject stays open for anonymous pickup (plan §5.2).
+# anycast subject stays open for anonymous pickup.
 PINNED_INBOX = "mem.agent.{agent_id}.work"
 ANYPAST_INBOX = "mem.agent.work"
 
@@ -100,7 +100,7 @@ def check_sender(subject: str, claimed_sender: str) -> GateDecision:
 
     ``mesh.<space>.<mode>.<target>.<sender>``: the trailing token must equal
     the claimed sender. Subjects that do not carry a sender token (the plain
-    mesh subjects of §5.2) are out of this check's scope and pass — wire
+    anonymous mesh subjects) are out of this check's scope and pass — wire
     policing for those happens at the NATS ACL level, not in the payload.
     """
     if not claimed_sender:
@@ -123,7 +123,7 @@ def matches_any(name: str, patterns: list[str]) -> bool:
 
 
 def auto_grant_agents(subject_node: str, payload: dict, patterns: list[str]) -> list[str]:
-    """Agent ids a heartbeat authorizes for a CHAIN grant (M9 bootstrap).
+    """Agent ids a heartbeat authorizes for a CHAIN grant (bootstrap).
 
     ``subject_node`` comes from the heartbeat subject (``mesh.node.<node>.
     heartbeat``), never from the payload. A node may only be granted agents

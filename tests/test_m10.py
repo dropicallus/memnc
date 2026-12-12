@@ -1,4 +1,4 @@
-"""M10: queryable mesh ledger + fan-out tool-call (unit tests, no NATS)."""
+"""queryable mesh ledger + fan-out tool-call (unit tests, no NATS)."""
 
 from __future__ import annotations
 
@@ -359,7 +359,7 @@ async def _drive_replan(orchestrator: Orchestrator, snapshot: TaskSnapshot) -> N
 
 
 def test_fanout_parent_does_not_duplicate_subtasks_on_replan():
-    """One fanout task fans out exactly once (M10 guard).
+    """One fanout task fans out exactly once (guard).
 
     After _fanout parks the parent (last_action=fanout-wait), a second
     PLANNER result must NOT re-fanout — that would duplicate every subtask.

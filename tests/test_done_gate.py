@@ -65,7 +65,7 @@ def _critic_envelope(task_id: str) -> Envelope:
 def test_orchestrator_gate_blocks_done_without_activity(tmp_path) -> None:
     bus = FakeBus()
     orch = Orchestrator(
-        settings=Settings(done_requires_activity=True, data_dir=str(tmp_path)), bus=bus
+        settings=Settings(done_requires_activity=True, workspace_root=str(tmp_path)), bus=bus
     )
     snap = _critique_snapshot("t-gate-1")
     bus.snapshots[snap.task_id] = snap
@@ -81,7 +81,7 @@ def test_orchestrator_gate_blocks_done_without_activity(tmp_path) -> None:
 
 def test_orchestrator_gate_off_allows_done(tmp_path) -> None:
     bus = FakeBus()
-    orch = Orchestrator(settings=Settings(data_dir=str(tmp_path)), bus=bus)
+    orch = Orchestrator(settings=Settings(workspace_root=str(tmp_path)), bus=bus)
     snap = _critique_snapshot("t-gate-2")
     bus.snapshots[snap.task_id] = snap
     msg = _FakeMsg(json.dumps(_critic_envelope(snap.task_id).model_dump()).encode())
@@ -173,7 +173,7 @@ def _coder_envelope(task_id: str, artifact_sizes: dict[str, int]) -> Envelope:
 
 def test_orchestrator_fails_on_missing_claimed_artifact(tmp_path) -> None:
     bus = FakeBus()
-    orch = Orchestrator(settings=Settings(data_dir=str(tmp_path)), bus=bus)
+    orch = Orchestrator(settings=Settings(workspace_root=str(tmp_path)), bus=bus)
     snap = _coding_snapshot("t-art-1", attempt=2)
     bus.snapshots[snap.task_id] = snap
     msg = _FakeMsg(json.dumps(_coder_envelope(snap.task_id, {"ghost.md": -1}).model_dump()).encode())
@@ -186,7 +186,7 @@ def test_orchestrator_fails_on_missing_claimed_artifact(tmp_path) -> None:
 
 def test_orchestrator_accepts_existing_claimed_artifacts(tmp_path) -> None:
     bus = FakeBus()
-    orch = Orchestrator(settings=Settings(data_dir=str(tmp_path)), bus=bus)
+    orch = Orchestrator(settings=Settings(workspace_root=str(tmp_path)), bus=bus)
     snap = _coding_snapshot("t-art-2")
     bus.snapshots[snap.task_id] = snap
     _stub_publish(bus)

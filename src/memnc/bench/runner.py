@@ -1,4 +1,4 @@
-"""Bench runner: 3-arm swarm-vs-single benchmark (roadmap 14.15.9, stage 2).
+"""Bench runner: 3-arm swarm-vs-single benchmark.
 
 Arms (per benchmark design, committed in roadmap 14.15.9):
   A) single shot  — coder model, one chance, no plan, no critique.
@@ -770,7 +770,7 @@ def write_report(results: list[RunResult], path: Path, model: str = "") -> str:
         return out
 
     lines: list[str] = [
-        "# bench-report: swarm vs single (roadmap 14.15.9)",
+        "# bench-report: swarm vs single",
         "",
         f"Runs: {len(results)} | prompt version: {PROMPT_VERSION}",
         "",
@@ -952,7 +952,7 @@ def main() -> None:
         description=__doc__,
         epilog=(
             "Nightly selection: the backlog driver can seed this runner as a "
-            "nightly bench entry (roadmap T3.8, §14.15.9). That path is opt-in "
+            "nightly bench entry. That path is opt-in "
             "via the environment flag MEMNC_BENCH_NIGHTLY=1 and defaults to "
             "hard-tier only (--tiers hard) so nightly runs stay cheap; with "
             "the flag unset no bench entry is added to the backlog."

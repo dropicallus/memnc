@@ -78,7 +78,7 @@ def test_workspace_fault_clears_when_repo_checkout_exists(tmp_path):
 
 
 def test_layout_note_is_appended_to_model_prompts(tmp_path):
-    """T11: models must be told that workspace_root *is* the repo checkout."""
+    """models must be told that workspace_root *is* the repo checkout."""
     worker = make_worker(tmp_path, None)
     prompt = worker._with_layout_note("BASE PROMPT")
     assert prompt.startswith("BASE PROMPT")
@@ -341,7 +341,7 @@ def test_command_for_finished_task_is_acked_without_running():
 
 
 def test_revoked_node_naks_instead_of_running():
-    """M7: a revoked node must not execute broadcast commands any more."""
+    """a revoked node must not execute broadcast commands any more."""
     import asyncio
     from types import SimpleNamespace
 

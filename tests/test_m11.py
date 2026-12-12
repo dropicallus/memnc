@@ -1,10 +1,10 @@
-"""M11: agents as submitters + ledger-based self-claiming (unit tests, no NATS)."""
+"""agents as submitters + ledger-based self-claiming (unit tests, no NATS)."""
 
 from __future__ import annotations
 
 import asyncio
 
-# Reuse the M10 in-memory fakes (they mirror live orchestrator behaviour).
+# Reuse the in-memory fakes (they mirror live orchestrator behaviour).
 import importlib.util
 import json
 from pathlib import Path
@@ -29,7 +29,7 @@ class DispatchFakeBus(FakeBus):
     """FakeBus + publish_envelope stub (needed by the dispatch pipeline)."""
 
     async def trust_credit(self, subject, rating, attribution=None):
-        """M8: fake ledger write — claim path credits trust on every claim."""
+        """fake ledger write — claim path credits trust on every claim."""
         self.trust_calls = getattr(self, "trust_calls", [])
         self.trust_calls.append((subject, rating, attribution))
 
@@ -80,7 +80,7 @@ def _orchestrator(**settings_kwargs) -> Orchestrator:
 def _submit_message(submission: TaskSubmission):
     class _Msg:
         data = submission.model_dump_json().encode()
-        # M15: _on_submit routes on the subject's node token
+        # _on_submit routes on the subject's node token
         subject = SUBJECT_SUBMIT_NODE.format(node=Settings().node_name)
 
         async def respond(self, payload):

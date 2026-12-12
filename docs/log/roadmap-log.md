@@ -3791,3 +3791,43 @@ steht der Stempel, das `debate.stop`-Event entsteht genau einmal); `ruff check
 src tests` clean; volle Suite 1595 passed, 7 skipped. Die zwei bestehenden
 Gate-Tests brauchten `failed_checks=[]` in ihren SimpleNamespace-Fakes, weil der
 Snapshot echt ein Pydantic-Modell ist.
+
+## 2026-12-12 — Submit is claimable by default: referee mode does not dispatch
+
+**Finding.** `meshctl submit` set `claimable=False` unless `--claimable` was
+passed explicitly. In M11 referee mode the orchestrator does not dispatch, so the
+task sat in `PLANNING` with an empty `claimed_by` and no claimability: no worker
+could pick it up. Noticed on `1a26a755a20a`, which stayed there for minutes. Not a
+permanent state — `_reap_orphans` restores `claimable=True` after `claim_ttl_s`
+(900 s by default) — but the default costs a quarter of an hour and looks like a
+hang.
+
+**Fix.** `meshctl submit` is now claimable by default
+(`BooleanOptionalAction`, so `--no-claimable` covers the push case where the
+orchestrator is meant to drive). `--claimable` stays valid as an explicit flag so
+existing scripts keep working unchanged.
+
+**Verified.** `pytest tests/test_cli.py -q` -> 4 passed (default, explicit
+`--claimable`, `--no-claimable`); `ruff check src tests` clean.
+
+## 2026-12-12 — T5.7 Consolidation: implemented (host-side step)
+
+**Decision.** Consolidation ships as a host-side script, `scripts/mesh-consolidate.sh`, not a worker-harness change: merging into `main` stays manual, and the worker side already pushes `mem-<task8>` without merging. Lifecycle position: after coder harvest / revision publish, before the human merge — documented in `docs/mesh-worktrees.md` §Consolidation.
+
+**Behavior.** Collects finished `mem-*` branches oldest-first (cap `CONSOLIDATE_MAX`, default 8; explicit branches accepted as args), skips branches already merged into `main` or recorded in the landing ledger, and cherry-pick-stacks them onto one batch branch `consolidate/<YYYYMMDD-HHMMSS>-<pid>` created from `origin/main` in a throwaway integration worktree. Single-flight via `flock`; batch names carry time+pid so two same-day runs cannot collide. Per branch: `ruff` / `ty` / `pytest -x -q` gate in the worktree; on conflict exactly one coder repair attempt via `REPAIR_CMD`; unrepaired conflicts and red gates park the branch (reported, non-zero exit) without blocking the others. Publish: push the batch branch once, `gh pr create` for one PR per batch (manual base/head printed when `gh` is absent), then ledger the landed branches. `--dry-run` previews; the shared mount stays read-only.
+
+**Guards unchanged.** Critic keep/drop/split applies to the PR review; `main` stays branch-protected — only a human merges.
+
+## 2026-12-13 — T9.9 (MM3): planner view permission + structured allocation output — done/verified
+
+**Change.** T9.9 (roadmap E9, Planner allocation as structured output, executed by the orchestrator — MM3) is done and verified: planners now hold view permission on the model-management twin (`mesh.resources.view`), so the planner can read the twin, and the structured allocation output it produces is parsed and executed by the orchestrator.
+
+**Update.** T9.9 set to ✅ in the E9 chapter table; the board block was regenerated with `scripts/board.py` (row moves from WORKING to COMPLETED).
+
+## 2026-12-13 — T9.10: offline drain-intent coverage + fleet runbook (not fleet-verified yet)
+
+**Change.** T9.10 (roadmap E9, serving/control adapters llauncher/Ollama/docker/llama-server, `memnc.control`) gains offline drain-intent coverage and a fleet runbook. `tests/test_backend_control.py` now proves for every adapter family that a drain routes only through the stop surface and never launches or restarts: llauncher and docker via a faked `_run`, ollama via a recording delegate plus the `systemctl --user stop` fallback, and native llama-server via a faked `_systemctl` on a unit-managed service. The intent level (`ModelIntentOp.DRAIN` through `ModelManager.handle_intent`) is covered both in `tests/test_model_intents.py` and, as of this entry, directly in `tests/test_backend_control.py`: a two-model registry drains by stopping every running port with no `start_server`/restart, an empty registry drains as a no-op, a `mesh.model.intent` DRAIN envelope dispatched through `IntentListener` (fake bus + fake MCP) stops without recreating, and `find_control` routes a drain through the owning adapter's `stop()` surface only. `docs/model-management.md` gained a "Fleet verification (T9.10)" section: what to run on node-a/node-b and which evidence goes into this log.
+
+**Verified (offline).** `python -m pytest tests/test_backend_control.py tests/test_control.py -q` -> 36 passed; `tests/test_model_intents.py` -> 11 passed. No live backend was started or stopped.
+
+**Still open.** Live fleet verification per the new runbook on node-a and node-b is pending; T9.10 stays `WORKING` until both nodes' evidence is recorded here.

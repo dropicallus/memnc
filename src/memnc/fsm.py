@@ -25,7 +25,7 @@ EventType = Literal[
 ]
 ActionType = Literal["dispatch", "finish", "escalate", "cancel", "schedule", "park", "ask"]
 
-# P5.1: the state each role serves. A reaped claim returns the task to the
+# The state each role serves. A reaped claim returns the task to the
 # state its dead role was working on, so the same role can claim it again.
 ROLE_STATE: dict[Role, TaskState] = {
     Role.PLANNER: TaskState.PLANNING,
@@ -113,7 +113,7 @@ class _Limits:
     max_revisions: int
     self_assign: bool
     gate: str
-    # T3.13: the worker stamps the trigger when the evidence-delta rule fired.
+    # the worker stamps the trigger when the evidence-delta rule fired.
     debate_stop: str = ""
 
 
@@ -221,7 +221,7 @@ def _revise(event: Event, lim: _Limits) -> Transition | None:
 
 
 def _critique(event: Event, lim: _Limits) -> Transition | None:
-    # T3: human decision from the parked approval gate.
+    # human decision from the parked approval gate.
     if event.type == "human_decision":
         return _human_decision(event, lim)
     if event.type == "result" and event.ok:
@@ -247,16 +247,16 @@ def _human_decision(event: Event, lim: _Limits) -> Transition:
 def _verdict(event: Event, lim: _Limits) -> Transition:
     approved = event.approved
     if approved is True:
-        # T3 gate "always": even an approval parks for the human.
+        # Gate "always": even an approval parks for the human.
         if lim.gate == "always":
             return Transition(TaskState.CRITIQUE, (Action("park", reason="gate always"),))
         return Transition(TaskState.DONE, (Action("finish"),))
     if approved is False:
-        # T3 gate "always"/"fail": a rejection parks instead of
+        # Gate "always"/"fail": a rejection parks instead of
         # auto-revising, so the human sees the verdict first.
         if lim.gate in ("always", "fail"):
             return Transition(TaskState.CRITIQUE, (Action("park", reason="critic rejected"),))
-        # T3.13: a debate that produced no new verifiable evidence must not
+        # a debate that produced no new verifiable evidence must not
         # spend another revision. The trigger is computed by the worker from
         # checks/defect ids/diffs, never from agreement.
         if lim.debate_stop:

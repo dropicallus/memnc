@@ -1,4 +1,4 @@
-"""Deterministic confidence-trigger evaluation (roadmap E4, v1).
+"""Deterministic confidence-trigger evaluation.
 
 Pure module: no LLM calls, no I/O. Given a task/turn result envelope it
 emits an ask decision when any deterministic trigger fires.
@@ -9,7 +9,7 @@ Triggers (v1 only):
 - ``CRITIC_DISAGREEMENT`` — critic/verdict disagreement.
 - ``REPAIR_LIMIT``        — repeated repair rounds beyond the configured limit.
 - ``BUDGET_FAILURE``      — typed budget failure (turn/step/timeout/empty
-  answer, per T4.7 ``failclass`` kinds).
+  answer, ``failclass`` kinds).
 - ``UNCERTAINTY_MARKER``  — explicit ASK/CLARIFY token, or an unparseable
   answer when strict JSON was required.
 

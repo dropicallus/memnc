@@ -1,4 +1,4 @@
-"""T7.5 groundwork: disk_models advertised in the roster."""
+"""Groundwork: disk_models advertised in the roster."""
 
 from memnc.schema import NodeInfo
 from memnc.worker import fetch_disk_models

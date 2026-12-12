@@ -315,7 +315,7 @@ def build_user_prompt(
     return prompt
 
 
-# M16 mesh-clarify: prompt for peer consults when a parked agent asks.
+# mesh-clarify: prompt for peer consults when a parked agent asks.
 CONSULT_SYSTEM_PROMPT = (
     "You are a peer agent in a multi-agent software engineering mesh. "
     "Another agent in the pipeline was blocked by a question about the task "
@@ -375,7 +375,7 @@ def tool_allowed(role: Role | None, name: str) -> bool:
 
 
 def repo_layout_note(root: str) -> str:
-    """Tell the model where the repo actually lives (T11 path-mapping bug).
+    """Tell the model where the repo actually lives (path-mapping bug).
 
     Tasks are written with repository-relative paths that still carry the
     ``memnc/`` prefix (``memnc/src/memnc/cli.py``). Workers mount the repo

@@ -1,4 +1,4 @@
-"""M9: pure gate logic — sender identity, capability gate, pinned inbox."""
+"""pure gate logic — sender identity, capability gate, pinned inbox."""
 
 from __future__ import annotations
 
@@ -81,7 +81,7 @@ class TestSenderSubject:
 
 
 class TestAutoGrantBootstrap:
-    """M9 heartbeat bootstrap: which agents a joining node's heartbeat grants."""
+    """Heartbeat bootstrap: which agents a joining node's heartbeat grants."""
 
     def test_empty_patterns_grant_nothing(self):
         assert acl.auto_grant_agents("node-b", {"node": "node-b", "role": "coder"}, []) == []

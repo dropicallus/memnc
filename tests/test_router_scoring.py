@@ -1,4 +1,4 @@
-"""M8: NATS-free unit tests for the live router + signed attribution."""
+"""NATS-free unit tests for the live router + signed attribution."""
 
 from memnc.schema import NodeInfo, TaskSnapshot
 from memnc.scoring import router_candidates, signed_attribution

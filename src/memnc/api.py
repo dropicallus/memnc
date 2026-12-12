@@ -1,6 +1,6 @@
 """M11a Mesh API — anycast read path over NATS.
 
-Concept: docs/plan.md §4/§5. The server answers
+Concept: docs/plan.md. The server answers
 ``mesh.api.request.<verb>`` requests (queue-group ``mesh-api`` — anycast,
 exactly one server answers) and replies with ``served_by`` so frontends
 always know which node answered.
@@ -28,7 +28,7 @@ log = logging.getLogger(__name__)
 API_SUBJECT = "mesh.api.request.{verb}"
 API_QUEUE = "mesh-api"
 
-# M11b: mutating verbs. Each maps 1:1 to a T2 ControlCommand action
+# Mutating verbs. Each maps 1:1 to a ControlCommand action
 # (<group>.<action>); the request forwards it over mesh.control, where the
 # orchestrator grant-checks it. No verb here bypasses the ACL.
 WRITE_VERBS = {
@@ -127,12 +127,12 @@ class ApiServer:
             return await self.bus.read_ledger()
         raise ValueError(f"unknown verb {verb!r}")
 
-    # -- M11b: write path ----------------------------------------------------
+    # -- b: write path ----------------------------------------------------
     # The API exposes write verbs, it does NOT become a second writer: every
     # mutating call is forwarded to the orchestrator over the existing
     # mesh.control request-reply, so grant-checking (deny-by-default,
     # acl.check_registry_write) and the human.* ledger events stay exactly as
-    # they are for T2. The caller's agent_id rides through unchanged — the
+    # they are for control commands. The caller's agent_id rides through unchanged — the
     # orchestrator grants the acting identity, not the API server.
 
     async def _write(self, verb: str, args: dict[str, Any]) -> Any:

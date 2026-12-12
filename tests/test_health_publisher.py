@@ -1,4 +1,4 @@
-"""T3: model_manager publishes live NodeHealth on the mesh bus.
+"""model_manager publishes live NodeHealth on the mesh bus.
 
 Hermetic: the bus is a stub that records publishes; the interval loop is
 exercised with a real asyncio loop and a stop event.
