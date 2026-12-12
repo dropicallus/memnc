@@ -10,7 +10,6 @@ import pytest
 
 from memnc.backends import ChatResult
 from memnc.bench import get_task
-from memnc.roles import Role
 from memnc.bench.runner import (
     ARMS,
     BenchEngine,
@@ -20,6 +19,7 @@ from memnc.bench.runner import (
     wilson_interval,
     write_report,
 )
+from memnc.roles import Role
 
 
 def _coder_payload(files: dict[str, str], **extra: object) -> str:
