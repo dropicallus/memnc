@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import json
+from dataclasses import asdict
 import logging
 import random
 import time
@@ -1645,7 +1646,7 @@ class Orchestrator:
                 # T7: planner allocation claim ({"model", "node"} | None).
                 "alloc": alloc,
                 # T6.8: per-route step/timeout budget (None = role default).
-                "route_budget": route_budget.model_dump() if route_budget else None,
+                "route_budget": asdict(route_budget) if route_budget else None,
             },
         )
         if self.settings.tuple_prompts:
