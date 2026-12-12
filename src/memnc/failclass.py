@@ -16,6 +16,7 @@ cannot do the job:
 
 from __future__ import annotations
 
+import re
 from dataclasses import dataclass
 
 TIMEOUT = "timeout"
@@ -31,6 +32,13 @@ MODEL_NOT_FOUND = "model_not_found"  # 404 / "model not found"
 UNSUPPORTED_MODEL = "unsupported_model"
 INVALID_REQUEST = "invalid_request"
 CAS_CONFLICT = "cas_conflict"        # optimistic-lock loser — retryable
+
+# Typed budget failure kinds. TIMEOUT reuses the existing constant verbatim
+# so current callers (rotation, journals) keep working unchanged.
+TURN_LIMIT = "turn_limit"
+STEP_LIMIT = "step_limit"
+EMPTY_ANSWER = "empty_answer"
+BUDGET_FAILURES = frozenset({TURN_LIMIT, STEP_LIMIT, TIMEOUT, EMPTY_ANSWER})
 
 # Model-level failures: worth trying a different model for the role.
 MODEL_LEVEL_KINDS = frozenset({TIMEOUT, SERVER, INVALID_OUTPUT})
@@ -142,6 +150,160 @@ _TERMINAL_MARKERS = (
 )
 
 
+@dataclass(frozen=True)
+class BudgetFailure:
+    """A typed budget failure: which limit was hit, on which budget, and how
+    much of it was used. ``limit``/``used`` stay ``None`` when the source
+    (a bare error string) does not carry the numbers."""
+
+    kind: str
+    budget_name: str = ""
+    limit: int | None = None
+    used: int | None = None
+    message: str = ""
+
+
+_BUDGET_STEP_MARKERS = ("tool step limit", "step limit", "step_limit")
+_BUDGET_TURN_MARKERS = ("turn limit", "turn_limit", "turns exceeded")
+_BUDGET_TIMEOUT_MARKERS = ("timed out", "timeout exceeded", "deadline exceeded")
+_BUDGET_EMPTY_MARKERS = ("empty answer", "empty_answer")
+
+
+def _budget_text(exc_or_text: BaseException | str | None) -> str:
+    if exc_or_text is None:
+        return ""
+    if isinstance(exc_or_text, BaseException):
+        return f"{type(exc_or_text).__name__}: {exc_or_text}".lower()
+    return str(exc_or_text).lower()
+
+
+def classify_budget_failure(
+    exc_or_text: BaseException | str | None,
+) -> BudgetFailure | None:
+    """Map an AgentLimitError-style exception or a worker/agent failure string
+    onto a typed :class:`BudgetFailure`, or return ``None`` when nothing
+    budget-shaped matches.
+
+    Duck-typing covers exceptions that carry structured attributes
+    (``kind``/``budget_name``/``limit``/``used``) or whose class name ends in
+    ``LimitError``; free-text failures are matched by marker strings."""
+    exc = exc_or_text if isinstance(exc_or_text, BaseException) else None
+    text = _budget_text(exc_or_text)
+    if not text:
+        return None
+
+    # Structured exceptions first: honour explicit attributes when present.
+    if exc is not None:
+        kind = str(getattr(exc, "kind", "") or "").lower()
+        if kind in BUDGET_FAILURES:
+            return BudgetFailure(
+                kind=kind,
+                budget_name=str(getattr(exc, "budget_name", "") or ""),
+                limit=getattr(exc, "limit", None),
+                used=getattr(exc, "used", None),
+                message=str(exc)[:200],
+            )
+
+    def _numbers() -> tuple[int | None, int | None]:
+        m = re.search(r"limit[^0-9]{0,8}(\d+)", text)
+        limit = int(m.group(1)) if m else None
+        u = re.search(r"used[^0-9]{0,8}(\d+)", text)
+        return limit, (int(u.group(1)) if u else None)
+
+    if any(m in text for m in _BUDGET_EMPTY_MARKERS):
+        return BudgetFailure(EMPTY_ANSWER, "completion", message=str(exc or text)[:200])
+    if any(m in text for m in _BUDGET_STEP_MARKERS):
+        limit, used = _numbers()
+        return BudgetFailure(STEP_LIMIT, "steps", limit, used, str(exc or text)[:200])
+    if any(m in text for m in _BUDGET_TURN_MARKERS):
+        limit, used = _numbers()
+        return BudgetFailure(TURN_LIMIT, "turns", limit, used, str(exc or text)[:200])
+    if any(m in text for m in _BUDGET_TIMEOUT_MARKERS):
+        return BudgetFailure(TIMEOUT, "timeout", message=str(exc or text)[:200])
+    return None
+
+
+@dataclass(frozen=True)
+class BudgetExtension:
+    """One bounded budget extension: the route budget scaled up once."""
+
+    kind: str
+    budget_name: str
+    old_limit: int
+    new_limit: int
+    factor: float
+
+
+# Kinds that may be extended. EMPTY_ANSWER is not extensible: more of the
+# same budget will just burn tokens on the same dead end.
+EXTENSIBLE_BUDGETS = frozenset({TURN_LIMIT, STEP_LIMIT, TIMEOUT})
+
+# Default scale factor and absolute ceiling for one extension.
+DEFAULT_EXTENSION_FACTOR = 1.5
+MAX_EXTENSION_CEILING = {
+    "steps": 64,
+    "turns": 64,
+    "timeout": 3600.0,
+}
+DEFAULT_EXTENSION_CEILING = 3600.0
+
+# Exactly one extension per task, tracked module-side so the module stays
+# dependency-free (no agent/worker imports).
+_GRANTED_EXTENSIONS: set[str] = set()
+
+
+def _reset_extension_grants() -> None:
+    """Test seam: forget which tasks already received an extension."""
+    _GRANTED_EXTENSIONS.clear()
+
+
+def budget_extension(
+    kind: str,
+    profile: dict,
+    attempt: int = 0,
+    *,
+    task_id: str | None = None,
+    factor: float | None = None,
+    ceiling: float | None = None,
+) -> BudgetExtension | None:
+    """Return a bounded :class:`BudgetExtension` for ``kind``, or ``None``.
+
+    Exactly one extension per task is granted (``task_id`` keys the module-side
+    grant set; fall back to the attempt counter). The per-route budget is read
+    from the route ``profile`` (``steps``/``turns``/``timeout`` keys), scaled by
+    a bounded factor (default :data:`DEFAULT_EXTENSION_FACTOR`) and clamped by
+    an absolute ceiling. ``None`` is returned when the kind is not extensible,
+    when an extension was already granted, or when the scaled value would not
+    exceed the current limit."""
+    if kind not in EXTENSIBLE_BUDGETS:
+        return None
+    budget_name = {STEP_LIMIT: "steps", TURN_LIMIT: "turns", TIMEOUT: "timeout"}[kind]
+
+    key = task_id if task_id is not None else f"attempt:{attempt}"
+    if key in _GRANTED_EXTENSIONS:
+        return None
+
+    current = profile.get(budget_name)
+    if not isinstance(current, (int, float)) or current <= 0:
+        return None
+    current = float(current)
+
+    scale = factor if factor is not None else DEFAULT_EXTENSION_FACTOR
+    if not isinstance(scale, (int, float)) or scale <= 1.0:
+        return None
+    cap = ceiling if ceiling is not None else MAX_EXTENSION_CEILING.get(
+        budget_name, DEFAULT_EXTENSION_CEILING
+    )
+
+    scaled = min(current * float(scale), float(cap))
+    if scaled <= current:
+        return None
+
+    _GRANTED_EXTENSIONS.add(key)
+    new_limit = int(scaled) if budget_name in ("steps", "turns") else scaled
+    return BudgetExtension(kind, budget_name, int(current), new_limit, float(scale))
+
+
 def classify_exception(exc: BaseException | None) -> FailureClass:
     """Classify an exception (or a failure string wrapped in an exception) into
     a retryable vs. terminal :class:`FailureClass`.
@@ -153,6 +315,16 @@ def classify_exception(exc: BaseException | None) -> FailureClass:
     """
     if exc is None:
         return FailureClass(UNKNOWN, "no error recorded", False)
+
+    # Budget-shaped failures are typed first; non-budget text falls through to
+    # the existing AUTH/SERVER/TIMEOUT logic below unchanged.
+    budget = classify_budget_failure(exc)
+    if budget is not None:
+        return FailureClass(
+            budget.kind,
+            f"budget failure ({budget.kind}): {budget.message}"[:200],
+            True,
+        )
 
     # Type-first decisions for well-known exception shapes.
     type_name = type(exc).__name__.lower()
