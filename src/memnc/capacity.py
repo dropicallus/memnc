@@ -16,13 +16,17 @@ from enum import StrEnum
 class Phase(StrEnum):
     CANDIDATE = "candidate"
     PROVEN = "proven"
-    DEGRADED = "degraded"
+    DEMOTED = "demoted"
+    # Backwards-compatible alias: the old spelling "degraded" names the same state.
+    DEGRADED = "demoted"
 
 
+HALF_LIFE_DAYS = 7
 PROBATION_TRIALS = 20
+MIN_TRIALS = 20
 PROMOTE_LB = 0.5
 DEGRADE_LB = 0.3
-DEFAULT_HALF_LIFE_S = 7 * 24 * 3600
+DEFAULT_HALF_LIFE_S = HALF_LIFE_DAYS * 24 * 3600
 Z_95 = 1.96
 EXPLORE_SHARE = 0.05
 
@@ -35,6 +39,11 @@ class Profile:
     trials: float = 0.0
     successes: float = 0.0
     updated_at: float = 0.0
+
+    @property
+    def failures(self) -> float:
+        """Recorded failures: everything tried that did not succeed."""
+        return max(0.0, self.trials - self.successes)
 
 
 def resolve_thresholds(settings=None) -> tuple[int, float, float]:
@@ -75,9 +84,19 @@ def _decayed(p: Profile, now: float, half_life_s: float) -> Profile:
     return replace(p, trials=p.trials * factor, successes=p.successes * factor, updated_at=now)
 
 
-def _advanced(p: Profile, probation_trials: int = PROBATION_TRIALS, z: float = Z_95) -> Profile:
+def _advanced(
+    p: Profile,
+    probation_trials: int = PROBATION_TRIALS,
+    z: float = Z_95,
+    min_trials: int = MIN_TRIALS,
+) -> Profile:
     lb = wilson_lower(p.successes, p.trials, z)
-    if p.phase is Phase.CANDIDATE and p.seen >= probation_trials and lb >= PROMOTE_LB:
+    if (
+        p.phase is Phase.CANDIDATE
+        and p.seen >= probation_trials
+        and p.trials >= min_trials
+        and lb >= PROMOTE_LB
+    ):
         return replace(p, phase=Phase.PROVEN)
     if p.phase is Phase.PROVEN and lb < DEGRADE_LB:
         return replace(p, phase=Phase.DEGRADED)
@@ -90,15 +109,35 @@ def new_profile(route: str, now: float) -> Profile:
     return Profile(route=route, updated_at=now)
 
 
+def recompute_score(
+    p: Profile,
+    now: float,
+    half_life_s: float = DEFAULT_HALF_LIFE_S,
+    z: float = Z_95,
+    min_trials: int = MIN_TRIALS,
+) -> tuple[float, Phase]:
+    """Pure: (Wilson lower bound, lifecycle state) for ``p`` as of ``now``.
+
+    Applies the half-life decay weight ``0.5 ** (age_days / HALF_LIFE_DAYS)``
+    to the raw counters before the Wilson computation, so stale evidence
+    fades. The input profile is never mutated.
+    """
+    decayed = _decayed(p, now, half_life_s)
+    score = wilson_lower(decayed.successes, decayed.trials, z)
+    phase = _advanced(decayed, min_trials=min_trials, z=z).phase
+    return score, phase
+
+
 def current(
     p: Profile,
     now: float,
     half_life_s: float = DEFAULT_HALF_LIFE_S,
     probation_trials: int = PROBATION_TRIALS,
     z: float = Z_95,
+    min_trials: int = MIN_TRIALS,
 ) -> Profile:
     """The profile as of ``now``: decayed, with its phase re-checked."""
-    return _advanced(_decayed(p, now, half_life_s), probation_trials, z)
+    return _advanced(_decayed(p, now, half_life_s), probation_trials, z, min_trials)
 
 
 def record(
@@ -108,6 +147,7 @@ def record(
     half_life_s: float = DEFAULT_HALF_LIFE_S,
     probation_trials: int = PROBATION_TRIALS,
     z: float = Z_95,
+    min_trials: int = MIN_TRIALS,
 ) -> Profile:
     """Add one attempt outcome (success or failure) and re-check the phase."""
     decayed = _decayed(p, now, half_life_s)
@@ -118,7 +158,60 @@ def record(
         successes=decayed.successes + (1 if ok else 0),
         updated_at=now,
     )
-    return _advanced(updated, probation_trials, z)
+    return _advanced(updated, probation_trials, z, min_trials)
+
+
+def to_dict(p: Profile) -> dict:
+    """Serialise a profile for persistence. Pure; no clock is read."""
+    return {
+        "route": p.route,
+        "phase": str(p.phase),
+        "seen": p.seen,
+        "trials": p.trials,
+        "successes": p.successes,
+        "updated_at": p.updated_at,
+    }
+
+
+_LEGACY_PHASES = {"degraded": Phase.DEMOTED}
+
+
+def _phase_from(data: object) -> Phase:
+    """Lifecycle state from a persisted value, tolerating legacy spellings."""
+    if isinstance(data, Phase):
+        return data
+    text = str(data).strip().lower()
+    if text in _LEGACY_PHASES:
+        return _LEGACY_PHASES[text]
+    try:
+        return Phase(text)
+    except ValueError:
+        return Phase.CANDIDATE  # unknown/missing state: back on probation
+
+
+def profile_from_dict(data: dict) -> Profile:
+    """Rebuild a Profile from a persisted dict.
+
+    Backward compatible: missing or unknown fields take the documented
+    defaults (phase -> candidate, counters -> 0, updated_at -> 0.0), so
+    existing profile files load without migration.
+    """
+    def _num(key: str) -> float:
+        value = data.get(key, 0.0)
+        try:
+            return float(value)
+        except (TypeError, ValueError):
+            return 0.0
+
+    seen = _num("seen")
+    return Profile(
+        route=str(data.get("route", "")),
+        phase=_phase_from(data.get("phase", Phase.CANDIDATE)),
+        seen=int(seen),
+        trials=_num("trials"),
+        successes=_num("successes"),
+        updated_at=_num("updated_at"),
+    )
 
 
 def in_roster(p: Profile) -> bool:
