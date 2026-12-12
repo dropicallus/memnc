@@ -1097,10 +1097,34 @@ class ModelEntry(BaseModel):
     quantization: str | None = None
 
 
-class NodeHealth(BaseModel):
-    """mesh.node.health payload: one node's live serving state."""
+class LoadedModel(BaseModel):
+    """One model as served on a node, as reported by the backend (/api/ps).
 
-    node: str
+    MM1 capability-matrix field set: the served name plus the facts the
+    routing cost model needs (context length, quantization). The remaining
+    fields mirror ModelEntry so a LoadedModel can be merged into the twin
+    without loss.
+    """
+
+    name: str
+    context_length: int | None = None
+    quantization: str | None = None
+    loaded: bool = True
+    vram_mb: float = 0.0
+    roles: list[str] = Field(default_factory=list)
+
+
+class NodeHealth(BaseModel):
+    """mesh.node.health payload: one node's live serving state.
+
+    Carries the full MM1 capability matrix (docs/model-management.md):
+    node id, roles, loaded models (name/context-length/quantization from
+    /api/ps), VRAM totals, health flag/error and a timestamp. All MM1
+    additions are optional with defaults, so announces stay backward-
+    compatible for subscribers that only read the original fields.
+    """
+
+    node: str = ""
     ts: str = Field(default_factory=now_iso)
     gpu: GpuHealth = Field(default_factory=GpuHealth)
     models: dict[str, ModelEntry] = Field(default_factory=dict)
@@ -1109,8 +1133,14 @@ class NodeHealth(BaseModel):
     healthy: bool = True
     # MM1 capability matrix additions (optional; announce stays backward-
     # compatible for subscribers that only read the fields above).
+    node_id: str | None = None
     roles: list[str] = Field(default_factory=list)
+    loaded_models: list[LoadedModel] = Field(default_factory=list)
+    vram_total: int | None = None
+    vram_used: int | None = None
+    vram_free: int | None = None
     health_error: str | None = None
+    timestamp: str | None = None
 
 
 class AllocRequest(BaseModel):
