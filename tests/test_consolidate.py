@@ -6,8 +6,6 @@ import json
 import sys
 from pathlib import Path
 
-import pytest
-
 from memnc.consolidate import SUMMARY_JSON, SUMMARY_MD, consolidate_runs
 
 ROOT = Path(__file__).resolve().parents[1]

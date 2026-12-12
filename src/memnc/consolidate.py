@@ -18,8 +18,9 @@ from __future__ import annotations
 import argparse
 import json
 import subprocess
+from collections.abc import Iterable
 from pathlib import Path
-from typing import Any, Iterable
+from typing import Any
 
 DEFAULT_OUT_DIR = Path("reports/consolidation")
 SUMMARY_JSON = "summary.json"
