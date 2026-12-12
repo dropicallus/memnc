@@ -1076,6 +1076,7 @@ class GpuHealth(BaseModel):
 
     vram_free_mb: float = 0.0
     vram_total_mb: float = 0.0
+    vram_used_mb: float = 0.0
     temp_c: float | None = None
     cards: list[GpuCardHealth] = Field(default_factory=list)
 
@@ -1099,6 +1100,7 @@ class NodeHealth(BaseModel):
     models: dict[str, ModelEntry] = Field(default_factory=dict)
     queue_depth: int = 0
     serving: str = "llauncher"
+    healthy: bool = True
 
 
 class AllocRequest(BaseModel):

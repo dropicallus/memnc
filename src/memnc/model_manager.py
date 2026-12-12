@@ -132,6 +132,7 @@ class ModelManager:
                     cards, key=lambda ut: ut[1] - ut[0]
                 )
                 gpu.vram_total_mb = worst_total / 2**20
+                gpu.vram_used_mb = worst_used / 2**20
                 gpu.vram_free_mb = (worst_total - worst_used) / 2**20
                 gpu.cards = [
                     GpuCardHealth(
@@ -144,18 +145,22 @@ class ModelManager:
             else:
                 used, total = probe_vram()
                 gpu.vram_total_mb = total / 2**20
+                gpu.vram_used_mb = used / 2**20
                 gpu.vram_free_mb = (total - used) / 2**20
         except Exception:  # noqa: BLE001 - health must never crash the node
             pass
 
         models: dict[str, ModelEntry] = {}
+        models_ok = True
         try:
             for entry in fetch_loaded_models(self.base_url):
                 models[entry["model"]] = ModelEntry(
-                    loaded=True, vram_mb=float(entry.get("vram_mb", 0.0))
+                    loaded=True,
+                    vram_mb=float(entry.get("vram_mb", 0.0)),
+                    roles=list(entry.get("roles", [])),
                 )
-        except Exception:  # noqa: BLE001
-            pass
+        except Exception:  # noqa: BLE001 - degraded: /api/ps probe failed
+            models_ok = False
 
         # Union with llauncher-driven models: a model started via llauncher is
         # a llama-server (never in Ollama /api/ps), so the health dict must
@@ -175,7 +180,13 @@ class ModelManager:
             except Exception:  # noqa: BLE001
                 pass
 
-        return NodeHealth(node=self.node, gpu=gpu, models=models, queue_depth=queue_depth)
+        return NodeHealth(
+            node=self.node,
+            gpu=gpu,
+            models=models,
+            queue_depth=queue_depth,
+            healthy=models_ok,
+        )
 
     # -- T4: intents (load/unload/drain/ensure) → llauncher tools -----------
 
