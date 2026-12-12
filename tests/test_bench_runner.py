@@ -10,6 +10,7 @@ import pytest
 
 from memnc.backends import ChatResult
 from memnc.bench import get_task
+from memnc.roles import Role
 from memnc.bench.runner import (
     ARMS,
     BenchEngine,
@@ -50,7 +51,11 @@ class FakeBackend:
         pass
 
 
-def _engine(monkeypatch: pytest.MonkeyPatch, responses: list[str]) -> BenchEngine:
+def _engine(
+    monkeypatch: pytest.MonkeyPatch,
+    responses: list[str],
+    model_override: str = "",
+) -> BenchEngine:
     import memnc.backends as backends_mod
 
     fake = FakeBackend(responses)
@@ -59,6 +64,7 @@ def _engine(monkeypatch: pytest.MonkeyPatch, responses: list[str]) -> BenchEngin
     engine.settings = _settings()
     engine.backend = fake
     engine.record_solutions = False
+    engine.model_override = model_override
     return engine
 
 
@@ -186,6 +192,7 @@ def test_run_task_records_backend_error(tmp_path: Path, monkeypatch) -> None:
     engine.settings = _settings()
     engine.backend = ExplodingBackend([])
     engine.record_solutions = False
+    engine.model_override = ""
     task = get_task("easy_palindrome")
     result = asyncio.run(engine.run_task(task, "A", 0, tmp_path))
     assert not result.success
@@ -324,3 +331,54 @@ def test_load_done_retries_runs_that_recorded_an_error(tmp_path):
     path = tmp_path / "runs.jsonl"
     path.write_text(json.dumps(asdict(failed)) + "\n", encoding="utf-8")
     assert _load_done(path) == {}
+
+
+# -- model override (--model CLI flag) --------------------------------
+
+
+def test_model_override_forces_all_roles(tmp_path: Path, monkeypatch) -> None:
+    task = get_task("easy_palindrome")
+    files = _reference_files(task.id)
+    engine = _engine(
+        monkeypatch,
+        [
+            json.dumps({"steps": ["step1"]}),  # planner
+            _coder_payload({"bad.py": "x = 1"}),  # coder pass 1
+            _verdict(False, ["broken"]),  # critic rejects
+            _coder_payload(files),  # revision 1
+            _verdict(True),  # critic approves
+        ],
+        model_override="forced-model-x",
+    )
+    result = asyncio.run(engine.run_task(task, "C", 2, tmp_path))
+    assert result.success, result.issues
+    assert engine.backend.calls, "expected backend chat calls"
+    assert all(call["model"] == "forced-model-x" for call in engine.backend.calls)
+    assert engine.effective_model_label() == "forced-model-x"
+
+    # Without the override, per-role settings.model_for(role) is used.
+    settings = _settings()
+    plain = _engine(monkeypatch, [_coder_payload(files)])
+    result = asyncio.run(plain.run_task(task, "A", 0, tmp_path))
+    assert result.success, result.issues
+    assert plain.backend.calls
+    assert all(call["model"] == settings.model_for(Role.CODER) for call in plain.backend.calls)
+    assert plain.effective_model_label().startswith("per-role")
+
+
+def test_model_override_arm_a(tmp_path: Path, monkeypatch) -> None:
+    task = get_task("easy_palindrome")
+    files = _reference_files(task.id)
+    engine = _engine(monkeypatch, [_coder_payload(files)], model_override="forced-model-x")
+    result = asyncio.run(engine.run_task(task, "A", 0, tmp_path))
+    assert result.success, result.issues
+    assert all(call["model"] == "forced-model-x" for call in engine.backend.calls)
+
+
+def test_write_report_model_header(tmp_path: Path) -> None:
+    results = [RunResult("r1", "A", "easy_palindrome", "easy", 0, True)]
+    text = write_report(results, tmp_path / "bench-report.md", model="forced-model-x")
+    assert "Model: forced-model-x" in text
+    # Backwards compatible: no model argument -> no model line.
+    plain = write_report(results, tmp_path / "plain.md")
+    assert "Model:" not in plain

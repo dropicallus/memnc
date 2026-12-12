@@ -206,9 +206,17 @@ class RunResult:
 class BenchEngine:
     """Executes bench tasks under one of the three arms, fully inproc."""
 
-    def __init__(self, settings: Settings | None = None, record_solutions: bool = False):
+    def __init__(
+        self,
+        settings: Settings | None = None,
+        record_solutions: bool = False,
+        model_override: str = "",
+    ):
         self.settings = settings or Settings()
         self.record_solutions = record_solutions
+        # Forces one model for every role (planner/coder/critic/self-critique);
+        # empty means per-role settings.model_for(role) (default behaviour).
+        self.model_override = model_override
         # Pheromone field for arm P, seeded lazily from the measured full run.
         self._phero_field: dict[str, PheromoneEntry] | None = None
         from memnc.backends import make_backend
@@ -244,7 +252,22 @@ class BenchEngine:
         return extract_json(content), content, tokens_in, tokens_out
 
     def _model(self, role: Role) -> str:
+        override = self.model_override.strip()
+        if override:
+            return override
         return self.settings.model_for(role)
+
+    def effective_model_label(self) -> str:
+        """Human-readable model name for the report header."""
+        override = self.model_override.strip()
+        if override:
+            return override
+        s = self.settings
+        return (
+            "per-role "
+            f"(planner={s.model_for(Role.PLANNER)}, "
+            f"coder={s.model_for(Role.CODER)}, critic={s.model_for(Role.CRITIC)})"
+        )
 
     async def _coder_pass(
         self,
@@ -665,8 +688,12 @@ def wilson_interval(successes: int, total: int, z: float = 1.96) -> tuple[float,
     return (max(0.0, centre - spread), min(1.0, centre + spread))
 
 
-def write_report(results: list[RunResult], path: Path) -> str:
-    """Render bench-report.md and return it as text."""
+def write_report(results: list[RunResult], path: Path, model: str = "") -> str:
+    """Render bench-report.md and return it as text.
+
+    ``model`` names the judge/worker model used (effective model label);
+    when empty, no model line is emitted (backwards compatible).
+    """
 
     def group(rows: list[RunResult]) -> dict[str, list[RunResult]]:
         out: dict[str, list[RunResult]] = {}
@@ -679,6 +706,11 @@ def write_report(results: list[RunResult], path: Path) -> str:
         "",
         f"Runs: {len(results)} | prompt version: {PROMPT_VERSION}",
         "",
+    ]
+    if model:
+        lines.append(f"Model: {model}")
+        lines.append("")
+    lines += [
         "| arm | tier | runs | success | rate | 95% CI | mean rounds | mean tok (in/out) |",
         "|---|---|---|---|---|---|---|---|",
     ]
@@ -761,14 +793,16 @@ async def run_suite(
     limit: int | None = None,
     prompt_role: str | None = None,
     prompt_text: str | None = None,
+    model_override: str = "",
 ) -> list[RunResult]:
     """Execute the suite sequentially, appending each result to a JSONL file.
 
     ``prompt_role``/``prompt_text`` (GEPA validation) swap one role's system
-    prompt for the whole suite and restore it afterwards.
+    prompt for the whole suite and restore it afterwards. ``model_override``
+    forces one model for all roles instead of ``settings.model_for(role)``.
     """
     with prompt_override(prompt_role, prompt_text):
-        return await _run_suite(arms, reps, tiers, out_path, report_path, limit)
+        return await _run_suite(arms, reps, tiers, out_path, report_path, limit, model_override)
 
 
 def _load_done(out_path: Path) -> dict[str, RunResult]:
@@ -795,12 +829,13 @@ async def _run_suite(
     out_path: Path,
     report_path: Path | None,
     limit: int | None = None,
+    model_override: str = "",
 ) -> list[RunResult]:
     """Execute the suite sequentially, appending each result to a JSONL file."""
     suite = build_suite(arms, reps, tiers)
     if limit:
         suite = suite[:limit]
-    engine = BenchEngine()
+    engine = BenchEngine(model_override=model_override)
     workroot = Path(tempfile.gettempdir()) / "memnc-bench" / time.strftime("%Y%m%d-%H%M%S")
     results: list[RunResult] = []
     done = _load_done(out_path)
@@ -831,7 +866,7 @@ async def _run_suite(
     finally:
         await engine.close()
         if report_path is not None and results:
-            write_report(results, report_path)
+            write_report(results, report_path, model=engine.effective_model_label())
             print(f"report written: {report_path}", flush=True)
     return results
 
@@ -844,6 +879,11 @@ def main() -> None:
     parser.add_argument("--out", default="bench-results.jsonl")
     parser.add_argument("--report", default="bench-report.md")
     parser.add_argument("--limit", type=int, default=None)
+    parser.add_argument(
+        "--model",
+        default="",
+        help="force one model for all roles (default: per-role settings.model_for)",
+    )
     parser.add_argument(
         "--prompt-role",
         default=None,
@@ -871,6 +911,7 @@ def main() -> None:
             limit=args.limit,
             prompt_role=prompt_role,
             prompt_text=prompt_text,
+            model_override=args.model,
         )
     )
     ok = sum(1 for r in results if r.success)
