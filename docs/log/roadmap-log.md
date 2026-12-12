@@ -3662,3 +3662,16 @@ amended without sweeping its index).
 ## 2026-12-11 — T3.13 evidence-delta stop rule: debates stop on no new evidence, never on agreement
 
 **Verified.** `should_stop(rounds)` in `src/memnc/schema.py` stops a debate only when no round produced new verifiable evidence (`DEBATE_FRUITLESS_LIMIT` fruitless rounds, trigger `evidence_delta_zero`); agreement, approval and critic scores are never inputs, and cap/budget still win. Evidence: `python -m pytest tests/test_debate.py tests/test_debate_pipeline.py tests/test_done_gate.py -q` → 20 passed; `ruff check src tests` clean (import-order fix in `schema.py`); T3.13 row ticked ✅ and board regenerated via `scripts/board.py`.
+
+## 2026-12-11 — T3.14 ablation: parked
+
+**Gate check.** T3.14 (ablation: arm V vs judge panel vs debate on one task
+set) is gated on T3.12 (arm V) and T6.9 (judge panel) landing on `main`. The
+gate does not pass: `bench/runner.py` still defines `ARMS = ("A","B","C","D",
+"P")` with no arm V, there is no judge-panel wiring in the runtime, and both
+prerequisite rows are still `SUBMITTED` on the board.
+
+**Decision.** Park T3.14 — not done, not cancelled. The prerequisites listed
+in the park note are not yet in place; per the gate rule, do not substitute
+and revisit once T3.12 and T6.9 land. Details in
+`docs/bench/t3.14-ablation-park.md`. The roadmap row stays unticked.
