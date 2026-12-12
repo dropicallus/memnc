@@ -6,7 +6,10 @@ import pytest
 
 from memnc.capacity import (
     DEFAULT_HALF_LIFE_S,
+    HALF_LIFE_DAYS,
+    MIN_TRIALS,
     PROBATION_TRIALS,
+    PROMOTE_LB,
     Phase,
     Profile,
     choose_route,
@@ -14,6 +17,9 @@ from memnc.capacity import (
     in_roster,
     new_profile,
     record,
+    recompute_score,
+    to_dict,
+    profile_from_dict,
     wilson_lower,
 )
 
@@ -115,3 +121,91 @@ def test_idle_proven_route_loses_its_evidence_and_is_demoted_by_current():
     assert p.phase is Phase.PROVEN
     much_later = current(p, 40 * DEFAULT_HALF_LIFE_S)
     assert much_later.phase is Phase.DEGRADED
+
+
+def test_demoted_is_the_canonical_spelling_and_degraded_is_an_alias():
+    assert Phase.DEMOTED == "demoted"
+    assert Phase.DEGRADED is Phase.DEMOTED
+    assert Phase.DEMOTED is Phase("demoted")
+    assert DEFAULT_HALF_LIFE_S == HALF_LIFE_DAYS * 24 * 3600
+    assert HALF_LIFE_DAYS == 7
+
+
+def test_failures_is_derived_from_trials_minus_successes():
+    p = _run(new_profile("r", 0.0), [True] * 15 + [False] * 5)
+    assert p.failures == pytest.approx(5.0)
+    assert new_profile("r", 0.0).failures == 0.0
+
+
+def test_half_life_decay_halves_counters_after_one_half_life_and_not_at_age_zero():
+    p = Profile(route="r", seen=10, trials=10.0, successes=8.0, updated_at=0.0)
+    fresh = current(p, 0.0)  # age 0: untouched
+    assert fresh.trials == pytest.approx(10.0)
+    assert fresh.successes == pytest.approx(8.0)
+    after = current(p, HALF_LIFE_DAYS * 24 * 3600)  # exactly one half-life
+    assert after.trials == pytest.approx(5.0)
+    assert after.successes == pytest.approx(4.0)
+    assert after.seen == 10  # seen is a task count, not decayed evidence
+
+
+def test_promotion_requires_the_configurable_minimum_trial_count():
+    # 15/20 clears the Wilson bound, but with min_trials above 20 the route
+    # stays a candidate until enough (decayed) trials accumulated.
+    p = Profile(route="r", seen=20, trials=20.0, successes=15.0, updated_at=0.0)
+    assert current(p, 0.0, min_trials=MIN_TRIALS).phase is Phase.PROVEN
+    assert current(p, 0.0, min_trials=30).phase is Phase.CANDIDATE
+    assert not in_roster(current(p, 0.0, min_trials=30))
+    # record() honours the same knob.
+    blocked = record(p, True, 0.0, min_trials=30)
+    assert blocked.phase is Phase.CANDIDATE
+
+
+def test_recompute_score_is_pure_and_returns_score_and_state():
+    p = Profile(route="r", seen=20, trials=20.0, successes=15.0, updated_at=0.0)
+    before = to_dict(p)
+    score, phase = recompute_score(p, 0.0)
+    assert to_dict(p) == before  # input untouched
+    assert phase is Phase.PROVEN
+    assert score == pytest.approx(wilson_lower(15.0, 20.0))
+    assert score >= PROMOTE_LB
+    # After one half-life the decayed evidence (7.5/10) no longer clears it.
+    score_later, phase_later = recompute_score(p, HALF_LIFE_DAYS * 24 * 3600)
+    assert phase_later is Phase.CANDIDATE
+    assert score_later == pytest.approx(wilson_lower(7.5, 10.0))
+    assert score_later < score
+
+
+def test_to_dict_profile_from_dict_round_trip():
+    p = _run(new_profile("node-a:qwen", 0.0), [True] * 15 + [False] * 5, now=123.0)
+    data = to_dict(p)
+    assert data["phase"] == "proven"
+    restored = profile_from_dict(data)
+    assert restored == p
+    assert restored.route == p.route
+    assert restored.phase is Phase.PROVEN
+    assert restored.seen == p.seen
+    assert restored.trials == pytest.approx(p.trials)
+    assert restored.successes == pytest.approx(p.successes)
+    assert restored.updated_at == pytest.approx(p.updated_at)
+
+
+def test_profile_from_dict_legacy_file_loads_with_defaults():
+    # A pre-T6.7 file: only route/phase/seen present. Missing fields default.
+    legacy = {"route": "node-b:llama", "phase": "proven", "seen": 42}
+    p = profile_from_dict(legacy)
+    assert p.route == "node-b:llama"
+    assert p.phase is Phase.PROVEN
+    assert p.seen == 42
+    assert p.trials == 0.0
+    assert p.successes == 0.0
+    assert p.updated_at == 0.0
+    # An empty dict still yields a usable candidate profile.
+    empty = profile_from_dict({})
+    assert empty.phase is Phase.CANDIDATE
+    assert empty.route == ""
+    assert empty.seen == 0
+    # The old "degraded" spelling maps onto the canonical demoted state.
+    old = profile_from_dict({"route": "r", "phase": "degraded"})
+    assert old.phase is Phase.DEMOTED
+    # Garbage phase falls back to probation instead of raising.
+    assert profile_from_dict({"route": "r", "phase": "banana"}).phase is Phase.CANDIDATE
