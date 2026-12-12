@@ -347,6 +347,23 @@ def classify_exception(exc: BaseException | None) -> FailureClass:
     if any(m in text for m in ("invalid request", "invalid argument")):
         return FailureClass(INVALID_REQUEST, f"invalid input: {exc}"[:200], False)
 
+    # Typed transient kinds before the generic marker fallback: "429 too many
+    # requests" is not a 5xx and "no json object found" is not terminal, but
+    # both used to land in SERVER/UNKNOWN and lose their retry handling.
+    for marker, kind in (
+        ("429", RATE_LIMIT),
+        ("too many requests", RATE_LIMIT),
+        ("rate limit", RATE_LIMIT),
+        ("cas conflict", CAS_CONFLICT),
+        ("conflict", CAS_CONFLICT),
+    ):
+        if marker in text:
+            return FailureClass(kind, f"transient: {exc}"[:200], True)
+    if type_name not in ("valueerror", "typeerror") and any(
+        m in text for m in _INVALID_MARKERS
+    ):
+        return FailureClass(INVALID_OUTPUT, f"invalid output: {exc}"[:200], True)
+
     # Message-marker fallback, terminal first ("404 model not found" must not
     # match a generic retry marker), then retryable.
     if any(m in text for m in _TERMINAL_MARKERS):
