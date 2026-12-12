@@ -184,6 +184,8 @@ def classify_exception(exc: BaseException | None) -> FailureClass:
             return FailureClass(
                 UNSUPPORTED_MODEL, f"model unsupported: {exc}"[:200], False
             )
+        if any(m in text for m in ("400", "bad request", "payload too large")):
+            return FailureClass(BAD_REQUEST, f"invalid request: {exc}"[:200], False)
         for marker, kind in (
             ("429", RATE_LIMIT),
             ("too many requests", RATE_LIMIT),

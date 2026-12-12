@@ -98,9 +98,10 @@ def test_retryable_retries_then_fails(store):
         raise _Boom("503 service unavailable")
 
     policy = RetryPolicy(max_attempts=3, base_delay=0.0, jitter=0.0)
-    for _ in range(3):
+    for _ in range(2):
         rec = run_durable(store, rec.id, work, policy)
         assert rec.state == RETRYING
+    rec = run_durable(store, rec.id, work, policy)
     assert calls["n"] == 3
     assert rec.attempts == 3
     assert rec.state == FAILED
