@@ -134,7 +134,9 @@ x-mesh-service: &mesh-service
 
 services:
   nats:
-    image: nats:2.10-alpine
+    # Tag plus digest (T11.14): the digest is what actually runs; bump both
+    # together when the server version changes.
+    image: nats:2.10-alpine@sha256:b83efabe3e7def1e0a4a31ec6e078999bb17c80363f881df35edc70fcb6bb927
     restart: unless-stopped
     # H4: NKey mode (NATS_CONF set) uses per-node identities from
     # secrets/nats.conf; token mode keeps the H3 shared-token guard.

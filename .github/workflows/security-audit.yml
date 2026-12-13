@@ -1,0 +1,41 @@
+# Security audit: dependency vulnerability scan (pip-audit) + filesystem
+# scan (trivy) over Dockerfiles, compose files and the lockfile.
+#
+# Standard pull_request trigger: no secrets are required, so the workflow also
+# runs unprivileged on fork PRs. Both jobs block: pip-audit on known
+# advisories, trivy on HIGH/CRITICAL findings (exit-code 1).
+name: Security audit
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  pip-audit:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+      - uses: astral-sh/setup-uv@d4b2f3b6ecc6e67c4457f6d3e41ec42d3d0fcb86 # v5
+      - name: Export requirements from uv.lock
+        run: uv export --no-dev --no-emit-project --no-hashes -o requirements.txt
+      - name: Run pip-audit against the exported requirements
+        run: uvx pip-audit --requirement requirements.txt --strict --desc
+
+  trivy:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+      # Not the GitHub action: aquasecurity/trivy-action resolves setup-trivy as a
+      # floating dependency that fails to download ("unable to find version
+      # v0.2.1"). Running the official image by digest keeps CI identical to
+      # `make audit` and makes the artifact pinning real.
+      - name: Trivy filesystem scan
+        run: >-
+          docker run --rm -v "$PWD:/src"
+          aquasec/trivy:0.57.1@sha256:5c59e08f980b5d4d503329773480fcea2c9bdad7e381d846fbf9f2ecb8050f6b
+          fs --scanners vuln,secret,misconfig --severity HIGH,CRITICAL
+          --ignore-unfixed --no-progress --exit-code 1 /src
