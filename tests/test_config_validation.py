@@ -30,6 +30,16 @@ def test_claim_poll_must_be_positive():
         Settings(claim_poll_s=0)
 
 
+def test_node_labels_split_on_commas_and_spaces():
+    assert Settings(node_labels="gpu:amd,self-hosted").label_list == [
+        "gpu:amd",
+        "self-hosted",
+    ]
+    assert Settings(node_labels="").label_list == []
+    # duplicates collapse, order stays as written
+    assert Settings(node_labels="a, a  b,a").label_list == ["a", "b"]
+
+
 def test_claim_synergy_min_ratio_is_a_fraction():
     assert Settings(claim_synergy_min_ratio=0.5).claim_synergy_min_ratio == 0.5
     with pytest.raises(ValidationError):

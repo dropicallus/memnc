@@ -35,11 +35,13 @@ Generated from the Part I tables by `scripts/board.py`. Edit the rows, not this 
 | T11.7 | VRAM reservation released when the task is terminal | WORKING |
 | T11.20 | Live verification of #47 on both nodes (T11.1–T11.7) and the history rewrite (owner for... | SUBMITTED |
 
-### P1 — next (14)
+### P1 — next (18)
 
 | ID | Task | State |
 |---|---|---|
 | T1.7 | Complexity hotspots: split the largest functions so each change is testable. Done: fsm.... | WORKING |
+| T2.7 | Behavior digest per bench round, stored with the SIM edit | SUBMITTED |
+| T3.15 | Staged evaluation: tier-stratified 6-task pre-screen, full 24 only for the winner | SUBMITTED |
 | T4.2 | Mid-turn suspension: AWAITING_HUMAN + continuation cursor | SUBMITTED |
 | T6.7 | Capacity profile per node:model: candidate probation (20 tasks), Wilson-bound promotion... | WORKING |
 | T6.9 | Score panel: independent blind judges, log-odds pooling, ledger weights | SUBMITTED |
@@ -53,6 +55,8 @@ Generated from the Part I tables by `scripts/board.py`. Edit the rows, not this 
 | T11.25 | Workload identity: short-lived, attestable SPIFFE-compatible identities issued at enrol... | SUBMITTED |
 | T11.26 | Cross-vendor agent handoff through an A2A v1.0 gateway at the edge. A2A is hosted by th... | SUBMITTED |
 | T11.27 | Observability follows the OpenTelemetry GenAI semantic conventions (agent spans, token ... | SUBMITTED |
+| T11.30 | Per-project execution routing, decided at claim: the task carries its project and runne... | SUBMITTED |
+| T11.33 | Workflow executor: one workflow run becomes mesh tasks, one job per task, and the job's... | SUBMITTED |
 
 ### P2 — later (9)
 
@@ -63,7 +67,7 @@ Generated from the Part I tables by `scripts/board.py`. Edit the rows, not this 
 | T9.8 | Twin collected by the orchestrator; mesh.resources.view request/reply endpoint (MM2) | WORKING |
 | T9.10 | Serving and control adapters: llauncher, Ollama, docker, llama-server (MM4, memnc.control) | WORKING |
 | T10.2 | Distribution and deployment | SUBMITTED |
-| T11.14 | Image pins by digest (nats, python) and pip-audit / trivy in CI — plan §21.4 item 2 | SUBMITTED |
+| T11.14 | Image pins by digest (nats, python) and pip-audit / trivy in CI — plan §21.4 item 2 | WORKING |
 | T11.15 | Container hardening profile as an opt-in override — plan §21.4 item 3 | SUBMITTED |
 | T11.22 | Pin the opencode installer by version and checksum in the worker image (review F10) | SUBMITTED |
 | T11.23 | Pheromone slug migration: entries keyed before the _SLUG_BAD change are orphaned (revie... | SUBMITTED |
@@ -72,7 +76,7 @@ Generated from the Part I tables by `scripts/board.py`. Edit the rows, not this 
 
 None.
 
-### Deferred (16)
+### Deferred (17)
 
 | ID | Task | State |
 |---|---|---|
@@ -92,10 +96,11 @@ None.
 | T9.11 | Cost model from measured load times (MM5) | DEFERRED |
 | T10.4 | AutoSwarm outlook (heterogeneous harnesses under one roof) | DEFERRED |
 | T11.16 | Per-task subject isolation (NATS accounts) — plan §21.4 item 4 | DEFERRED |
+| T11.31 | Research harness (kind = "research"): no worktree, run one command on a named node, rec... | DEFERRED |
 
-### Completed (57)
+### Completed (59)
 
-T1.1, T1.2, T1.3, T1.5, T1.6, T2.1, T2.2, T2.3, T2.4, T2.5, T2.6, T3.1, T3.2, T3.3, T3.4, T3.5, T3.6, T3.7, T3.13, T3.9, T4.1, T4.3, T4.4, T4.5, T4.6, T4.8, T5.2, T5.7, T6.1, T6.8, T7.1, T7.3, T8.1, T8.2, T8.3, T8.4, T8.5, T8.6, T8.7, T8.8, T8.9, T9.1, T9.2, T9.3, T9.4, T9.5, T9.7, T9.9, T10.1, T10.3, T10.6, T10.7, T11.8, T11.9, T11.10, T11.11, T11.28
+T1.1, T1.2, T1.3, T1.5, T1.6, T2.1, T2.2, T2.3, T2.4, T2.5, T2.6, T3.1, T3.2, T3.3, T3.4, T3.5, T3.6, T3.7, T3.13, T3.9, T4.1, T4.3, T4.4, T4.5, T4.6, T4.8, T5.2, T5.7, T6.1, T6.8, T7.1, T7.3, T8.1, T8.2, T8.3, T8.4, T8.5, T8.6, T8.7, T8.8, T8.9, T9.1, T9.2, T9.3, T9.4, T9.5, T9.7, T9.9, T10.1, T10.3, T10.6, T10.7, T11.8, T11.9, T11.10, T11.11, T11.28, T11.29, T11.32
 
 ### Canceled (2)
 
@@ -164,6 +169,7 @@ One worker, several harnesses; per-task selection.
 | T2.4 | OpenCode harness, also inside the worker container | ✅ | §15.4, §15.4.1 |
 | T2.5 | Discuss harness with tests | ✅ | §16.5 |
 | T2.6 | Foreign-harness tool/approval routing over NATS | ✅ | P5.5 (§19.2) · **P1**: foreign agents join through the standards in T11.24 and T11.26 |
+| T2.7 | Behavior digest per bench round, stored with the SIM edit | ☐ | **P1** · HarnessWorld (arXiv 2612.15249): the behavior state, not the lookahead, carries candidate selection (63.6 → 49.7 without it). The bench already emits the raw material: `RunResult` in `bench/runner.py` carries `llm_calls`, `revisions`, `tokens_in/out`, `output_files`, `issues`, `tier`. Add a pure `behavior_digest(rows)` (no LLM) aggregating per arm and prompt version — median calls and revisions per task, tokens per solved task, issue-class histogram, solved per tier — store it on the SIM edit (`sim.record_edit(..., behavior=...)`) and print it in `sim.digest()`. Then two harness or prompt versions are comparable when their pass rate is equal. Acceptance: tests for two arms with the same pass rate but different issue histograms, one real `sim digest` output cited in the log |
 
 ## E3 Backlog and scheduling
 
@@ -183,6 +189,7 @@ Plan-level queue, claims, routing by evidence.
 | T3.12 | Arm V: verifier baseline (one model, deterministic checks, one repair round) | ☐ | **P0** · `bench/runner.py`: add arm `V` to `ARMS` and `_produce_files`. One solution pass, run the task's deterministic checkers on the files, feed only the failing checker output back in exactly one repair round, verify again; record tokens and rounds. No critic, no second model, no debate. `--arms V` must work and the report must list V like any other arm. Acceptance: `pytest tests/test_bench_runner.py -q` green with tests for first-pass green, repaired, still failing; one real `--arms V --reps 1 --limit 3` run whose JSONL is cited in the log. Why: the verifier, not the second model round, carries the gain (Huang, ICLR 2024: self-correction without external feedback drops GSM8K 95.5 → 89.0; Two Calls 2607.26922: 86.2 % comes from the checker). Log: 2026-12-11 |
 | T3.13 | Stop debates on evidence delta, never on agreement | ✅ | **P1** · pure `should_stop(rounds)` beside the critic loop (grep `critic_streak`), counting rounds since the last new verifiable evidence: a new failing check, a new defect id, a changed diff hunk. Approval, agreement and the critic score must not be inputs. Stop after `R=2` fruitless rounds, still honouring cap and budget. One ledger event `debate.stop` with trigger `evidence_delta_zero` or `budget`/`cap`. Acceptance: tests for (1) unchanged diff plus repeated approval stops only at R and names `evidence_delta_zero`, (2) a new failing check resets the counter, (3) budget and cap still win; `pytest -q` green. Wired 2026-12-12: `worker._debate_round` runs after the three gates and stamps the snapshot, `fsm._verdict` refuses the revision on the stamp; evidence `tests/test_debate_wiring.py`. Why: agreement is anti-correlated with correctness (Cost of Consensus: 90.1 % consensus at lower accuracy). Log: 2026-12-11, 2026-12-12 |
 | T3.14 | Ablation: arm V vs judge panel vs debate on one task set | ☐ | **P2** · gated: start only when T3.12 (arm V) and T6.9 (panel) are on `main`; if either is missing, park and report, do not substitute. Run arms A, V, V plus panel and the T3.13 debate arm on the same tasks, reps and temperature ladder with one judge model for all arms. Report accuracy, tokens in/out, wall-clock and cost per solved task in the JSONL, the report and one dated log entry. The panel becomes default only if it beats arm V at equal or lower cost; on a tie keep arm V and say so. Log: 2026-12-11 |
+| T3.15 | Staged evaluation: tier-stratified 6-task pre-screen, full 24 only for the winner | ☐ | **P1** · Cuts candidate cost without a learned predictor. HarnessWorld (arXiv 2612.15249) saved by running 3,234 instead of 8,634 evaluations, not by forecasting better: its selector has 8.4 pp MAE and ρ = 0.22, while one memnc task is 4.2 pp — a world model cannot resolve that. `bench/runner.py` plus the GEPA loop: score every candidate on a fixed, tier-stratified 6-of-24 subset (2 easy, 2 medium, 2 hard, seed recorded), keep only the winner, run the full 24 on it, and write subset score, full score and their delta into the same JSONL row. The delta per run is the calibration table — if it drifts above the subset margin, the pre-screen is too small and the row says so. Acceptance: `--screen 6` works for arms A and V, the JSONL carries both scores, tests cover the deterministic subset draw and the promotion rule, one real run cited in the log |
 | T3.9 | Pheromone routing: init, selection, worker honouring, decay | ✅ | **P2** · §14.15.10 — `pheromone.py` (ACO score τ^α·η^β, seeded from the rescue matrix), selection via `route_strategy`, terminal-state deposits, periodic decay loop in the orchestrator |
 | T3.10 | Swarm-to-human legibility (discussion first) | ⏸ | §14.15.11 · deferred, roadmap §22 |
 
@@ -326,7 +333,7 @@ covered by CI, **not yet run on the live two-node mesh**.
 | T11.11 | Harness children get the allow-listed environment (`OPENCODE_ENV_PASS`, `PI_ENV_PASS`) | ✅ | PR #41 merged |
 | T11.12 | Token-mode branch removed from compose (`NATS_CONF:?` only) — plan §21.4 item 1 | ☐ | **P1** · still open: compose keeps the `NATS_TOKEN` branch; needs all nodes on seeds first |
 | T11.13 | NATS bind address: plan §21.2 says loopback by default, compose publishes 4222 and 6222 on all interfaces | 🟡 | **P1** · `NATS_BIND` defaults to 127.0.0.1 (commit d65aebd); a multi-host hub must set it; live check on the owner's hub open |
-| T11.14 | Image pins by digest (`nats`, `python`) and `pip-audit` / `trivy` in CI — plan §21.4 item 2 | ☐ | **P2** · Actions are SHA-pinned (PR #45); images and audit are not |
+| T11.14 | Image pins by digest (`nats`, `python`) and `pip-audit` / `trivy` in CI — plan §21.4 item 2 | 🟡 | **P2** · `.github/workflows/security-audit.yml` (pip-audit + trivy) written but still untracked; `nats:2.10-alpine` is tag-pinned and there is no `make audit` target |
 | T11.15 | Container hardening profile as an opt-in override — plan §21.4 item 3 | ☐ | **P2** · base compose stays simple by design |
 | T11.16 | Per-task subject isolation (NATS accounts) — plan §21.4 item 4 | ⏸ | only if untrusted nodes ever join |
 | T11.17 | SSH broker: workers never hold keys; each use needs human approval (Telegram or CLI). Also drops the `~/.ssh` and opencode-config mounts from worker containers (review F4) | ☐ | **P1** · new component, design agreed in principle, not built; mounts still present in compose |
@@ -341,6 +348,11 @@ covered by CI, **not yet run on the live two-node mesh**.
 | T11.27 | Observability follows the OpenTelemetry GenAI semantic conventions (agent spans, token and cost metrics). Adopted by Google Cloud, AWS, Azure and Datadog. Telemetry is logs and monitoring tools today | ☐ | **P1**, standard (CNCF; plan D7) |
 | T11.28 | Per-role tool scope: planner and critic get read-only tools, coder keeps write and shell. Enforced in the list offered to the model and at dispatch (AGENTS.md: tool scope is per role) | ✅ | **P0** · PR #49 merged (33a1ad9); CI green; tests in `tests/test_tool_scope.py` |
 | T11.23 | Pheromone slug migration: entries keyed before the `_SLUG_BAD` change are orphaned (review F11) | ☐ | **P2** · needs an owner decision: re-key, or drop the old bucket on upgrade |
+| T11.29 | Project dimension: `projects.toml` registry (name, roadmap, kind, repo_root, bucket), per-project row readers (`board.rows` for code, `projects.research_rows` for checkbox roadmaps), read-only union view. The board stays one renderer; a project is a column, not a second board | ✅ | **P1** · `src/memnc/projects.py`, `scripts/board.py --all` / `--project`; 6 tests in `tests/test_projects.py` |
+| T11.30 | Per-project execution routing, decided at claim: the task carries its project and runner labels, the node compares them against what it advertised (bucket, repository, labels), and only a matching instance claims. Needs `Project.bucket` to reach the task, `BacklogStore(bucket=)` instead of the module constant, and a project label in the claim predicate | ☐ | **P1** · no code path yet: every worker claims `memnc-backlog` and `satisfies()` knows only roles/model/vram, so a theta row would run in the memnc worktree |
+| T11.31 | Research harness (`kind = "research"`): no worktree, run one command on a named node, record seed, GPU and artifact paths as JSONL, and point the board row's evidence at the artifact. Acceptance: TH-02 runs end to end from a board row and the artifact survives a worker restart | ⏸ | **P1** · DEFERRED until T11.30; theta runs stay manual |
+| T11.32 | Workflow files: CI shape (`jobs`, `needs`, `runs-on`, `steps` as `run` or local `uses:`), validated before dispatch. `runs-on` compiles into the task's claim predicate (the node matches it against its own labels at claim time, no routing table), `environment:` is a human gate, an unknown key or a marketplace action is an error. `workflows/coding.yml`, `workflows/research.yml`, composite actions in `.memnc/actions/` | ✅ | **P1** · `src/memnc/workflow.py`, `scripts/workflow.py lint/plan`, 12 tests in `tests/test_workflow.py`; lint reports `research.yml: 5 jobs, 7 steps, 1 gate, 2 local actions, labels gpu:amd, self-hosted` |
+| T11.33 | Workflow executor: one workflow run becomes mesh tasks, one job per task, and the job's `runs-on` labels travel with the task so a node decides at claim (`try_claim` → `satisfies`) whether it may take it. A gate job parks as `WAIT_INPUT`, every step's output and artifact path lands in the run record. A planner authors the file and uses the validator's message as its repair signal. Blocked on one schema gap: `TaskNeeds`/`NodeInfo` have no labels | ☐ | **P1** · no executor yet: `scripts/workflow.py plan` prints the graph, nothing dispatches it |
 
 **Exit criteria:** every 🟡 row above has a live check recorded in
 `docs/log/roadmap-log.md`; T11.12 and T11.13 have a decision recorded in plan

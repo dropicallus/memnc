@@ -889,6 +889,7 @@ class Worker:
                         disk_models=list(self._disk_models),
                         vram_gb=self.settings.node_vram_gb,
                         gpu=self.settings.node_gpu,
+                        labels=self.settings.label_list,
                         # The harness this node's instances run by default;
                         # a task may override it via TaskSubmission.
                         harness=self.settings.harness_coder,

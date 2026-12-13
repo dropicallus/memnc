@@ -3831,3 +3831,85 @@ existing scripts keep working unchanged.
 **Verified (offline).** `python -m pytest tests/test_backend_control.py tests/test_control.py -q` -> 36 passed; `tests/test_model_intents.py` -> 11 passed. No live backend was started or stopped.
 
 **Still open.** Live fleet verification per the new runbook on node-a and node-b is pending; T9.10 stays `WORKING` until both nodes' evidence is recorded here.
+
+## 2026-12-13 — T2.7 / T3.15: what HarnessWorld buys memnc (and what it does not)
+
+**Source.** HarnessWorld (arXiv 2612.15249, full text in the research corpus) replaces a candidate's real benchmark run with a learned world model over harness state (code, behavior description, score) and rolls out edit paths before paying for one real evaluation. AppWorld 33.0 → 63.6 TGC against 61.9 for full evaluation, at 3,234 instead of 8,634 scored executions.
+
+**Two rows added, both because the paper's own numbers point at the cheap half.** T3.15 takes the cost lever without the model: a tier-stratified 6-of-24 pre-screen, full 24 only for the winner, and both numbers recorded side by side so the pre-screen is calibrated by measurement instead of by a predictor. T2.7 takes the representation: a deterministic behavior digest per bench round (calls, revisions, tokens per solved task, issue histogram, solved per tier) stored on the SIM edit, so two harness versions stay comparable when their pass rate ties. The paper's ablation is the argument — removing the behavior state costs 13.9 pp, removing the lookahead does not.
+
+**Rejected, with reasons.** A learned world model over SIM transitions: its selector has 8.4 pp MAE and ρ = 0.22, while one memnc task is 4.2 pp of the score, so it cannot rank candidates this bench can distinguish, and the pool would need far more than the transitions SIM has today. Lookahead depth 3–4: multiplies proposer calls on a single GPU where rollouts are already the bottleneck. A forecaster on top of pheromone routing: `routing.py`/`pheromone.py` already assign credit from real outcomes; a second, correlated estimator would only starve edges on a confident mistake.
+
+**Kept as a rule, not a row.** The paper's acceptance gate — no regression on a second split *and* strict improvement on one — is stricter than "bench green plus CI green". T2.7 and T3.15 both require the recorded delta, which is the same discipline with the data memnc actually has.
+
+**Verified.** `python scripts/board.py --check` clean; `.venv/bin/python -m pytest tests/test_board.py -q` → 2 passed.
+
+## 2026-12-13 — T11.29: one mesh, several projects (board side)
+
+**What changed.** `projects.toml` at the repository root lists projects: name,
+roadmap, `kind` (`code` or `research`), `repo_root`, `bucket`. `src/memnc/projects.py`
+loads it (env expansion, relative paths against the repository), reads a code roadmap
+through `board.rows` and a research roadmap through its `### P<n>` phases plus
+`- [ ] **TH-01 · Title**` checkboxes, and merges both into a read-only view.
+`scripts/board.py --all` prints that union with a project column; `--project <name>`
+prints one project. The generated board block, `--check` and the row grammar are
+unchanged: a project is a column, not a second board.
+
+**Why not a second board.** The board is a renderer over one file, the backlog is one
+KV bucket with CAS claiming, and a worker binds one `worktree_repo_root`. Two boards
+would mean two feeders, two buckets and a shared node pool where neither feeder sees
+the other's starvation. The dimension belongs in the registry and in routing.
+
+**Why not Fabro.** `fabro-sh/fabro` defines workflows as Graphviz DOT graphs with
+human gates, per-node model routing and git checkpoints — close to what a research
+harness needs. It is also a separate Rust server with its own run store and sandboxes,
+i.e. a second scheduler over the same GPU pool. memnc already has claims, gates
+(`WAIT_INPUT`), routing and an event ledger; adopting the server would split the
+source of truth. DOT stays a reference for the graph syntax if branching is ever
+needed; today a project needs a step list and a different verifier, not a graph engine.
+
+**Verified.** `python scripts/board.py --all` → 132 rows, `theta` rows carry
+`TH-01 COMPLETED P0` and `TH-02 SUBMITTED P0`; `--check` exit 0;
+`ruff check src/memnc/projects.py scripts/board.py tests/test_projects.py` clean;
+`pytest tests/test_projects.py -q` → 6 passed.
+
+**Open.** T11.30 (bucket and repo per project: no task-level field, routing is per
+worker/feeder) and T11.31 (research harness: no worktree, run plus artifacts).
+
+## 2026-12-13 — T11.32: workflows as files, CI as the template
+
+**What.** `workflows/coding.yml` and `workflows/research.yml` describe a run the
+way a CI file does: `jobs` with `needs` as the DAG, `runs-on` as a node label,
+`steps` as either `run:` or a local composite action under
+`.memnc/actions/<name>`, and `environment:` on a job that must park for a human.
+`src/memnc/workflow.py` parses and validates; `scripts/workflow.py lint|plan|list`
+is the entry point. The .dot parser is gone, not kept alongside.
+
+**Why CI and not a graph language.** The executor already has the two pieces CI
+assumes: a scheduler with a durable queue (NATS/JetStream) and runners that
+declare labels. A CI file is therefore a description of what the mesh already
+does, and a planner has millions of examples of its shape to imitate. DOT had no
+`needs`, no gate and no way to name a runner.
+
+**Deliberately absent.** Marketplace actions, matrices, service containers,
+`if:` and expressions other than `${{ inputs.<name> }}` in an action and
+`${{ needs.<job>.outputs.<name> }}` in a job. An unknown key is an error naming
+the key, the job and the step: that message is the planner's repair signal, not a
+hint for a human.
+
+**Evidence.** `scripts/workflow.py lint` → `coding.yml: 5 jobs, 5 steps, 1 gate,
+2 local actions, labels self-hosted` and `research.yml: 5 jobs, 7 steps, 1 gate,
+2 local actions, labels gpu:amd, self-hosted`, exit 0;
+`pytest tests/test_workflow.py -q` → 12 passed; `ruff check src tests scripts`
+clean; `scripts/board.py --check` exit 0; full suite `1749 passed, 8 failed`,
+the 8 in `test_command_finished_task.py` are the pre-existing T11.5 failure.
+
+**Open.** T11.33 is the executor: nothing dispatches a workflow yet, `plan` only
+prints it. T11.30 still gates T11.31, so theta rows stay manual.
+
+**Correction (same day).** `runs-on` is not a routing table: it is decided at
+claim. The job's labels travel with the task, each node advertises its own, and
+`try_claim` → `schema.satisfies` decides whether that claiming instance may take
+it. Same for the project dimension (T11.30): no per-project worker binding is
+needed, the project is one more field in the claim predicate. Consequence for
+T11.33: the executor's job is to write labels onto the task, not to pick a node.
