@@ -1,0 +1,53 @@
+# Research: one board row in, one measured artifact out.
+# No diff, no worktree. The verifier is a number plus a file that survives a restart.
+name: research-run
+on: [board]
+
+jobs:
+  preflight:
+    name: Preflight
+    runs-on: gpu:amd
+    steps:
+      - name: Torch sees the GPU
+        run: python -c "import torch; assert torch.cuda.is_available(); print(torch.__version__, torch.cuda.get_device_name(0))"
+
+  prepare:
+    name: Prepare environment
+    needs: preflight
+    runs-on: gpu:amd
+    steps:
+      - name: Install the library
+        run: python -m pip install -q wsl-theta==1.0.2
+      - uses: ./.memnc/actions/fetch-weights
+        with:
+          repo: weightspacelabs/theta-200M
+          dir: weights/theta-200M
+
+  experiment:
+    name: Smoke encode and decode
+    needs: prepare
+    runs-on: gpu:amd
+    timeout-minutes: 30
+    steps:
+      - name: Roundtrip resnet18
+        run: python scripts/smoke_200m.py --seed 0 --out out/th02.json
+      - name: Same keys and shapes
+        run: python scripts/check_state_dict.py out/th02.json
+
+  review:
+    name: Accept the measurement
+    needs: experiment
+    runs-on: self-hosted
+    environment: research-accept
+    steps:
+      - name: Summarize the run
+        run: python scripts/summarize_run.py out/th02.json
+
+  record:
+    name: File the artifact
+    needs: review
+    runs-on: self-hosted
+    steps:
+      - uses: ./.memnc/actions/record-run
+        with:
+          artifact: out/th02.json

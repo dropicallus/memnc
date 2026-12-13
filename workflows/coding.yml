@@ -1,0 +1,49 @@
+# Coding: the row is the goal, the diff is the artifact, the verifier is deterministic.
+# main is never a target here: the last job stops at a gate a human walks through.
+name: coding-run
+on: [board]
+
+env:
+  PYTHON: .venv/bin/python
+
+jobs:
+  lint:
+    name: Lint
+    runs-on: self-hosted
+    steps:
+      - uses: ./.memnc/actions/python-verify
+        with:
+          paths: src tests
+
+  tests:
+    name: Tests
+    needs: lint
+    runs-on: self-hosted
+    timeout-minutes: 20
+    steps:
+      - name: Pytest
+        run: .venv/bin/python -m pytest tests/ -q
+
+  secrets:
+    name: Secret scan
+    needs: tests
+    runs-on: self-hosted
+    steps:
+      - name: Gitleaks
+        run: gitleaks detect --no-git --redact
+
+  review:
+    name: Review the diff
+    needs: secrets
+    runs-on: self-hosted
+    environment: code-review
+    steps:
+      - name: Show the change
+        run: git --no-pager diff --stat
+
+  log:
+    name: Board stays consistent
+    needs: review
+    runs-on: self-hosted
+    steps:
+      - uses: ./.memnc/actions/board-check

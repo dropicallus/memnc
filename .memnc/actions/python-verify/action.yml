@@ -1,0 +1,13 @@
+name: python-verify
+description: Ruff and pytest over a path list. The default verifier for a code row.
+on: [manual]
+
+jobs:
+  verify:
+    name: Lint and test
+    runs-on: self-hosted
+    steps:
+      - name: Ruff
+        run: .venv/bin/python -m ruff check ${{ inputs.paths }}
+      - name: Pytest
+        run: .venv/bin/python -m pytest tests/ -q
