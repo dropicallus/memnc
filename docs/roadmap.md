@@ -35,7 +35,7 @@ Generated from the Part I tables by `scripts/board.py`. Edit the rows, not this 
 | T11.7 | VRAM reservation released when the task is terminal | WORKING |
 | T11.20 | Live verification of #47 on both nodes (T11.1–T11.7) and the history rewrite (owner for... | SUBMITTED |
 
-### P1 — next (18)
+### P1 — next (17)
 
 | ID | Task | State |
 |---|---|---|
@@ -56,7 +56,6 @@ Generated from the Part I tables by `scripts/board.py`. Edit the rows, not this 
 | T11.26 | Cross-vendor agent handoff through an A2A v1.0 gateway at the edge. A2A is hosted by th... | SUBMITTED |
 | T11.27 | Observability follows the OpenTelemetry GenAI semantic conventions (agent spans, token ... | SUBMITTED |
 | T11.30 | Per-project execution routing, decided at claim: the task carries its project and runne... | SUBMITTED |
-| T11.33 | Workflow executor: one workflow run becomes mesh tasks, one job per task, and the job's... | SUBMITTED |
 
 ### P2 — later (9)
 
@@ -76,7 +75,7 @@ Generated from the Part I tables by `scripts/board.py`. Edit the rows, not this 
 
 None.
 
-### Deferred (17)
+### Deferred (18)
 
 | ID | Task | State |
 |---|---|---|
@@ -97,6 +96,7 @@ None.
 | T10.4 | AutoSwarm outlook (heterogeneous harnesses under one roof) | DEFERRED |
 | T11.16 | Per-task subject isolation (NATS accounts) — plan §21.4 item 4 | DEFERRED |
 | T11.31 | Research harness (kind = "research"): no worktree, run one command on a named node, rec... | DEFERRED |
+| T11.33 | Workflow executor: one workflow run becomes mesh tasks, one job per task, and the job's... | DEFERRED |
 
 ### Completed (59)
 
@@ -352,7 +352,7 @@ covered by CI, **not yet run on the live two-node mesh**.
 | T11.30 | Per-project execution routing, decided at claim: the task carries its project and runner labels, the node compares them against what it advertised (bucket, repository, labels), and only a matching instance claims. Needs `Project.bucket` to reach the task, `BacklogStore(bucket=)` instead of the module constant, and a project label in the claim predicate | ☐ | **P1** · no code path yet: every worker claims `memnc-backlog` and `satisfies()` knows only roles/model/vram, so a theta row would run in the memnc worktree |
 | T11.31 | Research harness (`kind = "research"`): no worktree, run one command on a named node, record seed, GPU and artifact paths as JSONL, and point the board row's evidence at the artifact. Acceptance: TH-02 runs end to end from a board row and the artifact survives a worker restart | ⏸ | **P1** · DEFERRED until T11.30; theta runs stay manual |
 | T11.32 | Workflow files: CI shape (`jobs`, `needs`, `runs-on`, `steps` as `run` or local `uses:`), validated before dispatch. `runs-on` compiles into the task's claim predicate (the node matches it against its own labels at claim time, no routing table), `environment:` is a human gate, an unknown key or a marketplace action is an error. `workflows/coding.yml`, `workflows/research.yml`, composite actions in `.memnc/actions/` | ✅ | **P1** · `src/memnc/workflow.py`, `scripts/workflow.py lint/plan`, 12 tests in `tests/test_workflow.py`; lint reports `research.yml: 5 jobs, 7 steps, 1 gate, 2 local actions, labels gpu:amd, self-hosted` |
-| T11.33 | Workflow executor: one workflow run becomes mesh tasks, one job per task, and the job's `runs-on` labels travel with the task so a node decides at claim (`try_claim` → `satisfies`) whether it may take it. A gate job parks as `WAIT_INPUT`, every step's output and artifact path lands in the run record. A planner authors the file and uses the validator's message as its repair signal. Blocked on one schema gap: `TaskNeeds`/`NodeInfo` have no labels | ☐ | **P1** · no executor yet: `scripts/workflow.py plan` prints the graph, nothing dispatches it |
+| T11.33 | Workflow executor: one workflow run becomes mesh tasks, one job per task, and the job's `runs-on` labels travel with the task so a node decides at claim (`try_claim` → `satisfies`) whether it may take it. A gate job parks as `WAIT_INPUT`, every step's output and artifact path lands in the run record. A planner authors the file and uses the validator's message as its repair signal | ⏸ | **P1** · DEFERRED: `src/memnc/executor.py` dispatches jobs in `needs` order with labels in `needs.labels`, gate jobs at `gate="always"`, `${{ needs.x.outputs.y }}` resolution and a per-run JSON record; `scripts/workflow.py run [--dry-run]`. Dry run verified against `coding.yml`. Missing: the live path returns only a task id, so a later job's `needs` outputs stay unresolved until the mesh result is fed back (poll or `JobResult` from the caller); no live run yet, mesh is off |
 
 **Exit criteria:** every 🟡 row above has a live check recorded in
 `docs/log/roadmap-log.md`; T11.12 and T11.13 have a decision recorded in plan

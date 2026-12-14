@@ -3913,3 +3913,25 @@ claim. The job's labels travel with the task, each node advertises its own, and
 it. Same for the project dimension (T11.30): no per-project worker binding is
 needed, the project is one more field in the claim predicate. Consequence for
 T11.33: the executor's job is to write labels onto the task, not to pick a node.
+
+**Workflow executor, first slice (T11.33, deferred on the result feed).** The
+executor turns a validated workflow into work instead of a picture of it:
+`src/memnc/executor.py` walks `workflow.order()`, builds one `TaskSubmission`
+per job with the job's `runs-on` labels in `needs.labels` (so `satisfies()`
+decides at claim), sets `gate="always"` for a job with `environment:`, resolves
+`${{ needs.<job>.outputs.<name> }}` from what earlier jobs reported, and writes
+one JSON record per run after every job so a failure leaves the earlier jobs
+visible. An unknown job or output name is a `WorkflowError` naming the known
+outputs, which is the message a planner repairs from. `scripts/workflow.py run
+--dry-run` prints each submission (labels, gate, context) without touching the
+bus; `run` without the flag submits over `mesh.task.submit.<node>`.
+
+Verified: `pytest tests/test_executor.py` 7 passed; dry run on `workflows/coding.yml`
+produced 5 jobs in `needs` order, `review` at `gate="always"` with its
+environment note, labels `self-hosted` / `gpu:amd` per job, and
+`.memnc/runs/<id>.json`.
+
+Still open, hence `⏸`: the live submit path returns a task id only, so a job
+that consumes an earlier job's outputs has nothing to resolve unless the caller
+returns a `JobResult` with outputs. Needs a result feed (poll the task or read
+the journal) before a multi-job run can complete unattended.
