@@ -3,7 +3,6 @@ name: memnc
 # Shared by every service. Inference endpoints are external to this stack.
 x-mesh-env: &mesh-env
   NATS_URL: ${NATS_URL:-nats://nats:4222}
-  NATS_TOKEN: ${NATS_TOKEN:?NATS_TOKEN must be set (e.g. in .env) — a shared token IS the mesh auth, never ship a default}
   # H4: per-node NKey seed (path to file on the mounted ./secrets volume).
   # When set it REPLACES the token as transport identity; the bus fails
   # closed if the file is missing. Example: /secrets/node-b.nk
@@ -137,15 +136,15 @@ services:
     image: nats:2.10-alpine
     restart: unless-stopped
     # H4: NKey mode (NATS_CONF set) uses per-node identities from
-    # secrets/nats.conf; token mode keeps the H3 shared-token guard.
+    # secrets/nats.conf. NATS_CONF is required — token mode was removed.
     entrypoint: /bin/sh
     command:
       - "-c"
       - |
-        # Fail closed before any branch: every start needs NKey or token auth,
+        # Fail closed before any branch: every start needs NATS_CONF,
         # including cluster members (their route block adds no client auth).
-        if [ -z "$$NATS_CONF" ] && [ -z "$$NATS_TOKEN" ]; then
-          echo "FATAL: neither NATS_CONF (NKey mode) nor NATS_TOKEN (token mode) is set" >&2
+        if [ -z "$$NATS_CONF" ]; then
+          echo "FATAL: NATS_CONF (NKey mode) is not set" >&2
           exit 1
         fi
         # Topology template: NATS_CLUSTER_ROUTES (comma-separated list of
@@ -155,7 +154,7 @@ services:
         # /cfg/nats.conf) and appends the cluster block.
         if [ -n "$$NATS_CLUSTER_ROUTES" ]; then
           BASE=/tmp/nats-base.conf
-          if [ -n "$$NATS_CONF" ]; then cp /cfg/nats.conf "$$BASE"; else : > "$$BASE"; fi
+          cp /cfg/nats.conf "$$BASE"
           {
             echo ""
             echo "cluster {"
@@ -164,18 +163,11 @@ services:
             echo "  routes [ $${NATS_CLUSTER_ROUTES} ]"
             echo "}"
           } >> "$$BASE"
-          if [ -n "$$NATS_TOKEN" ]; then
-            exec nats-server -js -sd /data --http_port 8222 --config "$$BASE" --auth "$$NATS_TOKEN"
-          fi
           exec nats-server -js -sd /data --http_port 8222 --config "$$BASE"
         fi
-        if [ -n "$$NATS_CONF" ]; then
-          exec nats-server -js -sd /data --http_port 8222 --config /cfg/nats.conf
-        fi
-        exec nats-server -js -sd /data --http_port 8222 --auth "$$NATS_TOKEN"
+        exec nats-server -js -sd /data --http_port 8222 --config /cfg/nats.conf
     environment:
-      NATS_CONF: ${NATS_CONF:-}
-      NATS_TOKEN: ${NATS_TOKEN:-}
+      NATS_CONF: ${NATS_CONF:?NATS_CONF must be set (e.g. in .env) — NKey mode is the only mesh auth, never ship a default}
       NATS_CLUSTER_ROUTES: ${NATS_CLUSTER_ROUTES:-}
       NATS_CLUSTER_NAME: ${NATS_CLUSTER_NAME:-memnc}
     ports:
