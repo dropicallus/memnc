@@ -34,6 +34,7 @@ from .schema import (
     SUBJECT_HEARTBEAT,
     SUBJECT_LEDGER,
     SUBJECT_REQUEUE,
+    SUBJECT_RESOURCES_VIEW,
     SUBJECT_SUBMIT_NODE,
     TERMINAL_STATES,
     AllocResult,
@@ -194,6 +195,10 @@ class Allocator:
             self._health[health.node] = health
             self._seen_at[health.node] = time.time()
 
+    def fresh(self) -> dict[str, NodeHealth]:
+        """Read-only view of the live twin (announce not older than twin_stale_s)."""
+        return self._fresh()
+
     def _fresh(self) -> dict[str, NodeHealth]:
         now = time.time()
         fresh: dict[str, NodeHealth] = {}
@@ -306,6 +311,9 @@ class Orchestrator:
         self._stop = asyncio.Event()
         self._results = None
         self._submit_sub = None
+        # live health twin + allocation server, built in __init__ so that
+        # read-only callers (mesh.resources.view) work before start().
+        self._allocator = Allocator(twin_stale_s=self.settings.twin_stale_s)
         self._heartbeat_sub = None
         # A timeout event that does not change the state (e.g. a task parked in
         # WAIT_INPUT) used to re-warn every 5 s forever: the reaper only clears
@@ -339,9 +347,11 @@ class Orchestrator:
         # from approved channels — grant-checked, then ledger-recorded.
         self._control_sub = await self.bus.nc.subscribe(SUBJECT_CONTROL, cb=self._on_control)
         # model-management twin + planner allocation server.
-        self._allocator = Allocator(twin_stale_s=self.settings.twin_stale_s)
         self._health_sub = await self.bus.nc.subscribe(SUBJECT_HEALTH_ALL, cb=self._on_health)
         self._alloc_sub = await self.bus.nc.subscribe(SUBJECT_ALLOC, cb=self._on_alloc)
+        self._resources_sub = await self.bus.nc.subscribe(
+            SUBJECT_RESOURCES_VIEW, cb=self._on_resources_view
+        )
         self._results = await self.bus.pull_results(
             durable=f"orchestrator-results-{self.settings.node_name}"
         )
@@ -523,6 +533,34 @@ class Orchestrator:
             return
         result = self._allocator.select(request.model, request.task_id)
         await message.respond(result.model_dump_json().encode())
+
+    async def _on_resources_view(self, message) -> None:
+        """MM2: mesh.resources.view request/reply over the health twin.
+
+        Answers from the twin `_on_health` fills, never from a registry file:
+        a node drops out as soon as its announce goes stale.
+        """
+        twin = self._allocator.fresh()
+        nodes = {
+            node: {
+                "gpu": {
+                    "vram_total_mb": health.gpu.vram_total_mb,
+                    "vram_free_mb": health.gpu.vram_free_mb,
+                },
+                "models": [
+                    {"name": name, "loaded": entry.loaded, "size": entry.vram_mb}
+                    for name, entry in health.models.items()
+                ],
+                "queue_depth": health.queue_depth,
+                "serving": health.serving,
+                "healthy": health.healthy,
+            }
+            for node, health in sorted(twin.items())
+        }
+        reply: dict[str, object] = {"collected_at": now_iso(), "nodes": nodes}
+        if not nodes:
+            reply["error"] = "twin_empty"
+        await message.respond(json.dumps(reply).encode())
 
     # -- human intervention over approved channels -----------------------
 

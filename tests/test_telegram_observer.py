@@ -6,7 +6,14 @@ import asyncio
 
 import pytest
 
-from memnc.telegram import TelegramObserver, allowed_chats, format_event, format_task
+from memnc.telegram import (
+    BotAPI,
+    TelegramObserver,
+    allowed_chats,
+    format_event,
+    format_task,
+    split_message,
+)
 
 
 def envelope(**overrides):
@@ -355,9 +362,9 @@ async def test_on_event_wait_input_broadcasts_card_with_answer_buttons():
 
     assert markup == answer_buttons("1a1ad82fd5e07764bfe0756")
     labels = [b["text"] for row in markup["inline_keyboard"] for b in row]
-    assert labels == ["Ja", "Nein"]
+    assert labels == ["Ja", "Nein", "✍️ Freitext"]
     callbacks = [b["callback_data"] for row in markup["inline_keyboard"] for b in row]
-    assert all(cb.startswith("aq:") for cb in callbacks)
+    assert all(cb.startswith(("aq:", "aqt:")) for cb in callbacks)
 
 
 def test_answer_buttons_and_parse_callback_roundtrip():
@@ -367,15 +374,18 @@ def test_answer_buttons_and_parse_callback_roundtrip():
     tid = "1a1ad82fd5e07764bfe0756"
     kb = answer_buttons(tid)
     callbacks = [b["callback_data"] for row in kb["inline_keyboard"] for b in row]
-    assert callbacks == [f"aq:{tid}:{i}" for i in range(len(ANSWER_OPTIONS))]
+    assert callbacks == [f"aq:{tid}:{i}" for i in range(len(ANSWER_OPTIONS))] + [f"aqt:{tid}:0"]
     for idx in range(len(ANSWER_OPTIONS)):
         kind, ident, action = parse_callback(f"aq:{tid}:{idx}")
         assert (kind, ident) == ("answer", tid)
         assert ANSWER_OPTIONS[int(action)] == ANSWER_OPTIONS[idx]
+    # free-text answer arms the input field instead of picking an option
+    assert parse_callback(f"aqt:{tid}:0") == ("answer_text", tid, "0")
     # untrusted / malformed inputs
     assert parse_callback(f"aq:{tid}:999") is None  # out of range
     assert parse_callback(f"aq:{tid}:x") is None  # not an int
     assert parse_callback("aq::0") is None  # empty id
+    assert parse_callback("aqt::0") is None  # empty id
     assert parse_callback("zz:1:retry") is None  # unknown kind
 
 
@@ -596,3 +606,102 @@ async def test_check_parked_ignores_fresh_questions():
     obs.bus = B()
     await obs._check_parked(600)
     assert sent == []
+
+
+async def test_free_text_answer_arms_input_field_and_publishes_text():
+    """✍️ button: next plain message in the chat becomes the answer text.
+
+    The option buttons keep working; this covers the free-text path end to
+    end — callback arms the chat with a ForceReply prompt, the typed message
+    goes through the same task.answer write path, and any /command disarms.
+    """
+    import memnc.api
+    from memnc.telegram import TelegramObserver
+
+    calls = []
+
+    async def fake_api(bus, verb, timeout=10, **args):
+        calls.append((verb, args["task_id"], args["text"]))
+
+    class Bot:
+        def __init__(self):
+            self.sent = []
+
+        async def send_message(self, chat, text, markup=None):
+            self.sent.append((text, markup))
+
+        async def edit_message_text(self, chat, message_id, text):
+            pass
+
+    orig = memnc.api.api_request
+    memnc.api.api_request = fake_api
+    tid = "1a1ad82fd5e07764bfe0756"
+    try:
+        obs = TelegramObserver.__new__(TelegramObserver)
+        obs.bot = Bot()
+        obs.chats = {"111"}
+        obs.bus = type("B", (), {})()
+        obs._pending_submit = set()
+        obs._pending_answer = {}
+        await obs.handle_callback("111", 7, f"aqt:{tid}:0")
+        assert obs._pending_answer == {"111": tid}
+        prompt, markup = obs.bot.sent[-1]
+        assert "Antwort" in prompt
+        assert markup == {"force_reply": True, "selective": True}
+
+        answer = "Nimm die zweite Variante, ohne Migrationsschritt."
+        await obs.handle_command("111", answer)
+        assert obs._pending_answer == {}
+
+        # an explicit command aborts an armed answer instead of answering
+        await obs.handle_callback("111", 8, f"aqt:{tid}:0")
+        await obs.handle_command("111", "/nonsense")
+    finally:
+        memnc.api.api_request = orig
+    assert calls == [("task.answer", tid, answer)]
+    assert obs._pending_answer == {}
+
+
+def test_format_task_keeps_the_whole_body():
+    """A 120-char prefix used to cut everything after the first paragraph."""
+    body = (
+        "Security workflow for memnc.\n\n"
+        "Job 1: pip-audit on the exported requirements, blocking on advisories.\n\n"
+        "Job 2: trivy scan of the working tree, HIGH/CRITICAL, exit-code 1."
+    )
+    text = format_task({"task_id": "abc123", "state": "RECEIVED", "task": body})
+    assert "Job 2: trivy scan of the working tree, HIGH/CRITICAL, exit-code 1." in text
+
+
+def test_split_message_keeps_the_tail_and_respects_the_limit():
+    body = "Job 1\n" + "x" * 4100 + "\nJob 2: trivy, exit-code 1"
+    chunks = split_message(body)
+    assert len(chunks) == 2
+    assert all(len(chunk) <= 4000 for chunk in chunks)
+    assert "Job 2: trivy, exit-code 1" in chunks[-1]
+
+
+@pytest.mark.asyncio
+async def test_send_message_splits_instead_of_cutting_the_tail():
+    posted: list[dict] = []
+
+    class _Response:
+        def raise_for_status(self) -> None:
+            return None
+
+    class _Client:
+        async def post(self, url, json):
+            posted.append(json)
+            return _Response()
+
+    bot = BotAPI("123:abc")
+    bot.__dict__["_client"] = _Client()  # stub the HTTP transport, no network
+    body = "Job 1\n" + "x" * 4100 + "\nJob 2: trivy, exit-code 1"
+    markup = {"inline_keyboard": [[{"text": "retry", "callback_data": "rt:abc"}]]}
+    await bot.send_message("42", body, markup)
+
+    assert len(posted) == 2
+    assert "Job 2: trivy, exit-code 1" in posted[-1]["text"]
+    # buttons ride on the last chunk only
+    assert "reply_markup" not in posted[0]
+    assert posted[-1]["reply_markup"] == markup
