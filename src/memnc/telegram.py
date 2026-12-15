@@ -215,6 +215,10 @@ def answer_buttons(task_id: str, options: list[str] | None = None) -> dict[str, 
     """
     opts = options or ANSWER_OPTIONS
     rows = [[(label, f"aq:{task_id}:{i}") for i, label in enumerate(opts)]]
+    # Free-text answer (operator request): the button only arms this chat and
+    # opens the Bot API's reply field (ForceReply); the next plain message is
+    # published as the answer text through the same task.answer write path.
+    rows.append([("✍️ Freitext", f"aqt:{task_id}:0")])
     return inline_keyboard(rows)
 
 
@@ -228,7 +232,8 @@ def parse_callback(data: str) -> tuple[str, str, str] | None:
     """Parse callback_data into (kind, id, action).
 
     Kinds: tk = task (retry/cancel), mr = model request (approve/reject),
-    nd = node (pause/resume), aq = clarify answer (Ja/Nein/…). Anything
+    nd = node (pause/resume), aq = clarify answer (Ja/Nein/…), aqt = the
+    same question answered with free text (arms a ForceReply prompt). Anything
     malformed or with an unknown action returns None — callback_data is
     untrusted input; the aq:<id>:<idx> index is bounds-checked below.
     """
@@ -241,6 +246,8 @@ def parse_callback(data: str) -> tuple[str, str, str] | None:
         return None
     if kind == "tk" and action in ("retry", "cancel"):
         return "task", ident, action
+    if kind == "aqt":
+        return "answer_text", ident, action
     if kind == "mr" and action in ("approve", "reject"):
         return "mreq", ident, action
     if kind == "nd" and action in ("pause", "resume"):
@@ -267,6 +274,33 @@ def _clip(text: str, limit: int) -> str:
     if space > limit * 0.5:
         cut = cut[:space]
     return cut.rstrip(" ,.;:-") + "…"
+
+
+TELEGRAM_MSG_LIMIT = 4000
+
+
+def split_message(text: str, limit: int = TELEGRAM_MSG_LIMIT) -> list[str]:
+    """Split ``text`` into Telegram-sized chunks at line or word boundaries.
+
+    ``sendMessage`` rejects bodies over 4096 characters (and counting UTF-16
+    code units, not characters); slicing the text silently dropped the tail.
+    Splitting keeps the whole text visible across consecutive messages.
+    """
+    text = text or ""
+    if len(text) <= limit:
+        return [text]
+    chunks: list[str] = []
+    rest = text
+    while len(rest) > limit:
+        cut = rest[:limit]
+        nl = cut.rfind("\n")
+        space = cut.rfind(" ")
+        pos = nl if nl > limit // 2 else (space if space > limit // 2 else limit)
+        chunks.append(rest[:pos].rstrip())
+        rest = rest[pos:].lstrip("\n")
+    if rest:
+        chunks.append(rest)
+    return chunks
 
 
 def format_event(envelope: dict[str, Any]) -> str | None:
@@ -314,14 +348,17 @@ def format_task(snapshot_dict: dict[str, Any]) -> str:
     rev = snapshot_dict.get("revisions", 0)
     attempts = snapshot_dict.get("attempt", 0)
     title = (snapshot_dict.get("task") or snapshot_dict.get("prompt") or "").strip()
-    if len(title) > 120:
-        title = title[:117] + "..."
     lines = [
         f"#{task} {state} rev{rev} attempt{attempts}",
         f"claimed_by: {claimed}",
     ]
     if title:
-        lines.append(f"task: {title}")
+        # The task text is the operator's only view of what was submitted:
+        # show it whole. A 120-char prefix silently dropped everything after
+        # the first paragraph (e.g. the second job of a two-job spec);
+        # `Bot.send_message` splits long text into several messages instead.
+        lines.append("task:")
+        lines.extend(title.splitlines())
     verdict = snapshot_dict.get("critic_verdict") or ""
     if verdict:
         lines.append(f"verdict: {verdict[:300]}")
@@ -575,6 +612,9 @@ class TelegramObserver:
         self._seen_nodes: set[str] = set()
         self._seen_requests: set[str] = set()
         self._pending_submit: set[str] = set()
+        # chat -> task id: a ✍️ answer button armed a ForceReply input field,
+        # so the next plain message in that chat is the answer text.
+        self._pending_answer: dict[str, str] = {}
         self._park_notified: set[str] = set()
 
     # -- outbound ----------------------------------------------------------
@@ -809,17 +849,25 @@ class TelegramObserver:
         if pending is None:
             pending = set()
             self._pending_submit = pending
+        _answers = getattr(self, "_pending_answer", None)
+        if _answers is None:
+            _answers = {}
+            self._pending_answer = _answers
         if not stripped.startswith("/"):
             # Plain chat text is not a command. Only when a guided /submit is
             # armed for this chat does the next plain message become the task
-            # text; otherwise it is ignored (no accidental task creation).
+            # text; only when a ✍️ answer is armed does it become the answer
+            # to that task; otherwise it is ignored (no accidental writes).
             if pending is not None and chat in pending and stripped:
                 pending.discard(chat)
                 await self._control(chat, "submit", stripped)
+            elif chat in _answers and stripped:
+                await self._answer_question(chat, _answers.pop(chat), stripped)
             return
         if pending is not None:
             # any explicit command aborts an armed draft (see guided submit)
             pending.discard(chat)
+        _answers.pop(chat, None)
         parts = stripped.split(maxsplit=2)
         if not parts:
             return
@@ -1043,6 +1091,21 @@ class TelegramObserver:
                 # chosen answer text via the same task.answer write path.
                 answer_text = ANSWER_OPTIONS[int(action)]
                 await self._answer_question(chat, ident, answer_text)
+            elif kind == "answer_text":
+                # aqt button (✍️): no fixed option fits. Arm this chat and let
+                # the Bot API open its reply field; the next plain message is
+                # published as the answer (handle_command).
+                answers = getattr(self, "_pending_answer", None)
+                if answers is None:
+                    answers = {}
+                    self._pending_answer = answers
+                answers[chat] = ident
+                await self.bot.send_message(
+                    chat,
+                    f"Antwort für #{ident.lstrip('#')[:12]}: Text jetzt senden "
+                    "(jeder /Befehl bricht ab).",
+                    markup={"force_reply": True, "selective": True},
+                )
         finally:
             # Best-effort stamp on the card so the decision stays visible.
             if message_id is not None:
@@ -1109,6 +1172,10 @@ class TelegramObserver:
         """
         from .api import api_request
 
+        answer_text = (answer_text or "").strip()
+        if not answer_text:
+            await self.bot.send_message(chat, "empty answer ignored")
+            return
         verb = "task.answer"
         args = {
             "agent_id": f"telegram-{chat}",
@@ -1186,7 +1253,9 @@ class TelegramObserver:
                     continue
                 text = message.get("text", "")
                 sender = str((message.get("from") or {}).get("id", ""))
-                armed = chat in getattr(self, "_pending_submit", set())
+                armed = chat in getattr(self, "_pending_submit", set()) or chat in getattr(
+                    self, "_pending_answer", {}
+                )
                 if is_write_text(text, armed) and not self._may_write(sender):
                     log.info("denied write from user %s in chat %s", sender or "?", chat)
                     await self.bot.send_message(chat, NOT_AUTHORIZED)
@@ -1255,14 +1324,18 @@ class BotAPI:
     async def send_message(
         self, chat: str, text: str, markup: dict[str, Any] | None = None
     ) -> None:
-        payload: dict[str, Any] = {"chat_id": chat, "text": text[:4000]}
-        if markup is not None:
-            payload["reply_markup"] = markup
-        r = await self._client.post(
-            f"{API}/bot{self.token}/sendMessage",
-            json=payload,
-        )
-        r.raise_for_status()
+        chunks = split_message(text)
+        for index, chunk in enumerate(chunks):
+            payload: dict[str, Any] = {"chat_id": chat, "text": chunk}
+            # Buttons belong to the last chunk: the operator reads to the end
+            # and answers there.
+            if markup is not None and index == len(chunks) - 1:
+                payload["reply_markup"] = markup
+            r = await self._client.post(
+                f"{API}/bot{self.token}/sendMessage",
+                json=payload,
+            )
+            r.raise_for_status()
 
     async def set_my_commands(self, commands: list[dict[str, str]]) -> None:
         """Register the command list with BotFather (Telegram autocomplete)."""

@@ -650,8 +650,10 @@ Hardening must not cross this line:
    but may never *require* a sandbox for the mesh to function.
 3. **Joinability stays cheap.** Enrolling a node is one command: it creates the node's NATS
    credential (`gen_nkeys.py`) and requests a short-lived workload identity from the mesh's
-   identity authority (D7, roadmap T11.25). No hand-managed certificates and no control-plane
-   sign-off workflow. If a hardening step makes joining harder than one command, it fails this line.
+   identity authority (D7, roadmap T11.25). Enrollment issues a short-lived Mesh-CA-signed
+   JWT-SVID; the CA is the mesh's own and signs automatically, so there are no hand-managed
+   certificates and no control-plane sign-off workflow. If a hardening step makes joining
+   harder than one command, it fails this line.
 4. **App-level gates stay where they are.** MESH_GATE, grant KV,
    MESH-empty pull whitelist are *policy* layers an operator configures;
    the transport layer (NKeys) is *identity*. The concept never merges
