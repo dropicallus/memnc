@@ -163,3 +163,145 @@ def test_content_failure_does_not_recycle():
     # event is emitted. That is the difference to the fault path.
     assert after.reaps == 0
     assert after.claimed_by == ""
+
+
+# -- P1.1 / T3.19: lane faults that arrive as TEXT ---------------------------
+
+
+def test_transport_text_is_classified_without_an_exception():
+    from memnc.worker import is_transport_error
+
+    assert is_transport_error("ECONNREFUSED 172.17.0.1:8084")
+    assert is_transport_error("httpx.ConnectError: All connection attempts failed")
+    assert is_transport_error("HTTP 503 from http://host.docker.internal:8095/v1: busy")
+    assert is_transport_error("no model served at http://127.0.0.1:8095/v1/models")
+    # content and budget failures keep their own path
+    assert not is_transport_error("invalid coder output: model must be a JSON object")
+    assert not is_transport_error("HTTP 400 from http://x: context length exceeded")
+    assert not is_transport_error("python syntax error: bad.py:3")
+    assert not is_transport_error("")
+
+
+def test_harness_text_fault_recycles_instead_of_failing():
+    """The 16.12. coder deaths: harness reports ECONNREFUSED as a string."""
+    bus = SilentBus(Settings())
+    snap = _snapshot(
+        "t-fault-5",
+        state=TaskState.CODING,
+        claimable=False,
+        claimed_by="b:coder",
+        next_role="coder",
+    )
+    asyncio.run(bus.put_snapshot(snap))
+    w = _worker(
+        bus,
+        ResultPayload(
+            ok=False,
+            error="harness error: ECONNREFUSED 172.17.0.1:8084",
+            fault="model",
+        ),
+    )
+
+    asyncio.run(w._self_pipeline(snap))
+
+    after = asyncio.run(bus.get_snapshot("t-fault-5"))
+    assert after is not None
+    assert after.state is not TaskState.FAILED
+    assert after.reaps == 1 and after.attempt == 0
+    assert any(e == "claim.recycled" for e, _ in bus.events)
+
+
+def test_fault_backoff_doubles_per_repeat_and_caps():
+    bus = SilentBus(Settings())
+    w = _worker(bus, ResultPayload(ok=False, error="x"), model_fault_cooldown_s=120)
+
+    assert w._fault_cooldown_s() == 120.0  # first fault: base
+    w._fault_streak = 1
+    assert w._fault_cooldown_s() == 240.0
+    w._fault_streak = 2
+    assert w._fault_cooldown_s() == 480.0
+    w._fault_streak = 3
+    assert w._fault_cooldown_s() == 900.0  # cap, not 960
+    w._fault_streak = 9
+    assert w._fault_cooldown_s() == 900.0
+
+
+def test_success_resets_the_backoff():
+    bus = SilentBus(Settings())
+    snap = _snapshot(
+        "t-fault-6",
+        state=TaskState.PLANNING,
+        claimable=False,
+        claimed_by="b:planner",
+        next_role="planner",
+    )
+    asyncio.run(bus.put_snapshot(snap))
+    w = _worker(bus, ResultPayload(ok=False, error="ECONNREFUSED 1.2.3.4:80", fault="model"))
+    w._fault_streak = 3
+
+    asyncio.run(w._self_pipeline(snap))
+    assert w._fault_streak == 4  # counted the new fault
+
+    async def ok_run(envelope: Envelope, snapshot: TaskSnapshot) -> ResultPayload:
+        return _ok_result()
+
+    w._run = ok_run  # type: ignore[method-assign]
+    asyncio.run(w._self_pipeline(snap))
+    assert w._fault_streak == 0
+
+
+def _ok_result() -> ResultPayload:
+    return ResultPayload(
+        ok=True,
+        output={"plan": {"steps": []}},
+        prompt_version="t",
+    )
+
+
+def test_command_path_recycles_a_text_fault_too():
+    """Mesh-dispatched commands must not publish a FAILED result either."""
+    from memnc.schema import Role
+
+    bus = SilentBus(Settings())
+    snap = _snapshot(
+        "t-fault-7",
+        state=TaskState.CODING,
+        claimable=False,
+        claimed_by="b:coder",
+        next_role="coder",
+    )
+    asyncio.run(bus.put_snapshot(snap))
+    w = _worker(bus, ResultPayload(ok=False, error="x"))
+
+    class Msg:
+        acked = False
+
+        async def ack(self):
+            self.acked = True
+
+    msg = Msg()
+    env = Envelope(
+        task_id="t-fault-7",
+        trace_id="tr-7",
+        kind="command",
+        role=Role.CODER,
+        node="node-b",
+        state=TaskState.CODING,
+    )
+
+    async def refused(envelope: Envelope, snapshot: TaskSnapshot) -> ResultPayload:
+        return ResultPayload(
+            ok=False,
+            error="harness error: ECONNREFUSED 172.17.0.1:8084",
+            fault="model",
+        )
+
+    w._run = refused  # type: ignore[method-assign]
+    asyncio.run(w._execute_command(msg, env, snap))
+
+    after = asyncio.run(bus.get_snapshot("t-fault-7"))
+    assert after is not None
+    assert after.reaps == 1 and after.attempt == 0
+    assert any(e == "claim.recycled" for e, _ in bus.events)
+    assert not any(e == "state.failed" for e, _ in bus.events)
+    assert msg.acked and w._model_fault_until > time.time()
