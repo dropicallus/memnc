@@ -29,9 +29,21 @@ RUN apt-get update \
     && HOME=/usr/local npm install -g --no-fund --no-audit @earendil-works/pi-coding-agent \
     && test -x /usr/local/bin/pi && pi --version
 
-RUN HOME=/usr/local sh -c 'curl -fsSL https://opencode.ai/install | bash' \
+# opencode is pinned by version AND checksum: the release tarball is fetched
+# directly instead of piping the vendor installer, so the build cannot drift
+# with upstream. Bump both ARGs together; the digest is the asset digest from
+# the GitHub release and matches `sha256sum opencode-linux-x64.tar.gz`.
+ARG OPENCODE_VERSION=1.19.6
+ARG OPENCODE_SHA256=47734e08968b30cc22a0bffb6d9feeed76ad4aa743213a12122040392d09a057
+RUN curl -fsSL -o /tmp/opencode.tar.gz \
+       https://github.com/anomalyco/opencode/releases/download/v${OPENCODE_VERSION}/opencode-linux-x64.tar.gz \
+    && echo "${OPENCODE_SHA256}  /tmp/opencode.tar.gz" | sha256sum -c - \
+    && mkdir -p /usr/local/.opencode/bin \
+    && tar -xzf /tmp/opencode.tar.gz -C /usr/local/.opencode/bin \
+    && rm /tmp/opencode.tar.gz \
     && ln -s /usr/local/.opencode/bin/opencode /usr/local/bin/opencode \
-    && chmod -R a+rX /usr/local/.opencode
+    && chmod -R a+rX /usr/local/.opencode \
+    && opencode --version
 
 # The compose stack runs as ${UID:-1000}:${GID:-1000} (host user). ssh(1)
 # refuses to start without a passwd entry for that uid, so give it one.

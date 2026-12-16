@@ -60,7 +60,7 @@ Generated from the Part I tables by `scripts/board.py`. Edit the rows, not this 
 | T11.27 | Observability follows the OpenTelemetry GenAI semantic conventions (agent spans, token ... | SUBMITTED |
 | T11.30 | Per-project execution routing, decided at claim: the task carries its project and runne... | SUBMITTED |
 
-### P2 — later (9)
+### P2 — later (8)
 
 | ID | Task | State |
 |---|---|---|
@@ -71,7 +71,6 @@ Generated from the Part I tables by `scripts/board.py`. Edit the rows, not this 
 | T10.2 | Distribution and deployment | SUBMITTED |
 | T11.14 | Image pins by digest (nats, python) and pip-audit / trivy in CI — plan §21.4 item 2 | WORKING |
 | T11.15 | Container hardening profile as an opt-in override — plan §21.4 item 3 | SUBMITTED |
-| T11.22 | Pin the opencode installer by version and checksum in the worker image (review F10) | SUBMITTED |
 | T11.23 | Pheromone slug migration: entries keyed before the _SLUG_BAD change are orphaned (revie... | SUBMITTED |
 
 ### Unranked (0)
@@ -101,9 +100,9 @@ None.
 | T11.31 | Research harness (kind = "research"): no worktree, run one command on a named node, rec... | DEFERRED |
 | T11.33 | Workflow executor: one workflow run becomes mesh tasks, one job per task, and the job's... | DEFERRED |
 
-### Completed (59)
+### Completed (60)
 
-T1.1, T1.2, T1.3, T1.5, T1.6, T2.1, T2.2, T2.3, T2.4, T2.5, T2.6, T3.1, T3.2, T3.3, T3.4, T3.5, T3.6, T3.7, T3.13, T3.9, T4.1, T4.3, T4.4, T4.5, T4.6, T4.8, T5.2, T5.7, T6.1, T6.8, T7.1, T7.3, T8.1, T8.2, T8.3, T8.4, T8.5, T8.6, T8.7, T8.8, T8.9, T9.1, T9.2, T9.3, T9.4, T9.5, T9.7, T9.9, T10.1, T10.3, T10.6, T10.7, T11.8, T11.9, T11.10, T11.11, T11.28, T11.29, T11.32
+T1.1, T1.2, T1.3, T1.5, T1.6, T2.1, T2.2, T2.3, T2.4, T2.5, T2.6, T3.1, T3.2, T3.3, T3.4, T3.5, T3.6, T3.7, T3.13, T3.9, T4.1, T4.3, T4.4, T4.5, T4.6, T4.8, T5.2, T5.7, T6.1, T6.8, T7.1, T7.3, T8.1, T8.2, T8.3, T8.4, T8.5, T8.6, T8.7, T8.8, T8.9, T9.1, T9.2, T9.3, T9.4, T9.5, T9.7, T9.9, T10.1, T10.3, T10.6, T10.7, T11.8, T11.9, T11.10, T11.11, T11.22, T11.28, T11.29, T11.32
 
 ### Canceled (2)
 
@@ -347,7 +346,7 @@ covered by CI, **not yet run on the live two-node mesh**.
 | T11.19 | Snapshot and backlog compare-and-swap with a defined retry rule; command matching against the current attempt; `workflow_state` pruning | ☐ | **P1** · not built; `put_snapshot` is unconditional at 33 call sites |
 | T11.20 | Live verification of #47 on both nodes (T11.1–T11.7) and the history rewrite (owner force-push of `main`) | ☐ | **P0** · needs a real two-node run and the owner's force-push |
 | T11.21 | Watch timeout must not start a second run while the first is still alive: cancel the mesh task or wait for its terminal state (review F6) | ☐ | **P1** · the timeout itself is fixed; the cancel subject needs a decision |
-| T11.22 | Pin the opencode installer by version and checksum in the worker image (review F10) | ☐ | **P2** · the base image is still unpinned too (T11.14) |
+| T11.22 | Pin the opencode installer by version and checksum in the worker image (review F10) | ✅ | `OPENCODE_VERSION` + `OPENCODE_SHA256` in `docker/worker.Dockerfile`; a wrong digest fails the build; base image still unpinned (T11.14) |
 | T11.24 | Presence and discovery use the NATS micro-service API (`$SRV`, service endpoints). NATS is CNCF graduated and runs NVIDIA's AI-factory event bus (DSX Exchange). The Synadia Agent Protocol draft is an optional interop profile, not a dependency. The roster KV stays as the cache | ☐ | **P1**, standard (NATS; plan D2, D7) |
 | T11.25 | Workload identity: short-lived, attestable SPIFFE-compatible identities issued at enrollment. NATS credentials stay NKey-based. Replaces the "no CA" rule (plan §21.1 rule 3, D4, D7) | ☐ | **P1**, standard. Enrollment stays one command |
 | T11.26 | Cross-vendor agent handoff through an A2A v1.0 gateway at the edge. A2A is hosted by the Agentic AI Foundation, which AWS, Google, Microsoft, OpenAI and Anthropic belong to. MCP stays the tool surface (plan D6, D7) | ☐ | **P1**, standard; after the P0 live checks |

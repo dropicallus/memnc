@@ -3977,3 +3977,33 @@ each: `T3.16` (single owner: `roadmap-sync` report-only by default,
 deduplication — identity already travels as `[Board T<id>]` in the task text,
 and the state gate closes the duplicate at the source, so a schema field would
 add a second, weaker mechanism.
+
+## 2026-12-16 — T11.22: opencode pinned by version and checksum
+
+Finding (review F10): `docker/worker.Dockerfile` installed the coding harness
+as `curl -fsSL https://opencode.ai/install | bash`. The vendor installer script
+itself arrived unchecked and installed whatever the release channel served, so
+two builds of the same commit could ship different binaries — unreproducible
+at best, an unchecked code path into the image at worst.
+
+Fix: the release tarball is fetched directly and verified before it is
+unpacked. `ARG OPENCODE_VERSION` (1.19.6, the version the image already
+carried) and `ARG OPENCODE_SHA256` (digest of `opencode-linux-x64.tar.gz`) are
+the only inputs; `sha256sum -c` aborts the layer on a mismatch, and
+`opencode --version` at the end of the layer surfaces a silent fallout at build
+time instead of at run time. The binary still lands in
+`/usr/local/.opencode/bin/opencode` with the `/usr/local/bin` symlink, so the
+harness path and the read-only-rootfs assumptions are unchanged.
+
+Evidence: `docker build -f docker/worker.Dockerfile` prints
+`/tmp/opencode.tar.gz: OK` followed by `1.19.6`; the same build with a zeroed
+`OPENCODE_SHA256` fails at that step (exit 1), so the gate is live and not
+decorative. The resulting image answers `opencode --version` as uid 10001 and
+`pi --version` still prints 1.10.0.
+
+Bump procedure: move both ARGs together; the digest is the asset digest from
+the GitHub release (`anomalyco/opencode`) and equals
+`sha256sum opencode-linux-x64.tar.gz` on the downloaded asset.
+
+Out of scope: the base image and the pi/npm layer are still tag-resolved; that
+is T11.14, which keeps its own note on this row.
