@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import hashlib
 import json
 import logging
@@ -46,13 +47,13 @@ from .roles import (
 )
 from .safety_guard import REQUIRE_APPROVAL, SafetyGuard
 from .scheduling import fit, placement_for, rest_split
+from .schema import ROLE_OUTPUT as _OUTPUT_SCHEMA
 from .schema import (
-    ROLE_OUTPUT as _OUTPUT_SCHEMA,
-)
-from .schema import (
+    STEP_HEARTBEAT_S,
     SUBJECT_HEARTBEAT,
     SUBJECT_RESULT,
     SUBJECT_SHUTDOWN,
+    SUBJECT_STEP,
     SUBJECT_SUBMIT_NODE,
     TERMINAL_STATES,
     Background,
@@ -64,6 +65,7 @@ from .schema import (
     Envelope,
     FileArtifact,
     InstanceInfo,
+    Kind,
     MessageTuple,
     ModelRequest,
     NodeInfo,
@@ -1231,7 +1233,7 @@ class Worker:
             },
         )
         try:
-            result = await asyncio.wait_for(self._run(envelope, snapshot), timeout=timeout_s + 5)
+            result = await asyncio.wait_for(self._run_with_beats(envelope, snapshot), timeout=timeout_s + 5)
         except TimeoutError:
             result = ResultPayload(ok=False, error="worker timed out", fault="model")
         except Exception as exc:  # noqa: BLE001
@@ -2403,7 +2405,7 @@ class Worker:
             try:
                 timeout_s = float(self.settings.timeout_for(role))
                 result = await asyncio.wait_for(
-                    self._run(envelope, snapshot), timeout=timeout_s + 5
+                    self._run_with_beats(envelope, snapshot), timeout=timeout_s + 5
                 )
             except TimeoutError:
                 result = ResultPayload(ok=False, error="worker timed out", fault="model")
@@ -2451,6 +2453,53 @@ class Worker:
         finally:
             # Busy bookkeeping lives in _start()/_active now; nothing to reset.
             pass
+
+    async def _run_with_beats(
+        self, envelope: Envelope, snapshot: TaskSnapshot
+    ) -> ResultPayload:
+        """Run one step while telling the orchestrator it is still alive.
+
+        The node heartbeat only proves the *process* lives; a step that hangs
+        on a dead backend looks identical to one that is thinking. The beat
+        carries the task id and role so the orchestrator can mark exactly this
+        claim as stalled instead of guessing from claim age.
+        """
+        beat = asyncio.create_task(self._beat_while_running(envelope, snapshot))
+        try:
+            return await self._run(envelope, snapshot)
+        finally:
+            beat.cancel()
+            with contextlib.suppress(asyncio.CancelledError):
+                await beat
+
+    async def _beat_while_running(
+        self, envelope: Envelope, snapshot: TaskSnapshot
+    ) -> None:
+        started = time.time()
+        while True:
+            await asyncio.sleep(STEP_HEARTBEAT_S)
+            try:
+                await self.bus.publish_envelope(
+                    SUBJECT_STEP.format(task_id=snapshot.task_id),
+                    Envelope(
+                        task_id=snapshot.task_id,
+                        trace_id=snapshot.trace_id,
+                        kind=Kind.EVENT,
+                        role=envelope.role,
+                        node=self.settings.node_name,
+                        state=snapshot.state,
+                        attempt=snapshot.attempt,
+                        payload={
+                            # the orchestrator keys beats by the claim identity
+                            # (host~role~model~harness), not by node:role.
+                            "claimed_by": self._instance_id(),
+                            "role": (envelope.role.value if envelope.role else ""),
+                            "elapsed_s": int(time.time() - started),
+                        },
+                    ),
+                )
+            except Exception:  # noqa: BLE001 - a beat is never worth a crash
+                log.debug("step beat failed", exc_info=True)
 
     def _fault_cooldown_s(self) -> float:
         """Stand-down for the next claim: base, doubling per repeat, capped.
@@ -2666,7 +2715,7 @@ class Worker:
         )
         try:
             timeout_s = float(self.settings.timeout_for(Role.CRITIC))
-            result = await asyncio.wait_for(self._run(envelope, snapshot), timeout=timeout_s + 5)
+            result = await asyncio.wait_for(self._run_with_beats(envelope, snapshot), timeout=timeout_s + 5)
         except TimeoutError:
             return Event("result", ok=False, reason="self-critique timed out")
         except Exception as exc:  # noqa: BLE001 - behave like a failed claim step

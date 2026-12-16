@@ -27,6 +27,7 @@ from .observations import TaskObservation, observation_from_snapshot
 from .pheromone import route_strategy
 from .results import STALE_ROLE, SUPERSEDED, artifact_gate, stale_result
 from .schema import (
+    STEP_STALL_S,
     SUBJECT_ALLOC,
     SUBJECT_CMD,
     SUBJECT_CONTROL,
@@ -35,6 +36,7 @@ from .schema import (
     SUBJECT_LEDGER,
     SUBJECT_REQUEUE,
     SUBJECT_RESOURCES_VIEW,
+    SUBJECT_STEP,
     SUBJECT_SUBMIT_NODE,
     TERMINAL_STATES,
     AllocResult,
@@ -339,6 +341,12 @@ class Orchestrator:
         # (node_name, e.g. "node-a-coder"), which is exactly the part of
         # `claimed_by` before the colon.
         self._last_seen: dict[str, float] = {}
+        # Per-step liveness: a live node can hold a claim without progress.
+        # Key is (task, claim identity) so a beat from the same worker on a
+        # previous task can never mark a fresh claim as stalled.
+        self._step_beats: dict[tuple[str, str], tuple[float, int]] = {}
+        # A stall is announced once per claim, not every reaper pass.
+        self._stall_announced: dict[tuple[str, str], float] = {}
 
     async def start(self) -> None:
         await self.bus.connect()
@@ -362,6 +370,10 @@ class Orchestrator:
         # model-management twin + planner allocation server.
         self._allocator = Allocator(twin_stale_s=self.settings.twin_stale_s)
         self._health_sub = await self.bus.nc.subscribe(SUBJECT_HEALTH_ALL, cb=self._on_health)
+        # step-level liveness: tells a stuck claim from a thinking one.
+        self._step_sub = await self.bus.nc.subscribe(
+            SUBJECT_STEP.format(task_id="*"), cb=self._on_step_beat
+        )
         # MM2 resource view: request/reply snapshot of the MODEL_MATRIX twin.
         self._resources_view_sub = await self.bus.nc.subscribe(
             SUBJECT_RESOURCES_VIEW, cb=self._on_resources_view
@@ -545,6 +557,24 @@ class Orchestrator:
         return snapshot
 
     # -- health twin + planner allocation ---------------------------------
+
+    async def _on_step_beat(self, message) -> None:
+        """Record a worker's *step* heartbeat (``mesh.step.<task_id>``)."""
+        try:
+            envelope = Envelope.model_validate_json(message.data)
+        except Exception:  # noqa: BLE001 - malformed beat must not crash
+            log.debug("discarding malformed step beat")
+            return
+        who = str(envelope.payload.get("claimed_by") or "")
+        if not who:
+            role = envelope.payload.get("role") or ""
+            who = f"{envelope.node or ''}:{role}"
+        if not who.strip(":"):
+            log.debug("discarding step beat without a claim identity")
+            return
+        key = (envelope.task_id, who)
+        self._step_beats[key] = (time.time(), int(envelope.payload.get("elapsed_s") or 0))
+        self._stall_announced.pop(key, None)
 
     async def _on_health(self, message) -> None:
         """Consume NodeHealth announces into the MODEL_MATRIX twin."""
@@ -2271,6 +2301,33 @@ class Orchestrator:
             except Exception:  # noqa: BLE001 - one bad claim must not stop the pass
                 log.exception("stale claim reap failed", extra={"task_id": snapshot.task_id})
 
+    async def _announce_stall(self, snapshot: TaskSnapshot, step_age: float) -> None:
+        """Mark a claim as stalled once — no reap, no attempt change.
+
+        Reaping a live step destroys work that may still finish (a long
+        coder run looks exactly like a hang until it returns). The claim
+        stays with the worker; the board finally shows *why* it looks stuck.
+        """
+        key = (snapshot.task_id, snapshot.claimed_by)
+        announced = self._stall_announced.get(key)
+        if announced is not None and time.time() - announced < STEP_STALL_S:
+            return
+        self._stall_announced[key] = time.time()
+        log.warning(
+            "claim stalled",
+            extra={
+                "task_id": snapshot.task_id,
+                "claimed_by": snapshot.claimed_by,
+                "step_silence_s": int(step_age),
+            },
+        )
+        try:
+            await self.bus.emit_event(
+                snapshot, "claim.stalled", f"no step progress for {int(step_age)}s"
+            )
+        except Exception:  # noqa: BLE001 - a signal must not break the reap pass
+            log.debug("stall announce failed", exc_info=True)
+
     async def _reap_one_claim(self, snapshot: TaskSnapshot, now: float) -> None:
         if not self._owns(snapshot):
             return
@@ -2282,7 +2339,15 @@ class Orchestrator:
             age = now_iso_age_s(snapshot.updated_at, now)
         silence = self._agent_silence(snapshot.claimed_by, now)
         dead = silence is not None and silence > self.settings.heartbeat_stale_s
+        key = (snapshot.task_id, snapshot.claimed_by)
+        beat = self._step_beats.get(key)
+        step_age = None if beat is None else max(0.0, now - beat[0])
         if not dead and age <= self.settings.claim_ttl_s:
+            # The worker's node beats and the claim is still inside its TTL,
+            # but the *step* has produced nothing for STEP_STALL_S: report it
+            # as stalled instead of letting it sit until the TTL expires.
+            if step_age is not None and step_age > STEP_STALL_S:
+                await self._announce_stall(snapshot, step_age)
             return
         reason = (
             f"{snapshot.claimed_by} silent for {int(silence or 0)}s"
@@ -2292,6 +2357,9 @@ class Orchestrator:
         reaped = await self.bus.release_claim(snapshot.task_id, reason)
         if reaped is None:
             return
+        # the claim is gone: its step beat and stall marker are meaningless.
+        self._step_beats.pop(key, None)
+        self._stall_announced.pop(key, None)
         if reaped.reaps >= self.settings.max_reaps:
             # Cycling the same role forever is not recovery: fail with a
             # reason the board can show instead of requeueing a 7th time.
@@ -2328,7 +2396,9 @@ class Orchestrator:
                 "task_id": reaped.task_id,
                 "claimed_by": snapshot.claimed_by,
                 "age_s": int(age),
-                "silence_s": None if silence is None else int(silence),
+                "silence_s": int(
+                    silence if silence is not None else (step_age if step_age is not None else 0)
+                ),
                 "reaps": reaped.reaps,
                 "reason": reason,
             },
