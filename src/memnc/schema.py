@@ -917,6 +917,11 @@ class TaskSubmission(BaseModel):
     # acceptance — machine-checkable criteria the merged tree must satisfy.
     changes: bool | None = None
     acceptance: str = Field(default="", max_length=MAX_CONTEXT_CHARS)
+    # Cross-task ordering: task ids that must reach DONE before this task may
+    # be claimed. The task is created immediately but stays parked in
+    # RECEIVED with ``waiting_on`` set, so a sibling can never start against a
+    # base commit that lacks its prerequisite's output.
+    depends_on: list[str] = Field(default_factory=list)
 
     @field_validator("task")
     @classmethod
@@ -1008,6 +1013,14 @@ class TaskSnapshot(BaseModel):
     # WAIT_INPUT: the agent's clarifying question and the role that asked it.
     question: str = ""
     question_role: Role | None = None
+    # Cross-task ordering: ids this task waits for. While non-empty the task
+    # stays in RECEIVED and is neither claimable nor dispatched; the
+    # dependency sweep releases it once every id reached DONE and fails it
+    # when one of them failed or was cancelled.
+    waiting_on: list[str] = Field(default_factory=list)
+    # claimable flag the submission asked for, restored on release (the task
+    # is created non-claimable while it waits).
+    release_claimable: bool = False
     # mesh-clarify: peer consult bookkeeping for the parked question.
     clarify_started: bool = False
     # Epoch seconds when the open round started (0 = not recorded).

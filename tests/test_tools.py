@@ -31,6 +31,38 @@ def test_list_dir_filters_prefix(tmp_path):
     assert files == ["src/a.py"]
 
 
+def test_list_dir_depth_is_relative_to_requested_path(tmp_path):
+    """Regression: list_dir("src/memnc") used to return [] because the walk
+    started at the workspace root and depth 2 never reached files inside
+    src/memnc. Agents then concluded the package did not exist."""
+    nested = tmp_path / "src" / "memnc" / "bench"
+    nested.mkdir(parents=True)
+    (nested / "runner.py").write_text("x")
+    (tmp_path / "src" / "memnc" / "config.py").write_text("y")
+    result = json.loads(list_dir(tmp_path, "src/memnc"))
+    assert result["ok"] is True
+    assert "src/memnc/config.py" in result["files"]
+    assert "src/memnc/bench/runner.py" in result["files"]
+
+
+def test_list_dir_not_hidden_by_unrelated_top_level_entries(tmp_path):
+    """Regression: the 200-entry cap was global, so a big sibling directory
+    could consume it and make src/ look empty."""
+    bulk = tmp_path / "assets"
+    bulk.mkdir()
+    for i in range(400):
+        (bulk / f"f{i}.txt").write_text("x")
+    (tmp_path / "src").mkdir()
+    (tmp_path / "src" / "app.py").write_text("y")
+    assert json.loads(list_dir(tmp_path, "src"))["files"] == ["src/app.py"]
+
+
+def test_list_dir_missing_path_is_an_error(tmp_path):
+    result = json.loads(list_dir(tmp_path, "nope"))
+    assert result["ok"] is False
+    assert "no such directory" in result["error"]
+
+
 def test_search_text(tmp_path):
     (tmp_path / "a.py").write_text("import os\nVALUE = 42\n")
     result = json.loads(search_text(tmp_path, r"VALUE\s*=\s*42"))

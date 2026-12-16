@@ -212,24 +212,6 @@ class Allocator:
             fresh[node] = h
         return fresh
 
-    def view(self) -> list[dict]:
-        """Per-node MODEL_MATRIX snapshot for mesh.resources.view.
-
-        Each entry is the NodeHealth fields plus staleness: a ``stale`` flag
-        and ``age_s`` (seconds since the last health announce), measured
-        against ``twin_stale_s``.
-        """
-        now = time.time()
-        out: list[dict] = []
-        for node, health in self._health.items():
-            seen_at = self._seen_at.get(node, 0.0)
-            age_s = now - seen_at if seen_at else None
-            snap = health.model_dump()
-            snap["stale"] = age_s is None or age_s > self.twin_stale_s
-            snap["age_s"] = round(age_s, 3) if age_s is not None else None
-            out.append(snap)
-        return out
-
     def select(self, model: str, task_id: str, size_mb: float = 0.0) -> AllocResult:
         if task_id and task_id in self._claims:
             node = self._claims[task_id]
@@ -319,6 +301,24 @@ class Allocator:
         )
         return result
 
+
+    def view(self) -> list[dict]:
+        """Per-node MODEL_MATRIX snapshot for mesh.resources.view.
+
+        Each entry is the NodeHealth fields plus staleness: a ``stale`` flag
+        and ``age_s`` (seconds since the last health announce), measured
+        against ``twin_stale_s``.
+        """
+        now = time.time()
+        out: list[dict] = []
+        for node, health in self._health.items():
+            seen_at = self._seen_at.get(node, 0.0)
+            age_s = now - seen_at if seen_at else None
+            snap = health.model_dump()
+            snap["stale"] = age_s is None or age_s > self.twin_stale_s
+            snap["age_s"] = round(age_s, 3) if age_s is not None else None
+            out.append(snap)
+        return out
 
 class Orchestrator:
     def __init__(self, settings: Settings | None = None, bus: Bus | None = None):
@@ -482,6 +482,14 @@ class Orchestrator:
                     },
                 )
                 return duplicate
+        deps = list(dict.fromkeys(d for d in submission.depends_on if d))
+        waiting: list[str] = []
+        for dep_id in deps:
+            dep = await self.bus.get_snapshot(dep_id)
+            if dep is None:
+                raise ValueError(f"unknown dependency {dep_id!r}")
+            if dep.state is not TaskState.DONE:
+                waiting.append(dep_id)
         snapshot = TaskSnapshot(
             task_id=new_id(),
             trace_id=new_id(),
@@ -492,15 +500,23 @@ class Orchestrator:
             else self.settings.max_revisions,
             fanout=submission.fanout,
             depth=submission.depth,
-            claimable=submission.claimable,
+            claimable=submission.claimable and not waiting,
             needs=submission.needs,
             prefer_node=submission.prefer_node,
             harness=submission.harness,
             gate=submission.gate,
             changes=submission.changes,
             acceptance=submission.acceptance,
+            # Cross-task ordering: a dependent stays parked (not claimable,
+            # no pipeline role) until its prerequisites are DONE.
+            waiting_on=waiting,
+            release_claimable=submission.claimable,
             # worker-driven pipeline for claimable tasks
-            next_role=("planner" if submission.claimable and self.settings.self_pipeline else ""),
+            next_role=(
+                "planner"
+                if submission.claimable and not waiting and self.settings.self_pipeline
+                else ""
+            ),
             # the orchestrator that accepted the submission owns it.
             origin_node=self.settings.node_name,
             state=TaskState.RECEIVED,
@@ -512,6 +528,11 @@ class Orchestrator:
             "task submitted",
             extra={"task_id": snapshot.task_id, "task": submission.task[:200]},
         )
+        if waiting:
+            await self.bus.emit_event(
+                snapshot, "task.blocked", "waiting for " + ", ".join(waiting)
+            )
+            return snapshot
         if submission.claimable:
             # referee mode — the orchestrator does NOT dispatch.
             # The task waits in RECEIVED until an agent CAS-claims it
@@ -534,6 +555,22 @@ class Orchestrator:
             log.warning("discarding malformed health announce")
             return
         self._allocator.update_health(health)
+
+    async def _on_alloc(self, message) -> None:
+        """mesh.alloc.request: planner asks for a node for one model."""
+        from .schema import AllocRequest
+
+        try:
+            request = AllocRequest.model_validate_json(message.data)
+        except Exception:  # noqa: BLE001
+            await message.respond(
+                json.dumps({"ok": False, "model": "", "reason": "bad_request"}).encode()
+            )
+            return
+        result = self._allocator.select(request.model, request.task_id)
+        await message.respond(result.model_dump_json().encode())
+
+    # -- human intervention over approved channels -----------------------
 
     async def _on_resources_view(self, message) -> None:
         """mesh.resources.view: reply with the MODEL_MATRIX twin snapshot.
@@ -567,22 +604,6 @@ class Orchestrator:
             reply = ResourceViewReply(ok=False, error=str(exc))
         await message.respond(reply.to_json().encode())
 
-    async def _on_alloc(self, message) -> None:
-        """mesh.alloc.request: planner asks for a node for one model."""
-        from .schema import AllocRequest
-
-        try:
-            request = AllocRequest.model_validate_json(message.data)
-        except Exception:  # noqa: BLE001
-            await message.respond(
-                json.dumps({"ok": False, "model": "", "reason": "bad_request"}).encode()
-            )
-            return
-        result = self._allocator.select(request.model, request.task_id)
-        await message.respond(result.model_dump_json().encode())
-
-    # -- human intervention over approved channels -----------------------
-
     async def _on_control(self, message) -> None:
         """Grant-checked human commands: submit / cancel / retry / stop_worker /
         decide / pause_node / resume_node.
@@ -598,149 +619,175 @@ class Orchestrator:
             if not decision:
                 await message.respond(json.dumps({"error": decision.reason}).encode())
                 return
-            if cmd.action == "submit":
-                if not cmd.task.strip():
-                    raise ValueError("submit needs a task")
-                snapshot = await self._accept_submission(
-                    TaskSubmission(
-                        task=cmd.task.strip(),
-                        gate=cmd.gate_value() if cmd.gate else "never",
-                    ),
-                    source=f"human:{cmd.agent_id}",
-                )
-                snapshot.record("human.submit", f"by={cmd.agent_id} via control")
-                await self.bus.put_snapshot(snapshot)
-                await message.respond(
-                    json.dumps({"ok": True, "task_id": snapshot.task_id}).encode()
-                )
-            elif cmd.action == "cancel":
-                snapshot = await self._human_task_op(cmd)
-                await self._apply(snapshot, Event("cancel", reason=f"by {cmd.agent_id}"))
-                await message.respond(json.dumps({"ok": True}).encode())
-            elif cmd.action == "retry":
-                snapshot = await self._human_task_op(cmd)
-                if snapshot.state not in (TaskState.FAILED, TaskState.CANCELLED):
-                    raise ValueError(
-                        f"retry needs a FAILED/CANCELLED task, {snapshot.task_id} is {snapshot.state.value}"
-                    )
-                # Retry-with-intent: a non-empty --model override reroutes every
-                # re-dispatch of this snapshot; a plain retry keeps the old value.
-                if cmd.model_override.strip():
-                    snapshot.model_override = cmd.model_override.strip()
-                snapshot.state = TaskState.RECEIVED
-                snapshot.record("human.retry", f"by={cmd.agent_id}")
-                await self.bus.put_snapshot(snapshot)
-                await self.bus.emit_event(
-                    snapshot, "human.retry", f"re-dispatched by {cmd.agent_id}"
-                )
-                await self._apply(snapshot, Event("start"))
-                await self._maybe_request_model(snapshot)
-                await message.respond(json.dumps({"ok": True}).encode())
-            elif cmd.action == "decide":
-                # approval gate: approve/reject a parked task.
-                snapshot = await self._human_task_op(cmd)
-                if not snapshot.needs_human:
-                    raise ValueError(
-                        f"task {snapshot.task_id} is not parked ({snapshot.state.value})"
-                    )
-                if cmd.approved is None:
-                    raise ValueError("decide needs approved true/false")
-                snapshot.needs_human = False
-                await self.bus.put_snapshot(snapshot)
-                verdict = "approved" if cmd.approved else "rejected"
-                await self.bus.emit_event(
-                    snapshot, "human.decision", f"{verdict} by {cmd.agent_id}"
-                )
-                await self._apply(snapshot, Event("human_decision", approved=cmd.approved))
-                await message.respond(
-                    json.dumps(
-                        {
-                            "ok": True,
-                            "task_id": snapshot.task_id,
-                            "verdict": verdict,
-                            "state": snapshot.state.value,
-                        }
-                    ).encode()
-                )
-            elif cmd.action == "answer":
-                snapshot = await self._human_task_op(cmd)
-                if not cmd.text:
-                    raise ValueError("answer requires text")
-                if snapshot.state is not TaskState.WAIT_INPUT:
-                    raise ValueError(
-                        f"task {snapshot.task_id} is not waiting for input ({snapshot.state.value})"
-                    )
-                # Feed the answer back into the prompt the agent will see on
-                # re-dispatch — otherwise it would just ask again.
-                snapshot.task = (
-                    f"{snapshot.task}\n\nHuman answered the question "
-                    f'"{snapshot.question}" with: {cmd.text}'
-                )
-                snapshot.question = ""
-                snapshot.record("human.answered", f"by={cmd.agent_id}: {cmd.text}")
-                await self.bus.put_snapshot(snapshot)
-                await self.bus.emit_event(snapshot, "human.answered", f"answered by {cmd.agent_id}")
-                await self._apply(
-                    snapshot,
-                    Event("answer", reason=cmd.text, role=snapshot.question_role),
-                )
-                await message.respond(
-                    json.dumps(
-                        {
-                            "ok": True,
-                            "task_id": snapshot.task_id,
-                            "state": snapshot.state.value,
-                        }
-                    ).encode()
-                )
-            elif cmd.action in ("pause_node", "resume_node"):
-                # human pause — the node's claim loop stops pulling work
-                # until resume (heartbeat refreshes keep the flag).
-                if not cmd.node.strip():
-                    raise ValueError(f"{cmd.action} needs a node name")
-                node = await self.bus.set_node_paused(cmd.node.strip(), cmd.action == "pause_node")
-                if node is None:
-                    raise ValueError(f"unknown node {cmd.node.strip()}")
-                log.info(
-                    "node %s by human",
-                    "paused" if cmd.action == "pause_node" else "resumed",
-                    extra={"node": cmd.node, "by": cmd.agent_id},
-                )
-                await message.respond(
-                    json.dumps({"ok": True, "node": node.node_id, "paused": node.paused}).encode()
-                )
-            elif cmd.action == "stop_worker":
-                if not cmd.node.strip():
-                    raise ValueError("stop_worker needs a node name")
-                # Withdraw every capability record on that node so it receives
-                # no further work; the process itself keeps running until the
-                # operator stops it on the host.
-                caps = await self.bus.list_capabilities()
-                withdrawn = [cap.agent_id for cap in caps if cap.node == cmd.node.strip()]
-                for agent_id in sorted(set(withdrawn)):
-                    await self.bus.withdraw_capability(agent_id)
-                log.info(
-                    "worker stopped by human",
-                    extra={"node": cmd.node, "by": cmd.agent_id, "agents": withdrawn},
-                )
-                await message.respond(json.dumps({"ok": True}).encode())
-            elif cmd.action == "shutdown":
-                # Q6: graceful broadcast stop on mesh.shutdown. When a node is
-                # named only that worker responds; otherwise all workers stop
-                # their local loops (workers never publish on this subject).
-                node = cmd.node.strip() or None
-                await self.bus.publish_shutdown(node=node, reason=f"by {cmd.agent_id}")
-                log.info(
-                    "shutdown broadcast by human",
-                    extra={"node": node or "*", "by": cmd.agent_id},
-                )
-                await message.respond(json.dumps({"ok": True}).encode())
+            await self._dispatch_control(cmd, message)
         except Exception as exc:  # noqa: BLE001
             log.exception("control command failed")
             try:
                 await message.respond(json.dumps({"error": str(exc)}).encode())
             except Exception:  # noqa: BLE001
                 pass
+
+    async def _dispatch_control(self, cmd: ControlCommand, message) -> None:
+        """Route a grant-checked control command to its action handler."""
+        handlers = {
+            "submit": self._control_submit,
+            "cancel": self._control_cancel,
+            "retry": self._control_retry,
+            "decide": self._control_decide,
+            "answer": self._control_answer,
+            "pause_node": self._control_toggle_node,
+            "resume_node": self._control_toggle_node,
+            "stop_worker": self._control_stop_worker,
+            "shutdown": self._control_shutdown,
+        }
+        handler = handlers.get(cmd.action)
+        if handler is not None:
+            await handler(cmd, message)
+
+    async def _control_submit(self, cmd: ControlCommand, message) -> None:
+        if not cmd.task.strip():
+            raise ValueError("submit needs a task")
+        snapshot = await self._accept_submission(
+            TaskSubmission(
+                task=cmd.task.strip(),
+                gate=cmd.gate_value() if cmd.gate else "never",
+            ),
+            source=f"human:{cmd.agent_id}",
+        )
+        snapshot.record("human.submit", f"by={cmd.agent_id} via control")
+        await self.bus.put_snapshot(snapshot)
+        await message.respond(
+            json.dumps({"ok": True, "task_id": snapshot.task_id}).encode()
+        )
+
+    async def _control_cancel(self, cmd: ControlCommand, message) -> None:
+        snapshot = await self._human_task_op(cmd)
+        await self._apply(snapshot, Event("cancel", reason=f"by {cmd.agent_id}"))
+        await message.respond(json.dumps({"ok": True}).encode())
+
+    async def _control_retry(self, cmd: ControlCommand, message) -> None:
+        snapshot = await self._human_task_op(cmd)
+        if snapshot.state not in (TaskState.FAILED, TaskState.CANCELLED):
+            raise ValueError(
+                f"retry needs a FAILED/CANCELLED task, {snapshot.task_id} is {snapshot.state.value}"
+            )
+        # Retry-with-intent: a non-empty --model override reroutes every
+        # re-dispatch of this snapshot; a plain retry keeps the old value.
+        if cmd.model_override.strip():
+            snapshot.model_override = cmd.model_override.strip()
+        snapshot.state = TaskState.RECEIVED
+        snapshot.record("human.retry", f"by={cmd.agent_id}")
+        await self.bus.put_snapshot(snapshot)
+        await self.bus.emit_event(
+            snapshot, "human.retry", f"re-dispatched by {cmd.agent_id}"
+        )
+        await self._apply(snapshot, Event("start"))
+        await self._maybe_request_model(snapshot)
+        await message.respond(json.dumps({"ok": True}).encode())
+
+    async def _control_decide(self, cmd: ControlCommand, message) -> None:
+        # approval gate: approve/reject a parked task.
+        snapshot = await self._human_task_op(cmd)
+        if not snapshot.needs_human:
+            raise ValueError(
+                f"task {snapshot.task_id} is not parked ({snapshot.state.value})"
+            )
+        if cmd.approved is None:
+            raise ValueError("decide needs approved true/false")
+        snapshot.needs_human = False
+        await self.bus.put_snapshot(snapshot)
+        verdict = "approved" if cmd.approved else "rejected"
+        await self.bus.emit_event(
+            snapshot, "human.decision", f"{verdict} by {cmd.agent_id}"
+        )
+        await self._apply(snapshot, Event("human_decision", approved=cmd.approved))
+        await message.respond(
+            json.dumps(
+                {
+                    "ok": True,
+                    "task_id": snapshot.task_id,
+                    "verdict": verdict,
+                    "state": snapshot.state.value,
+                }
+            ).encode()
+        )
+
+    async def _control_answer(self, cmd: ControlCommand, message) -> None:
+        snapshot = await self._human_task_op(cmd)
+        if not cmd.text:
+            raise ValueError("answer requires text")
+        if snapshot.state is not TaskState.WAIT_INPUT:
+            raise ValueError(
+                f"task {snapshot.task_id} is not waiting for input ({snapshot.state.value})"
+            )
+        # Feed the answer back into the prompt the agent will see on
+        # re-dispatch — otherwise it would just ask again.
+        snapshot.task = (
+            f"{snapshot.task}\n\nHuman answered the question "
+            f'"{snapshot.question}" with: {cmd.text}'
+        )
+        snapshot.question = ""
+        snapshot.record("human.answered", f"by={cmd.agent_id}: {cmd.text}")
+        await self.bus.put_snapshot(snapshot)
+        await self.bus.emit_event(snapshot, "human.answered", f"answered by {cmd.agent_id}")
+        await self._apply(
+            snapshot,
+            Event("answer", reason=cmd.text, role=snapshot.question_role),
+        )
+        await message.respond(
+            json.dumps(
+                {
+                    "ok": True,
+                    "task_id": snapshot.task_id,
+                    "state": snapshot.state.value,
+                }
+            ).encode()
+        )
+
+    async def _control_toggle_node(self, cmd: ControlCommand, message) -> None:
+        # human pause — the node's claim loop stops pulling work
+        # until resume (heartbeat refreshes keep the flag).
+        if not cmd.node.strip():
+            raise ValueError(f"{cmd.action} needs a node name")
+        node = await self.bus.set_node_paused(cmd.node.strip(), cmd.action == "pause_node")
+        if node is None:
+            raise ValueError(f"unknown node {cmd.node.strip()}")
+        log.info(
+            "node %s by human",
+            "paused" if cmd.action == "pause_node" else "resumed",
+            extra={"node": cmd.node, "by": cmd.agent_id},
+        )
+        await message.respond(
+            json.dumps({"ok": True, "node": node.node_id, "paused": node.paused}).encode()
+        )
+
+    async def _control_stop_worker(self, cmd: ControlCommand, message) -> None:
+        if not cmd.node.strip():
+            raise ValueError("stop_worker needs a node name")
+        # Withdraw every capability record on that node so it receives
+        # no further work; the process itself keeps running until the
+        # operator stops it on the host.
+        caps = await self.bus.list_capabilities()
+        withdrawn = [cap.agent_id for cap in caps if cap.node == cmd.node.strip()]
+        for agent_id in sorted(set(withdrawn)):
+            await self.bus.withdraw_capability(agent_id)
+        log.info(
+            "worker stopped by human",
+            extra={"node": cmd.node, "by": cmd.agent_id, "agents": withdrawn},
+        )
+        await message.respond(json.dumps({"ok": True}).encode())
+
+    async def _control_shutdown(self, cmd: ControlCommand, message) -> None:
+        # Q6: graceful broadcast stop on mesh.shutdown. When a node is
+        # named only that worker responds; otherwise all workers stop
+        # their local loops (workers never publish on this subject).
+        node = cmd.node.strip() or None
+        await self.bus.publish_shutdown(node=node, reason=f"by {cmd.agent_id}")
+        log.info(
+            "shutdown broadcast by human",
+            extra={"node": node or "*", "by": cmd.agent_id},
+        )
+        await message.respond(json.dumps({"ok": True}).encode())
 
     async def _human_task_op(self, cmd: ControlCommand) -> TaskSnapshot:
         """Fetch the target task and record the human action on it."""
@@ -2067,6 +2114,53 @@ class Orchestrator:
             log.info("fanout done", extra={"task_id": snapshot.task_id})
 
     # -- timers / recovery -------------------------------------------------
+    async def _release_dependents(self) -> None:
+        """Cross-task ordering: release parked dependents, fail blocked ones.
+
+        A submission with ``depends_on`` is stored in RECEIVED with
+        ``waiting_on`` set and is neither claimable nor dispatched. This sweep
+        (every 5 s) releases it as soon as every prerequisite is DONE, and
+        fails it as soon as one prerequisite failed or was cancelled — so a
+        dependent never runs against a tree that lacks its prerequisite's
+        output, and never silently burns attempts waiting.
+        """
+        for snapshot in await self.bus.list_tasks():
+            if not snapshot.waiting_on or snapshot.state is not TaskState.RECEIVED:
+                continue
+            if not self._owns(snapshot):
+                continue
+            states: list[TaskState | None] = []
+            for dep_id in snapshot.waiting_on:
+                dep = await self.bus.get_snapshot(dep_id)
+                states.append(None if dep is None else dep.state)
+            if any(state is None for state in states):
+                continue  # replica lag: keep waiting rather than guess
+            dead = [
+                dep_id
+                for dep_id, state in zip(snapshot.waiting_on, states, strict=True)
+                if state in (TaskState.FAILED, TaskState.CANCELLED)
+            ]
+            if dead:
+                await self._fail_depend(
+                    snapshot, "blocked by dependency " + ", ".join(dead)
+                )
+                continue
+            if not all(state is TaskState.DONE for state in states):
+                continue
+            snapshot.waiting_on = []
+            snapshot.claimable = snapshot.release_claimable
+            snapshot.next_role = (
+                "planner" if snapshot.claimable and self.settings.self_pipeline else ""
+            )
+            snapshot.record("task.released", "prerequisites done")
+            await self.bus.put_snapshot(snapshot)
+            await self.bus.emit_event(snapshot, "task.released", "prerequisites done")
+            if snapshot.claimable:
+                await self.bus.emit_event(snapshot, "task.claimable", "waiting for claim")
+            else:
+                await self._select_strategy(snapshot)
+                await self._apply(snapshot, Event("start"))
+
     async def _timeout_loop(self) -> None:
         while not self._stop.is_set():
             await asyncio.sleep(5)
@@ -2078,6 +2172,7 @@ class Orchestrator:
                 ("fanout aggregation", self._check_fanouts),
                 ("claim dispatch", self._dispatch_claimed),
                 ("clarify sweep", self._sweep_clarify),
+                ("dependency release", self._release_dependents),
             ):
                 try:
                     await reaper()

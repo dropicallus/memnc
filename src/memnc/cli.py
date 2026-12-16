@@ -96,6 +96,7 @@ async def cmd_submit(args: argparse.Namespace, settings: Settings) -> int:
             gate=args.gate,  # type: ignore[arg-type]
             harness=getattr(args, "harness", "") or "",
             prefer_node=getattr(args, "prefer", "") or "",
+            depends_on=list(getattr(args, "after", None) or []),
         )
         response = await client.request(
             # owner-routed submission — default to this machine's node
@@ -2040,6 +2041,17 @@ def build_parser() -> argparse.ArgumentParser:
     submit = subparsers.add_parser("submit", help="submit a task")
     submit.add_argument("task")
     submit.add_argument("--context", default="")
+    submit.add_argument(
+        "--after",
+        action="append",
+        default=None,
+        metavar="TASK_ID",
+        help=(
+            "hold this task until TASK_ID is DONE (repeatable); it stays in "
+            "RECEIVED and becomes claimable automatically — never start a "
+            "sibling before its prerequisite's output exists"
+        ),
+    )
     submit.add_argument(
         "--watch", action="store_true", help="follow the task's events until it finishes"
     )
