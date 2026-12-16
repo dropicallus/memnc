@@ -1,0 +1,11 @@
+name: record-run
+description: Append one experiment result to the run ledger (JSONL, one line per run).
+on: [manual]
+
+jobs:
+  record:
+    name: Append to the ledger
+    runs-on: self-hosted
+    steps:
+      - name: Append the artifact
+        run: python scripts/record_run.py --artifact "${{ inputs.artifact }}" --ledger runs/experiments.jsonl

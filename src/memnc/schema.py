@@ -197,6 +197,9 @@ class TaskNeeds(BaseModel):
     vram_gb: float = 0.0  # 0 = no VRAM requirement
     model: str = ""  # exact model name ("" = any)
     roles: list[str] = Field(default_factory=list)  # empty = any role
+    # Runner labels the task requires (`runs-on:` in a workflow file). Claimed
+    # only by a node that advertises every one of them; empty = no requirement.
+    labels: list[str] = Field(default_factory=list)
 
 
 class NodeInfo(BaseModel):
@@ -215,6 +218,9 @@ class NodeInfo(BaseModel):
     vram_total_mb: float = 0.0
     loaded_models: list[str] = Field(default_factory=list)
     gpu: str = ""
+    # Labels this node advertises for claim-time matching (`runs-on:`). The
+    # node decides; nothing routes to it.
+    labels: list[str] = Field(default_factory=list)
     # Default harness this node's instances run; a task may override it via
     # TaskSubmission.harness.
     harness: str = ""
@@ -249,6 +255,7 @@ class NodeInfo(BaseModel):
             vram_total_mb=max(self.vram_total_mb, other.vram_total_mb),
             loaded_models=sorted(set(self.loaded_models) | set(other.loaded_models)),
             gpu=self.gpu or other.gpu,
+            labels=sorted(set(self.labels) | set(other.labels)),
             load=max(self.load, other.load),
             # a pause must survive heartbeat refreshes; only resume_node
             # (or the node's own restart) clears it again.
@@ -291,6 +298,10 @@ def satisfies(needs: TaskNeeds | None, node: NodeInfo | None, role: str) -> bool
     if needs is None:
         return True
     if node is None:
+        return False
+    # Runner labels describe the host, not the acting role: a GPU-only job must
+    # not be claimed for planning on a node that has no GPU either.
+    if needs.labels and not set(needs.labels) <= set(node.labels):
         return False
     if role != "coder":
         # VRAM/model/role constraints target the executing claim;

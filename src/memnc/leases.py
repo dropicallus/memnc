@@ -9,10 +9,11 @@ atomic/single-writer CAS-on-KV-revision pattern from the bus.
 
 from __future__ import annotations
 
+import logging
 import time
 from typing import Any
 
-from .log import log
+log = logging.getLogger(__name__)
 
 
 class LeaseRecord:

@@ -1,0 +1,13 @@
+name: board-check
+description: Regenerate the board block and fail when the roadmap and rows disagree.
+on: [manual]
+
+jobs:
+  check:
+    name: Board consistency
+    runs-on: self-hosted
+    steps:
+      - name: Render
+        run: .venv/bin/python scripts/board.py
+      - name: Check
+        run: .venv/bin/python scripts/board.py --check

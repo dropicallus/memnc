@@ -1,0 +1,13 @@
+name: fetch-weights
+description: Download one Hugging Face checkpoint into a local directory.
+on: [manual]
+
+jobs:
+  fetch:
+    name: Fetch checkpoint
+    runs-on: self-hosted
+    steps:
+      - name: Download
+        run: hf download "${{ inputs.repo }}" --local-dir "${{ inputs.dir }}"
+      - name: Report size
+        run: du -sh "${{ inputs.dir }}"

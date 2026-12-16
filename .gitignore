@@ -30,3 +30,6 @@ data/*.lock
 
 # Knowledge graph build (rebuildable artifact, ~14 MB)
 graphify-out/
+
+# Machine-local project registry: names paths outside the repo.
+projects.toml

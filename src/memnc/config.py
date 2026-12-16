@@ -80,6 +80,10 @@ class Settings(BaseSettings):
     # node_gpu = free-form label (e.g. "test-gpu-a").
     node_vram_gb: float = 0.0
     node_gpu: str = ""
+    # Runner labels this host advertises, comma-separated
+    # (``MEMNC_NODE_LABELS=gpu:amd,self-hosted``). A workflow job's ``runs-on``
+    # is compared against them at claim time; nothing routes to this node.
+    node_labels: str = ""
     nats_url: str = "nats://127.0.0.1:4222"
     nats_token: SecretStr | None = None
     # Topology (framework, not any specific host setup): nats_url accepts a
@@ -124,6 +128,15 @@ class Settings(BaseSettings):
     def nats_servers(self) -> list[str]:
         """Split NATS_URL into a server pool (comma-separated seed list)."""
         return [u.strip() for u in self.nats_url.split(",") if u.strip()]
+
+    @property
+    def label_list(self) -> list[str]:
+        """Runner labels this host offers, in claim order (no duplicates)."""
+        seen: list[str] = []
+        for part in self.node_labels.replace(",", " ").split():
+            if part not in seen:
+                seen.append(part)
+        return seen
 
     # 14.13 step 5: experience-driven claim gate. A server whose own track
     # record (from deposited observations) is below claim_synergy_min_ratio
