@@ -140,6 +140,7 @@ def _node_pubs(node: str) -> list[str]:
         f"mesh.node.{node}.>",  # own heartbeat + node telemetry
         f"mesh.node.health.{node}",  # HealthPublisher (SUBJECT_HEALTH)
         "mesh.task.*.events",  # append to task event streams
+        "mesh.step.*",  # P1.2 step heartbeat: mesh.step.{task_id}
         # a worker that plans locally fans its sub-steps out through the
         # submit subject. Without this the worker's fanout dies on an ACL
         # violation and the step silently retries forever.
