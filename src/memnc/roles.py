@@ -48,7 +48,7 @@ SYSTEM_PROMPTS: dict[Role, str] = {
         "never absolute. Any other line is dropped by the parser, so prose such as "
         "\"works correctly\" counts as NO criterion and fails the gate. "
         "Pick the criterion that would prove the step's own deliverable: a new "
-        "test file needs `command .venv/bin/pytest tests/test_x.py -q`, a new "
+        "test file needs `command python -m pytest tests/test_x.py -q`, a new "
         "module needs `file_exists` plus `file_contains` for its public entry "
         "point, a report needs `file_min_size`. "
         "ORDERING: when one step reads or tests files that an earlier step must "

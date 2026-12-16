@@ -110,6 +110,7 @@ x-mesh-service: &mesh-service
     - ALL
   volumes:
     - ${MEMNC_REPO_ROOT:-/home/frank/memnc}:/workspace
+    - memnc-venv-mask:/workspace/.venv:ro
     # T0 quick-win: experience store lives under /app/data (relative
     # EXPERIENCE_STORE_PATH) — bind rw, containers are read_only otherwise.
     - ./data:/app/data
@@ -207,6 +208,7 @@ services:
       NATS_NKEYS_SEED: /secrets/orchestrator.nk
     volumes:
       - ${MEMNC_REPO_ROOT:-/home/frank/memnc}:/workspace
+      - memnc-venv-mask:/workspace/.venv:ro
       - ./data:/app/data
       - ${HOME:-/root}/.config/opencode:/opt/opencode-config:ro
       - ${HOME:-/root}/.ssh:/tmp/.ssh:ro
@@ -243,6 +245,7 @@ services:
       PI_ENV_PASS: PI_MODELS_FILE,PI_BASE_URL
     volumes:
       - ${MEMNC_REPO_ROOT:-/home/frank/memnc}:/workspace
+      - memnc-venv-mask:/workspace/.venv:ro
       - ./data:/app/data
       - ${HOME:-/root}/.config/opencode:/opt/opencode-config:ro
       - ${HOME:-/root}/.pi/agent/models.json:/opt/pi/models.json:ro
@@ -273,6 +276,7 @@ services:
       PI_ENV_PASS: PI_MODELS_FILE,PI_BASE_URL
     volumes:
       - ${MEMNC_REPO_ROOT:-/home/frank/memnc}:/workspace
+      - memnc-venv-mask:/workspace/.venv:ro
       - ./data:/app/data
       - ${HOME:-/root}/.config/opencode:/opt/opencode-config:ro
       - ${HOME:-/root}/.pi/agent/models.json:/opt/pi/models.json:ro
@@ -304,6 +308,7 @@ services:
       PI_ENV_PASS: PI_MODELS_FILE,PI_BASE_URL
     volumes:
       - ${MEMNC_REPO_ROOT:-/home/frank/memnc}:/workspace
+      - memnc-venv-mask:/workspace/.venv:ro
       - ./data:/app/data
       - ${HOME:-/root}/.config/opencode:/opt/opencode-config:ro
       - ${HOME:-/root}/.pi/agent/models.json:/opt/pi/models.json:ro
@@ -337,6 +342,7 @@ services:
       PI_ENV_PASS: PI_MODELS_FILE,PI_BASE_URL
     volumes:
       - ${MEMNC_REPO_ROOT:-/home/frank/memnc}:/workspace
+      - memnc-venv-mask:/workspace/.venv:ro
       - ./data:/app/data
       - ${HOME:-/root}/.config/opencode:/opt/opencode-config:ro
       - ${HOME:-/root}/.pi/agent/models.json:/opt/pi/models.json:ro
@@ -366,6 +372,7 @@ services:
       PI_ENV_PASS: PI_MODELS_FILE,PI_BASE_URL
     volumes:
       - ${MEMNC_REPO_ROOT:-/home/frank/memnc}:/workspace
+      - memnc-venv-mask:/workspace/.venv:ro
       - ./data:/app/data
       - ${HOME:-/root}/.config/opencode:/opt/opencode-config:ro
       - ${HOME:-/root}/.pi/agent/models.json:/opt/pi/models.json:ro
@@ -397,6 +404,7 @@ services:
       PI_ENV_PASS: PI_MODELS_FILE,PI_BASE_URL
     volumes:
       - ${MEMNC_REPO_ROOT:-/home/frank/memnc}:/workspace
+      - memnc-venv-mask:/workspace/.venv:ro
       - ./data:/app/data
       - ${HOME:-/root}/.config/opencode:/opt/opencode-config:ro
       - ${HOME:-/root}/.pi/agent/models.json:/opt/pi/models.json:ro
@@ -430,6 +438,7 @@ services:
       PI_ENV_PASS: PI_MODELS_FILE,PI_BASE_URL
     volumes:
       - ${MEMNC_REPO_ROOT:-/home/frank/memnc}:/workspace
+      - memnc-venv-mask:/workspace/.venv:ro
       - ./data:/app/data
       - ${HOME:-/root}/.config/opencode:/opt/opencode-config:ro
       - ${HOME:-/root}/.pi/agent/models.json:/opt/pi/models.json:ro
@@ -469,3 +478,4 @@ services:
 
 volumes:
   nats-data:
+  memnc-venv-mask:
