@@ -329,6 +329,11 @@ async def create_worktree(
     base = base_ref or (await current_branch(repo) or "HEAD")
     branch = branch or f"{prefix}{uuid.uuid4().hex[:10]}"
     path = _temp_parent(root) / branch
+    # A sibling container that died mid-task leaves an admin record for a
+    # directory only it could see; ``worktree add`` then refuses the branch as
+    # "already used by worktree". Records are shared through the bind-mounted
+    # .git, so prune at every add instead of only at worker start.
+    await _git("worktree", "prune", "--expire=now", cwd=repo, check=False)
     await _git("worktree", "add", "-b", branch, str(path), base, cwd=repo)
     return path, branch
 
