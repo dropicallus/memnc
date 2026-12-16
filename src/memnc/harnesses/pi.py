@@ -19,6 +19,7 @@ import shutil
 import signal
 import tempfile
 from pathlib import Path
+from urllib.parse import urlsplit
 
 from ..mcp.tools_shell import harness_env
 from . import HarnessCaps, HarnessResult, register
@@ -47,6 +48,23 @@ OUTPUT_CONTRACT = (
 DEFAULT_THINKING = "off"
 
 
+def _api_base(url: str) -> str:
+    """Return the provider base pi expects: always with an API version path.
+
+    pi appends ``/chat/completions`` to the provider ``baseUrl``; memnc's own
+    client appends ``/v1/chat/completions`` to ``INFERENCE_BASE_URL``. The same
+    env value therefore has to be normalised here: ``http://host:8084`` becomes
+    ``http://host:8084/v1``, while a base that already carries a path (``/v1``,
+    ``/openai``) is left untouched. Without this, every pi run posts to
+    ``/chat/completions`` and the backend answers ``404 {"message":"not
+    found"}`` — the exact error that killed a batch of tasks on 2026-12-16.
+    """
+    base = url.rstrip("/")
+    if urlsplit(base).path in ("", "/"):
+        return base + "/v1"
+    return base
+
+
 def ensure_models_config() -> Path | None:
     """Materialise pi's provider config under $HOME for a confined worker.
 
@@ -72,7 +90,7 @@ def ensure_models_config() -> Path | None:
     if base_url:
         for provider in providers.values():
             if isinstance(provider, dict) and provider.get("baseUrl"):
-                provider["baseUrl"] = base_url
+                provider["baseUrl"] = _api_base(base_url)
     dst = Path(os.environ.get("HOME", "/tmp")) / ".pi" / "agent" / "models.json"
     payload = json.dumps(data, indent=2, sort_keys=True)
     try:
