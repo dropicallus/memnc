@@ -1,6 +1,12 @@
 """Tests for the verified bench task set (roadmap 14.15.9)."""
 
+import json
+from pathlib import Path
+
+import pytest
+
 from memnc.bench import checkers, get_task, load_tasks, solutions, verify_task, write_reference
+from memnc.bench.tasks import CEILING_EXCLUDED_IDS, load_task_set, validate_task_set
 
 
 def _stub_solution(workdir, task):
@@ -104,3 +110,44 @@ def test_write_reference_materializes_files(tmp_path):
     paths = write_reference(tmp_path, t.id)
     assert [p.name for p in paths] == ["sol_roman.py"]
     assert verify_task(t, tmp_path) == []
+
+
+def test_t311_non_ceiling_fixture():
+    """The versioned T3.11 fixture parses; no listed task is at ceiling."""
+    fixture = (
+        Path(__file__).resolve().parents[1] / "docs" / "bench" / "tasks-t311.json"
+    )
+    data = json.loads(fixture.read_text(encoding="utf-8"))
+    assert data["tasks"], "fixture must list tasks"
+    assert "ceiling" in json.dumps(data).lower(), (
+        "fixture must state explicitly that ceiling tasks were dropped"
+    )
+    for entry in data["tasks"]:
+        assert entry["tier"] in ("easy", "medium", "hard"), (
+            f"{entry['id']} must carry a difficulty tier"
+        )
+        assert entry["description"].strip()
+        assert entry["id"] not in CEILING_EXCLUDED_IDS, (
+            f"{entry['id']} is a ceiling task; the T3.11 set must drop it"
+        )
+    # The loader resolves the ids against the canonical task set and the
+    # set passes ceiling validation.
+    tasks = load_task_set(fixture)
+    assert [t.id for t in tasks] == [e["id"] for e in data["tasks"]]
+    assert all(t.tier == e["tier"] for t, e in zip(tasks, data["tasks"], strict=True))
+
+
+def test_loader_rejects_all_ceiling_task_set():
+    """A task set that is entirely at ceiling is refused, not returned."""
+    ceiling_tasks = [t for t in load_tasks() if t.id in CEILING_EXCLUDED_IDS]
+    assert ceiling_tasks, "exclusion list must cover real canonical tasks"
+    with pytest.raises(ValueError, match="ceiling"):
+        validate_task_set(ceiling_tasks)
+    # An empty set is refused too — no signal at all.
+    with pytest.raises(ValueError):
+        validate_task_set([])
+    # A mixed set (ceiling + non-ceiling tasks) is fine.
+    mixed = [
+        t for t in load_tasks() if t.id in ("hard_rate_limiter", "easy_clamp")
+    ]
+    assert validate_task_set(mixed) == mixed

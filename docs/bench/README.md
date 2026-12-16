@@ -9,6 +9,7 @@ still go in `docs/log/roadmap-log.md`.
 | Report | Roadmap ref | Status |
 | --- | --- | --- |
 | [swarm-vs-single.md](swarm-vs-single.md) | §14.15.9 / T3.8 | partial — arm A hard tier 31/32; arms B/C pending (T3.11) |
+| [t3.11-rerun.md](t3.11-rerun.md) | T3.11 | deliverable written; execution parked (no live inference here) |
 
 ## Regenerating reports
 
