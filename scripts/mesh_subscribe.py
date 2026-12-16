@@ -44,16 +44,32 @@ import nats
 
 DEFAULT_CONFIG = Path.home() / ".config" / "memnc" / "subscribe.json"
 
+# Only real subjects: memnc never emits `human.asked` or
+# `clarify.human_question`, so a WAIT_INPUT arrives as `clarify.dispatch`
+# (or as any event whose payload says state=WAIT_INPUT).
 DEFAULT_EVENTS = [
     "task.failed",
-    "task.done",
-    "task.cancelled",
-    "human.asked",
-    "clarify.human_question",
     "claim.reaped",
+    "clarify.dispatch",
+    "human.answered",
 ]
 
 log = logging.getLogger("mesh-subscribe")
+
+# P0.4: what may wake the operator agent at all, and how often. Everything not
+# listed here (task.done, task.cancelled, plan churn) is log-only: a DONE task
+# needs no decision from a human, and 48 tasks/day used to produce 193 agent
+# runs because every state change was forwarded.
+DEFAULT_POLICY: dict[str, dict[str, float]] = {
+    "task.failed": {"window_s": 6 * 3600},
+    "claim.reaped": {"window_s": 6 * 3600},
+    # WAIT_INPUT is only interesting once it is actually stuck; a question
+    # answered after two minutes must never wake anybody.
+    "clarify.dispatch": {"window_s": 6 * 3600, "park_s": 1800},
+    # Kept as aliases in case a node ever starts emitting them.
+    "human.asked": {"window_s": 6 * 3600, "park_s": 1800},
+    "clarify.human_question": {"window_s": 6 * 3600, "park_s": 1800},
+}
 
 
 # --------------------------------------------------------------------------
@@ -75,6 +91,8 @@ def load_config(path: Path) -> dict[str, Any]:
     cfg.setdefault("webhook_url", "")
     cfg.setdefault("webhook_secret", "")
     cfg.setdefault("webhook_fallback_telegram", True)
+    cfg.setdefault("policy", {k: dict(v) for k, v in DEFAULT_POLICY.items()})
+    cfg.setdefault("dedupe_path", str(Path.home() / ".local" / "state" / "memnc" / "notify-dedupe.json"))
     return cfg
 
 
@@ -132,6 +150,74 @@ def send_webhook(url: str, secret: str, payload: dict[str, Any], timeout: float 
         return int(resp.status)
 
 
+class Dedupe:
+    """Persistent ``key -> last delivery`` map.
+
+    In-memory only dedupe dies with the bridge; a restart used to replay the
+    same FAILED event into a fresh agent run. The file is pruned on load and
+    written atomically so a crash cannot leave half a JSON object behind.
+    """
+
+    def __init__(self, path: Path) -> None:
+        self.path = path
+        self.stamps: dict[str, float] = {}
+        self._load()
+
+    def _load(self) -> None:
+        try:
+            raw = json.loads(self.path.read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            return
+        if isinstance(raw, dict):
+            self.stamps = {str(k): float(v) for k, v in raw.items() if isinstance(v, (int, float))}
+
+    def _save(self) -> None:
+        self.path.parent.mkdir(parents=True, exist_ok=True)
+        tmp = self.path.with_suffix(".tmp")
+        tmp.write_text(json.dumps(self.stamps, sort_keys=True), encoding="utf-8")
+        tmp.replace(self.path)
+
+    def fresh(self, key: str, window_s: float, now: float | None = None) -> bool:
+        """True when this key has not been delivered inside ``window_s``."""
+        now = time.time() if now is None else now
+        if window_s <= 0:
+            return True
+        last = self.stamps.get(key)
+        return last is None or now - last >= window_s
+
+    def mark(self, key: str, now: float | None = None) -> None:
+        now = time.time() if now is None else now
+        self.stamps[key] = now
+        cutoff = now - 24 * 3600
+        self.stamps = {k: v for k, v in self.stamps.items() if v >= cutoff}
+        self._save()
+
+
+_ERROR_HINTS: dict[str, str] = {
+    "econnrefused": "econnrefused",
+    "timeout": "timeout",
+    "timed out": "timeout",
+    "rate_limit": "rate_limit",
+    "server": "server",
+    "invalid_output": "invalid_output",
+    "invalid coder output": "invalid_output",
+    "nothing_committed": "nothing_committed",
+    "no_spawn": "no_spawn",
+}
+
+
+def error_class(payload: dict[str, Any], detail: str = "") -> str:
+    """Coarse error class for the dedupe key, not a taxonomy."""
+    explicit = str(payload.get("error_class") or payload.get("failure_class") or "").strip()
+    if explicit:
+        return explicit.lower()
+    low = detail.lower()
+    for hint, cls in _ERROR_HINTS.items():
+        if hint in low:
+            return cls
+    return ""
+
+
 ICONS = {
     "task.done": "\u2705",
     "task.failed": "\u274c",
@@ -180,6 +266,8 @@ class Bridge:
         self.titles: dict[str, str] = {}
         self.seen: deque[str] = deque(maxlen=1000)
         self.sent = 0
+        self.dedupe = Dedupe(Path(os.path.expanduser(cfg["dedupe_path"])))
+        self.pending: dict[str, asyncio.Task[None]] = {}
         self.nc = None
         self.js = None
         self.kv = None
@@ -214,17 +302,39 @@ class Bridge:
         if self.nc is not None and not self.nc.is_closed:
             await self.nc.drain()
 
-    async def _connect_and_listen(self, stop: asyncio.Event) -> None:
-        self.nc = await nats.connect(
-            servers=[self.cfg["nats_url"]],
-            nkeys_seed=self.cfg["nkeys_seed"],
-            name="hermes-mesh-subscribe",
-            max_reconnect_attempts=-1,
-            reconnect_time_wait=5,
-            error_cb=self._on_error,
-            disconnected_cb=self._on_disconnected,
-            reconnected_cb=self._on_reconnected,
+    async def _connect(self, stop: asyncio.Event):
+        """Connect, but stay interruptible.
+
+        With ``max_reconnect_attempts=-1`` the client retries inside
+        ``nats.connect`` forever, so a SIGTERM while NATS is down was never
+        observed and systemd had to SIGKILL the bridge after its stop
+        timeout. The outer loop already retries, so the initial connect only
+        has to be cancellable.
+        """
+        task = asyncio.create_task(
+            nats.connect(
+                servers=[self.cfg["nats_url"]],
+                nkeys_seed=self.cfg["nkeys_seed"],
+                name="hermes-mesh-subscribe",
+                max_reconnect_attempts=-1,
+                reconnect_time_wait=5,
+                error_cb=self._on_error,
+                disconnected_cb=self._on_disconnected,
+                reconnected_cb=self._on_reconnected,
+            )
         )
+        stopper = asyncio.create_task(stop.wait())
+        done, _ = await asyncio.wait({task, stopper}, return_when=asyncio.FIRST_COMPLETED)
+        stopper.cancel()
+        if task in done:
+            return task.result()
+        task.cancel()
+        return None
+
+    async def _connect_and_listen(self, stop: asyncio.Event) -> None:
+        self.nc = await self._connect(stop)
+        if self.nc is None:
+            return
         self.js = self.nc.jetstream()
         try:
             self.kv = await self.js.key_value(self.cfg["kv_bucket"])
@@ -259,38 +369,135 @@ class Bridge:
         except Exception:  # noqa: BLE001
             log.warning("non-json message on %s", msg.subject)
             return
-        event = str((env.get("payload") or {}).get("event") or "")
-        if not self._wanted(event, msg.subject):
+        payload = env.get("payload") or {}
+        event = str(payload.get("event") or "")
+        detail = str(payload.get("detail") or "")
+        state = str(payload.get("state") or env.get("state") or "")
+        if not self._wanted(event, msg.subject, state):
+            log.debug("ignored %s on %s", event or "?", msg.subject)
             return
-        mid = str(env.get("id") or "")
-        if mid and mid in self.seen:
-            return
-        if mid:
-            self.seen.append(mid)
-
         task_id = str(env.get("task_id") or "")
+        if event == "human.answered":
+            self._cancel_pending(task_id)
+            return
+        policy = self._policy_for(event, state)
+        if policy is None:
+            log.info("log-only %s %s", event or msg.subject, task_id[:12])
+            return
+
+        key = f"{task_id}:{state or event}:{error_class(payload, detail)}"
+        window = float(policy.get("window_s", 0) or 0)
+        if not self.dedupe.fresh(key, window):
+            log.debug("dedupe hit %s", key)
+            return
+
         title = await self._title(task_id)
         text = format_event(env, title)
-        payload = env.get("payload") or {}
-        await self._deliver(
-            text,
-            event,
-            {
-                "event": event,
-                "task_id": task_id,
-                "title": title,
-                "state": str(payload.get("state") or env.get("state") or ""),
-                "node": str(env.get("node") or ""),
-                "detail": str(payload.get("detail") or ""),
-                "subject": msg.subject,
-                "text": text,
-            },
-        )
+        fields = {
+            "event": event,
+            "task_id": task_id,
+            "title": title,
+            "state": state,
+            "node": str(env.get("node") or ""),
+            "detail": detail,
+            "subject": msg.subject,
+            "text": text,
+        }
+        park_s = float(policy.get("park_s", 0) or 0)
+        if park_s > 0:
+            self._defer(key, task_id, text, event, fields, park_s)
+            return
+        self.dedupe.mark(key)
+        await self._deliver(text, event, fields)
 
-    def _wanted(self, event: str, subject: str) -> bool:
+    # -- P0.4 scheduling ---------------------------------------------------
+    def _defer(
+        self,
+        key: str,
+        task_id: str,
+        text: str,
+        event: str,
+        fields: dict[str, Any],
+        park_s: float,
+    ) -> None:
+        """Hold a WAIT_INPUT delivery until it is really stuck.
+
+        A question answered two minutes later never reaches the operator and
+        never burns an agent run; a question still open after ``park_s`` is
+        delivered exactly once.
+        """
+        if key in self.pending:
+            return
+        task = asyncio.create_task(
+            self._deliver_if_still_stuck(key, task_id, text, event, dict(fields), park_s),
+            name=f"parked-{task_id[:12]}",
+        )
+        self.pending[key] = task
+        task.add_done_callback(lambda _t, k=key: self.pending.pop(k, None))
+
+    async def _deliver_if_still_stuck(
+        self,
+        key: str,
+        task_id: str,
+        text: str,
+        event: str,
+        fields: dict[str, Any],
+        park_s: float,
+    ) -> None:
+        try:
+            await asyncio.sleep(park_s)
+        except asyncio.CancelledError:
+            return
+        state = await self._state(task_id)
+        if state and state != "WAIT_INPUT":
+            log.info("dropped parked question %s (now %s)", task_id[:12], state)
+            return
+        window = float((self._policy_for(event, "WAIT_INPUT") or {}).get("window_s", 0) or 0)
+        if not self.dedupe.fresh(key, window):
+            return
+        self.dedupe.mark(key)
+        await self._deliver(text, event, fields)
+
+    def _cancel_pending(self, task_id: str) -> None:
+        prefix = f"{task_id}:"
+        for key, task in list(self.pending.items()):
+            if key.startswith(prefix):
+                task.cancel()
+                self.pending.pop(key, None)
+                log.info("question answered before park window: %s", task_id[:12])
+
+    def _policy_for(self, event: str, state: str) -> dict[str, float] | None:
+        """Delivery policy for an envelope; a stuck task outranks its event name.
+
+        memnc does not emit a dedicated question event, so a task parked in
+        WAIT_INPUT must be recognised from its state — otherwise the operator
+        is never told that the mesh is waiting for them.
+        """
+        policy = (self.cfg.get("policy") or {})
+        if state == "WAIT_INPUT":
+            for name in ("clarify.dispatch", "human.asked", "clarify.human_question"):
+                if name in policy:
+                    return policy[name]
+            return {"window_s": 6 * 3600, "park_s": 1800}
+        return policy.get(event)
+
+    async def _state(self, task_id: str) -> str:
+        if not task_id or self.kv is None:
+            return ""
+        try:
+            entry = await self.kv.get(f"task.{task_id}")
+            return str(json.loads(entry.value).get("state") or "")
+        except Exception:  # noqa: BLE001 - unknown task is not fatal
+            return ""
+
+    def _wanted(self, event: str, subject: str, state: str = "") -> bool:
         if subject == "mesh.dlq":
             return True
-        return any(event == e or event.endswith(e) for e in self.cfg["events"])
+        if any(event == e or event.endswith(e) for e in self.cfg["events"]):
+            return True
+        # A state-derived delivery (WAIT_INPUT) may arrive under an event name
+        # the config never listed; the policy decides, not the subscription list.
+        return event in (self.cfg.get("policy") or {}) or state == "WAIT_INPUT"
 
     async def _title(self, task_id: str) -> str:
         if not task_id:
