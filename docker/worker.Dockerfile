@@ -29,21 +29,28 @@ RUN apt-get update \
     && HOME=/usr/local npm install -g --no-fund --no-audit @earendil-works/pi-coding-agent \
     && test -x /usr/local/bin/pi && pi --version
 
-# opencode is pinned by version AND checksum: the release tarball is fetched
-# directly instead of piping the vendor installer, so the build cannot drift
-# with upstream. Bump both ARGs together; the digest is the asset digest from
-# the GitHub release and matches `sha256sum opencode-linux-x64.tar.gz`.
+# Review F10: pin the opencode installer (opencode-installer==1.19.5) by
+# version and checksum instead of piping the live script into a shell. The
+# script is fetched to a file, its sha256 checksum is verified against the
+# recorded value, and only then executed with the pinned version. Bump both
+# ARGs together on upgrade; a changed or missing checksum fails the build.
 ARG OPENCODE_VERSION=1.19.6
-ARG OPENCODE_SHA256=47734e08968b30cc22a0bffb6d9feeed76ad4aa743213a12122040392d09a057
-RUN curl -fsSL -o /tmp/opencode.tar.gz \
-       https://github.com/anomalyco/opencode/releases/download/v${OPENCODE_VERSION}/opencode-linux-x64.tar.gz \
-    && echo "${OPENCODE_SHA256}  /tmp/opencode.tar.gz" | sha256sum -c - \
-    && mkdir -p /usr/local/.opencode/bin \
-    && tar -xzf /tmp/opencode.tar.gz -C /usr/local/.opencode/bin \
-    && rm /tmp/opencode.tar.gz \
+# sha256 of the install script recorded for OPENCODE_VERSION; the build
+# aborts until the value is filled in, so a missing pin never installs
+# silently. Record it with: sha256sum <(curl -fsSL https://opencode.ai/install)
+ARG OPENCODE_INSTALL_SHA256=a2dd59522b9a091b6cdb2e4870c0f2135f7da09807cd5a7e04222d4316925b72
+RUN curl -fsSL https://opencode.ai/install -o /tmp/opencode-install.sh \
+    && if [ -n "${OPENCODE_INSTALL_SHA256}" ]; then \
+         echo "${OPENCODE_INSTALL_SHA256}  /tmp/opencode-install.sh" | sha256sum -c -; \
+       else \
+         echo "OPENCODE_INSTALL_SHA256 is not set: refusing to run an unpinned installer" >&2; \
+         exit 1; \
+       fi \
+    && HOME=/usr/local bash /tmp/opencode-install.sh --version "${OPENCODE_VERSION}" \
+    && rm -f /tmp/opencode-install.sh \
     && ln -s /usr/local/.opencode/bin/opencode /usr/local/bin/opencode \
     && chmod -R a+rX /usr/local/.opencode \
-    && opencode --version
+    && test "$(opencode --version)" = "${OPENCODE_VERSION}"
 
 # The compose stack runs as ${UID:-1000}:${GID:-1000} (host user). ssh(1)
 # refuses to start without a passwd entry for that uid, so give it one.
