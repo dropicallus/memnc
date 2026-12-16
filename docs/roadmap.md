@@ -59,13 +59,12 @@ Generated from the Part I tables by `scripts/board.py`. Edit the rows, not this 
 | T11.27 | Observability follows the OpenTelemetry GenAI semantic conventions (agent spans, token ... | SUBMITTED |
 | T11.30 | Per-project execution routing, decided at claim: the task carries its project and runne... | SUBMITTED |
 
-### P2 — later (7)
+### P2 — later (6)
 
 | ID | Task | State |
 |---|---|---|
 | T3.14 | Ablation: arm V vs judge panel vs debate on one task set | SUBMITTED |
 | T9.6 | LAN model sharing and demand planning | SUBMITTED |
-| T9.8 | Twin collected by the orchestrator; mesh.resources.view request/reply endpoint (MM2) | WORKING |
 | T9.10 | Serving and control adapters: llauncher, Ollama, docker, llama-server (MM4, memnc.control) | WORKING |
 | T10.2 | Distribution and deployment | SUBMITTED |
 | T11.14 | Image pins by digest (nats, python) and pip-audit / trivy in CI — plan §21.4 item 2 | WORKING |
@@ -99,9 +98,9 @@ None.
 | T11.31 | Research harness (kind = "research"): no worktree, run one command on a named node, rec... | DEFERRED |
 | T11.33 | Workflow executor: one workflow run becomes mesh tasks, one job per task, and the job's... | DEFERRED |
 
-### Completed (61)
+### Completed (62)
 
-T1.1, T1.2, T1.3, T1.5, T1.6, T2.1, T2.2, T2.3, T2.4, T2.5, T2.6, T3.1, T3.2, T3.3, T3.4, T3.5, T3.6, T3.7, T3.13, T3.9, T4.1, T4.3, T4.4, T4.5, T4.6, T4.8, T5.2, T5.7, T6.1, T6.8, T7.1, T7.3, T8.1, T8.2, T8.3, T8.4, T8.5, T8.6, T8.7, T8.8, T8.9, T9.1, T9.2, T9.3, T9.4, T9.5, T9.7, T9.9, T10.1, T10.3, T10.6, T10.7, T11.8, T11.9, T11.10, T11.11, T11.22, T11.28, T11.23, T11.29, T11.32
+T1.1, T1.2, T1.3, T1.5, T1.6, T2.1, T2.2, T2.3, T2.4, T2.5, T2.6, T3.1, T3.2, T3.3, T3.4, T3.5, T3.6, T3.7, T3.13, T3.9, T4.1, T4.3, T4.4, T4.5, T4.6, T4.8, T5.2, T5.7, T6.1, T6.8, T7.1, T7.3, T8.1, T8.2, T8.3, T8.4, T8.5, T8.6, T8.7, T8.8, T8.9, T9.1, T9.2, T9.3, T9.4, T9.5, T9.7, T9.8, T9.9, T10.1, T10.3, T10.6, T10.7, T11.8, T11.9, T11.10, T11.11, T11.22, T11.28, T11.23, T11.29, T11.32
 
 ### Canceled (2)
 
@@ -156,7 +155,7 @@ Bus, FSM, attribution, node membership.
 | T1.4 | node-c (192.168.8.180) back on the bus and on mesh HEAD | 🟡 | **P0** · §15.4.2; mesh task `1a212915d13e…` |
 | T1.5 | Durable tasks instead of one-shot (retry, error-aware) | ✅ | **P2** · §15.4.3 — slice 1 shipped (error-aware retry, failure classification, model rotation: `src/memnc/failclass.py`, `Orchestrator._maybe_rotate_model`); slice 2 shipped: durable task records survive restarts, bounded retry with exponential backoff + jitter, error-aware retry vs. fail-fast (`src/memnc/durable_tasks.py`, `tests/test_durable_tasks.py`, `tests/test_durable_retry.py`) |
 | T1.6 | VRAM as a schedulable resource on the admission path | ✅ | **P2** · §15.4.6; `Allocator` reserves VRAM before routing, denies with a typed reason, releases on terminal; `tests/test_alloc_vram.py` + alloc/gate/capacity/vram suites 25 passed |
-| T1.7 | Complexity hotspots: split the largest functions so each change is testable. Done: `fsm.transition`, result intake (`results.py`), `_apply` actions. Open: `agent.run_agent`, worker run path, `orchestrator._on_control` | 🟡 | **P1** · log §24, §25; each step checked by a differential run against HEAD |
+| T1.7 | Complexity hotspots: split the largest functions so each change is testable. Done: `fsm.transition`, result intake (`results.py`), `_apply` actions. Open: `agent.run_agent`, worker run path, `orchestrator._on_control` | 🟡 | **P1** · log §24, §25; each step checked by a differential run against HEAD — differential at `3314129`: 1761 passed / 15 failed (all host-dependent harness tests, unchanged across runs), see log 2026-12-16 |
 
 ## E2 Harness layer
 
@@ -299,7 +298,7 @@ Per-node llauncher, monitors, the model index.
 | T9.5 | node-c: update to HEAD + Inkling-2-Mini iGPU evaluation | ✅ | **P2** · done via mesh tasks `1a212915d13e…`, `1a2129169b3b…`, `1a2662b83db612fb47c891e` (step s4); evidence in docs/log/roadmap-log.md |
 | T9.6 | LAN model sharing and demand planning | ☐ | **P2** · §14.7 |
 | T9.7 | Model-management twin: health announce and capability matrix (MM1) | ✅ | **P2** · COMPLETED: MM1 closed — `mesh.node.health` now carries the full capability matrix fields; MM2–MM5 remain open (docs/model-management.md) |
-| T9.8 | Twin collected by the orchestrator; `mesh.resources.view` request/reply endpoint (MM2) | 🟡 | **P2** · collection is built (`_on_health`); the endpoint does not exist |
+| T9.8 | Twin collected by the orchestrator; `mesh.resources.view` request/reply endpoint (MM2) | ✅ | **P2** · `Orchestrator._on_resources_view` (`src/memnc/orchestrator.py:538`) subscribes to `SUBJECT_RESOURCES_VIEW`, applies the MM2 `view` gate via `twin_view_allowed(role)` and replies with the MODEL_MATRIX snapshot (`ResourceViewRequest`/`ResourceViewReply` in `src/memnc/schema.py`); `tests/test_resources_view.py` 6 passed |
 | T9.9 | Planner allocation as structured output, executed by the orchestrator (MM3) | ✅ | **P2** · planner view permission on the model-management twin granted; structured allocation output parsed and executed by the orchestrator |
 | T9.10 | Serving and control adapters: llauncher, Ollama, docker, llama-server (MM4, `memnc.control`) | 🟡 | **P2** · adapters and tests exist; not verified on the fleet; drain intents are in the code |
 | T9.11 | Cost model from measured load times (MM5) | ⏸ | not built · deferred, roadmap §22 |
