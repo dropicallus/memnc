@@ -35,15 +35,18 @@ Generated from the Part I tables by `scripts/board.py`. Edit the rows, not this 
 | T11.7 | VRAM reservation released when the task is terminal | WORKING |
 | T11.20 | Live verification of #47 on both nodes (T11.1–T11.7) and the history rewrite (owner for... | SUBMITTED |
 
-### P1 — next (17)
+### P1 — next (20)
 
 | ID | Task | State |
 |---|---|---|
 | T1.7 | Complexity hotspots: split the largest functions so each change is testable. Done: fsm.... | WORKING |
 | T2.7 | Behavior digest per bench round, stored with the SIM edit | SUBMITTED |
+| T2.8 | Tool output that hits the transcript cap must stay parseable and pageable | SUBMITTED |
 | T3.15 | Staged evaluation: tier-stratified 6-task pre-screen, full 24 only for the winner | SUBMITTED |
 | T3.17 | Feeder honours a machine-readable dependency gate before submit | SUBMITTED |
 | T3.18 | DONE is not COMPLETED: the feeder requires recorded acceptance evidence | SUBMITTED |
+| T3.19 | A transport failure spends the task's retries, not the lane's | SUBMITTED |
+| T3.20 | A watch timeout is not a task failure | SUBMITTED |
 | T4.2 | Mid-turn suspension: AWAITING_HUMAN + continuation cursor | SUBMITTED |
 | T6.7 | Capacity profile per node:model: candidate probation (20 tasks), Wilson-bound promotion... | WORKING |
 | T6.9 | Score panel: independent blind judges, log-odds pooling, ledger weights | SUBMITTED |
@@ -57,11 +60,12 @@ Generated from the Part I tables by `scripts/board.py`. Edit the rows, not this 
 | T11.25 | Workload identity: short-lived, attestable SPIFFE-compatible identities issued at enrol... | SUBMITTED |
 | T11.27 | Observability follows the OpenTelemetry GenAI semantic conventions (agent spans, token ... | SUBMITTED |
 
-### P2 — later (7)
+### P2 — later (8)
 
 | ID | Task | State |
 |---|---|---|
 | T3.14 | Ablation: arm V vs judge panel vs debate on one task set | SUBMITTED |
+| T4.9 | Answering a parked task must not require registry-write authority | SUBMITTED |
 | T9.6 | LAN model sharing and demand planning | SUBMITTED |
 | T9.8 | Twin collected by the orchestrator; mesh.resources.view request/reply endpoint (MM2) | WORKING |
 | T9.10 | Serving and control adapters: llauncher, Ollama, docker, llama-server (MM4, memnc.control) | WORKING |
