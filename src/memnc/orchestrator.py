@@ -34,6 +34,7 @@ from .schema import (
     SUBJECT_HEARTBEAT,
     SUBJECT_LEDGER,
     SUBJECT_REQUEUE,
+    SUBJECT_RESOURCES_VIEW,
     SUBJECT_SUBMIT_NODE,
     TERMINAL_STATES,
     AllocResult,
@@ -53,6 +54,8 @@ from .schema import (
     NodeHealth,
     PlannerOutput,
     PlanStep,
+    ResourceViewReply,
+    ResourceViewRequest,
     ResultPayload,
     Role,
     TaskSnapshot,
@@ -209,6 +212,24 @@ class Allocator:
             fresh[node] = h
         return fresh
 
+    def view(self) -> list[dict]:
+        """Per-node MODEL_MATRIX snapshot for mesh.resources.view.
+
+        Each entry is the NodeHealth fields plus staleness: a ``stale`` flag
+        and ``age_s`` (seconds since the last health announce), measured
+        against ``twin_stale_s``.
+        """
+        now = time.time()
+        out: list[dict] = []
+        for node, health in self._health.items():
+            seen_at = self._seen_at.get(node, 0.0)
+            age_s = now - seen_at if seen_at else None
+            snap = health.model_dump()
+            snap["stale"] = age_s is None or age_s > self.twin_stale_s
+            snap["age_s"] = round(age_s, 3) if age_s is not None else None
+            out.append(snap)
+        return out
+
     def select(self, model: str, task_id: str, size_mb: float = 0.0) -> AllocResult:
         if task_id and task_id in self._claims:
             node = self._claims[task_id]
@@ -341,6 +362,10 @@ class Orchestrator:
         # model-management twin + planner allocation server.
         self._allocator = Allocator(twin_stale_s=self.settings.twin_stale_s)
         self._health_sub = await self.bus.nc.subscribe(SUBJECT_HEALTH_ALL, cb=self._on_health)
+        # MM2 resource view: request/reply snapshot of the MODEL_MATRIX twin.
+        self._resources_view_sub = await self.bus.nc.subscribe(
+            SUBJECT_RESOURCES_VIEW, cb=self._on_resources_view
+        )
         self._alloc_sub = await self.bus.nc.subscribe(SUBJECT_ALLOC, cb=self._on_alloc)
         self._results = await self.bus.pull_results(
             durable=f"orchestrator-results-{self.settings.node_name}"
@@ -509,6 +534,38 @@ class Orchestrator:
             log.warning("discarding malformed health announce")
             return
         self._allocator.update_health(health)
+
+    async def _on_resources_view(self, message) -> None:
+        """mesh.resources.view: reply with the MODEL_MATRIX twin snapshot.
+
+        MM2 'view' permission via ``twin_view_allowed``: only granted roles
+        (planner) get the snapshot; everyone else gets an error reply.
+        """
+        try:
+            raw = json.loads(message.data)
+            if not isinstance(raw, dict):
+                raise ValueError("request must be a JSON object")
+            request = ResourceViewRequest(
+                role=str(raw.get("role", "")),
+                task_id=str(raw.get("task_id", "")),
+            )
+        except Exception:  # noqa: BLE001 - malformed request must not crash
+            await message.respond(json.dumps({"error": "malformed request"}).encode())
+            return
+        try:
+            role = Role(request.role)
+        except ValueError:
+            await message.respond(json.dumps({"error": "unknown role"}).encode())
+            return
+        if not twin_view_allowed(role):
+            await message.respond(json.dumps({"error": "permission denied"}).encode())
+            return
+        try:
+            reply = ResourceViewReply(ok=True, nodes=self._allocator.view())
+        except Exception as exc:  # noqa: BLE001 - never crash the subscriber
+            log.warning("resource view failed", exc_info=True)
+            reply = ResourceViewReply(ok=False, error=str(exc))
+        await message.respond(reply.to_json().encode())
 
     async def _on_alloc(self, message) -> None:
         """mesh.alloc.request: planner asks for a node for one model."""

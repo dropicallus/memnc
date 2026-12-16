@@ -3,10 +3,11 @@
 from __future__ import annotations
 
 import fnmatch
+import json
 import re
 import time
 import uuid
-from dataclasses import dataclass
+from dataclasses import asdict, dataclass, field
 from enum import StrEnum
 from typing import Any, Literal
 
@@ -1186,6 +1187,36 @@ class ModelIntent(BaseModel):
     op: ModelIntentOp
     model: str = ""
     node: str = ""
+
+
+@dataclass(frozen=True)
+class ResourceViewRequest:
+    """mesh.resources.view request: asks the orchestrator for the twin.
+
+    Carries the requester's role — the MM2 'view' gate is applied by the
+    orchestrator — and an optional task_id for correlation.
+    """
+
+    role: str = ""
+    task_id: str = ""
+
+
+@dataclass(frozen=True)
+class ResourceViewReply:
+    """mesh.resources.view reply: the MODEL_MATRIX twin snapshot.
+
+    ``nodes`` holds one dict per node: the NodeHealth fields plus a
+    ``stale`` flag and ``age_s`` (seconds since the orchestrator last saw
+    the node's health announce). On failure ``ok`` is False and ``error``
+    carries the reason.
+    """
+
+    ok: bool = True
+    nodes: list[dict] = field(default_factory=list)
+    error: str = ""
+
+    def to_json(self) -> str:
+        return json.dumps(asdict(self))
 
 
 MIN_REQUEST_PREFIX = 6
