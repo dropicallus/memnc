@@ -3935,3 +3935,45 @@ Still open, hence `⏸`: the live submit path returns a task id only, so a job
 that consumes an earlier job's outputs has nothing to resolve unless the caller
 returns a `JobResult` with outputs. Needs a result feed (poll the task or read
 the journal) before a multi-job run can complete unattended.
+
+## 2026-12-16 — T3.16–T3.18: one dispatcher per board row, and the gates the feeder lacks
+
+Starting point: a board row also reached the mesh through the backlog, so the
+same work could be dispatched twice with no arbitration between the two paths.
+
+What already exists, so it is not rebuilt:
+
+- `_roadmap_claim_block` (`cli.py:1482`) is the deterministic gate at the
+  driver's claim boundary: a `[T<id>]` entry whose row turned `⏸`/`✅`/`🗑`
+  stays `planned` in the backlog but is never submitted. `SUBMITTED` and
+  `WORKING` pass.
+- Cross-task dependencies exist for backlog entries (`_mesh_dep_checker`,
+  `T3.7`), not for board rows.
+- An acceptance report exists in the worker: `acceptance.Report` is written to
+  `TaskSnapshot.acceptance` (`worker.py:2660`, `schema.py:1025`).
+
+The holes, each confirmed in code rather than assumed:
+
+1. `cmd_roadmap_sync` (`cli.py:1701`) copies every open row into
+   `memnc-backlog` with a `[T<id>]` title, while `BoardFeeder.fill`
+   (`board_feed.py:223`) submits the same row and stamps it `WORKING`. Two
+   queues hold the same row and two dispatchers can submit it.
+2. `_roadmap_claim_block` lets `WORKING` through (`cli.py:1505`) — precisely
+   the state the feeder sets after it submitted the row. A row already in
+   flight therefore stays claimable from the backlog.
+3. `BoardFeeder` has no dependency gate: `fill` filters on priority, state and
+   attempt count only, so `T3.14` ("gated: start only when T3.12 and T6.9 are
+   on `main`") would be dispatched on the next tick.
+4. `BoardFeeder.reconcile` stamps `COMPLETED` on any `DONE` snapshot
+   (`board_feed.py:206`) and never reads `snapshot.acceptance`, so a task that
+   claims success can close its row without a recorded check.
+
+Decision: the board is the plan and the feeder is its only dispatcher; the
+backlog is for work that has no board row. Routed as three rows, one mechanism
+each: `T3.16` (single owner: `roadmap-sync` report-only by default,
+`WORKING` blocked), `T3.17` (one shared gate plus an explicit
+`after:T3.12,T6.9` token instead of prose), `T3.18` (`[PASS]` required before
+`COMPLETED`). Rejected: adding a `board_id` field to `TaskSubmission` for
+deduplication — identity already travels as `[Board T<id>]` in the task text,
+and the state gate closes the duplicate at the source, so a schema field would
+add a second, weaker mechanism.

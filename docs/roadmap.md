@@ -18,7 +18,7 @@ Generated from the Part I tables by `scripts/board.py`. Edit the rows, not this 
 - `SUBMITTED` planned · `WORKING` in progress · `COMPLETED` done and verified
 - `CANCELED` dropped · `DEFERRED` kept, not scheduled (no A2A equivalent)
 
-### P0 — now (12)
+### P0 — now (13)
 
 | ID | Task | State |
 |---|---|---|
@@ -26,6 +26,7 @@ Generated from the Part I tables by `scripts/board.py`. Edit the rows, not this 
 | T3.8 | Swarm-vs-single benchmark | WORKING |
 | T3.11 | Benchmark rerun with one judge model for arms B and C, and a task set that is not at ce... | SUBMITTED |
 | T3.12 | Arm V: verifier baseline (one model, deterministic checks, one repair round) | SUBMITTED |
+| T3.16 | One owner per board row: a row the feeder owns never enters the backlog | SUBMITTED |
 | T11.1 | Node users cannot write mesh_grants / mesh_revocations or reshape streams (deny list in... | WORKING |
 | T11.2 | Heartbeat grants take the node from the subject; revoked nodes skipped | WORKING |
 | T11.3 | Trust credit on claim only for ids that hold a grant | WORKING |
@@ -35,13 +36,15 @@ Generated from the Part I tables by `scripts/board.py`. Edit the rows, not this 
 | T11.7 | VRAM reservation released when the task is terminal | WORKING |
 | T11.20 | Live verification of #47 on both nodes (T11.1–T11.7) and the history rewrite (owner for... | SUBMITTED |
 
-### P1 — next (17)
+### P1 — next (19)
 
 | ID | Task | State |
 |---|---|---|
 | T1.7 | Complexity hotspots: split the largest functions so each change is testable. Done: fsm.... | WORKING |
 | T2.7 | Behavior digest per bench round, stored with the SIM edit | SUBMITTED |
 | T3.15 | Staged evaluation: tier-stratified 6-task pre-screen, full 24 only for the winner | SUBMITTED |
+| T3.17 | Feeder honours a machine-readable dependency gate before submit | SUBMITTED |
+| T3.18 | DONE is not COMPLETED: the feeder requires recorded acceptance evidence | SUBMITTED |
 | T4.2 | Mid-turn suspension: AWAITING_HUMAN + continuation cursor | SUBMITTED |
 | T6.7 | Capacity profile per node:model: candidate probation (20 tasks), Wilson-bound promotion... | WORKING |
 | T6.9 | Score panel: independent blind judges, log-odds pooling, ledger weights | SUBMITTED |
@@ -190,6 +193,9 @@ Plan-level queue, claims, routing by evidence.
 | T3.13 | Stop debates on evidence delta, never on agreement | ✅ | **P1** · pure `should_stop(rounds)` beside the critic loop (grep `critic_streak`), counting rounds since the last new verifiable evidence: a new failing check, a new defect id, a changed diff hunk. Approval, agreement and the critic score must not be inputs. Stop after `R=2` fruitless rounds, still honouring cap and budget. One ledger event `debate.stop` with trigger `evidence_delta_zero` or `budget`/`cap`. Acceptance: tests for (1) unchanged diff plus repeated approval stops only at R and names `evidence_delta_zero`, (2) a new failing check resets the counter, (3) budget and cap still win; `pytest -q` green. Wired 2026-12-12: `worker._debate_round` runs after the three gates and stamps the snapshot, `fsm._verdict` refuses the revision on the stamp; evidence `tests/test_debate_wiring.py`. Why: agreement is anti-correlated with correctness (Cost of Consensus: 90.1 % consensus at lower accuracy). Log: 2026-12-11, 2026-12-12 |
 | T3.14 | Ablation: arm V vs judge panel vs debate on one task set | ☐ | **P2** · gated: start only when T3.12 (arm V) and T6.9 (panel) are on `main`; if either is missing, park and report, do not substitute. Run arms A, V, V plus panel and the T3.13 debate arm on the same tasks, reps and temperature ladder with one judge model for all arms. Report accuracy, tokens in/out, wall-clock and cost per solved task in the JSONL, the report and one dated log entry. The panel becomes default only if it beats arm V at equal or lower cost; on a tie keep arm V and say so. Log: 2026-12-11 |
 | T3.15 | Staged evaluation: tier-stratified 6-task pre-screen, full 24 only for the winner | ☐ | **P1** · Cuts candidate cost without a learned predictor. HarnessWorld (arXiv 2612.15249) saved by running 3,234 instead of 8,634 evaluations, not by forecasting better: its selector has 8.4 pp MAE and ρ = 0.22, while one memnc task is 4.2 pp — a world model cannot resolve that. `bench/runner.py` plus the GEPA loop: score every candidate on a fixed, tier-stratified 6-of-24 subset (2 easy, 2 medium, 2 hard, seed recorded), keep only the winner, run the full 24 on it, and write subset score, full score and their delta into the same JSONL row. The delta per run is the calibration table — if it drifts above the subset margin, the pre-screen is too small and the row says so. Acceptance: `--screen 6` works for arms A and V, the JSONL carries both scores, tests cover the deterministic subset draw and the promotion rule, one real run cited in the log |
+| T3.16 | One owner per board row: a row the feeder owns never enters the backlog | ☐ | **P0** · Two dispatchers send the same row into the mesh: `board_feed.BoardFeeder.fill` submits an open row and stamps WORKING (`board_feed.py:223`), while `cmd_roadmap_sync` (`cli.py:1701`) copies every open row into `memnc-backlog` and `_driver_cycle` submits that copy too. `_roadmap_claim_block` (`cli.py:1482`) returns None for WORKING (`cli.py:1505`), so an in-flight row stays claimable. Fix at the source and at the gate: `cmd_roadmap_sync` becomes report-only by default — it lists the open rows and prints that the feeder dispatches them, adds nothing; `--mirror-board-rows` keeps today's behaviour and prints in the same run that it creates a second dispatcher. `_roadmap_claim_block` blocks WORKING with reason `roadmap WORKING`. Acceptance: `tests/test_backlog_gate.py` expects `roadmap WORKING` (the `test_in_progress_row_is_not_gated` case flips), a new `tests/test_roadmap_sync.py` asserts 0 additions for ☐/🟡 rows, that the default run prints the report and leaves the store untouched, and that `--mirror-board-rows` still adds; `pytest -q` green. Log: T3.16 |
+| T3.17 | Feeder honours a machine-readable dependency gate before submit | ☐ | **P1** · The driver has a gate (`_roadmap_claim_block`, `cli.py:1482`), the feeder has none: `BoardFeeder.fill` (`board_feed.py:223`) submits on priority and state alone, so a row whose evidence says "gated: start only when T3.12 and T6.9 are on `main`" (T3.14) is dispatched immediately. Move the gate next to the board reader as `board.claim_block(text, task_id)` so both dispatchers run one implementation, and add one strict token to the evidence cell: `after:T3.12,T6.9` — a row whose references are not all COMPLETED is skipped with reason `blocked:T3.12` and listed in `TickResult.blocked`, never submitted and never stamped WORKING. A malformed `after:` token blocks the row (fail closed) with reason `blocked:parse`. Acceptance: `tests/test_board_feed.py` covers (1) `after:` with an open reference → no submit, no WORKING, `blocked` names the id, (2) all references COMPLETED → submit, (3) malformed token → blocked, (4) DEFERRED row → no submit; `pytest -q` green. Log: T3.17 |
+| T3.18 | DONE is not COMPLETED: the feeder requires recorded acceptance evidence | ☐ | **P1** · `BoardFeeder.reconcile` stamps COMPLETED on any DONE snapshot (`board_feed.py:206`) and ignores `TaskSnapshot.acceptance` (`schema.py:1025`), which the worker fills with the acceptance report (`worker.py:2660`, `acceptance.py`). Gate: COMPLETED only when `acceptance` contains `[PASS]` and no `[FAIL]`; a DONE without that evidence goes back through the existing `_requeue` with reason `no-acceptance` (attempt++, DEFERRED at `max_attempts`), so a task that claims success without a check cannot close the row. Acceptance: `tests/test_board_feed.py` covers (1) DONE with `[PASS]` → COMPLETED, (2) DONE with empty acceptance → SUBMITTED plus one attempt, (3) `[FAIL]` present → requeued, (4) third failure → DEFERRED; one live tick cited in the log. Log: T3.18 |
 | T3.9 | Pheromone routing: init, selection, worker honouring, decay | ✅ | **P2** · §14.15.10 — `pheromone.py` (ACO score τ^α·η^β, seeded from the rescue matrix), selection via `route_strategy`, terminal-state deposits, periodic decay loop in the orchestrator |
 | T3.10 | Swarm-to-human legibility (discussion first) | ⏸ | §14.15.11 · deferred, roadmap §22 |
 
