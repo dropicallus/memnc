@@ -4007,3 +4007,15 @@ the GitHub release (`anomalyco/opencode`) and equals
 
 Out of scope: the base image and the pi/npm layer are still tag-resolved; that
 is T11.14, which keeps its own note on this row.
+
+Follow-up (same day, commit 14804db): the tarball route above could not work.
+The vendor installer rejects a positional version and needs bash (dash dies on
+`[[`), so the layer now fetches the installer itself to
+`/tmp/opencode-install.sh`, verifies it against `ARG OPENCODE_INSTALL_SHA256`
+with `sha256sum -c` (empty value = build abort, no unpinned fallback), runs it
+as `bash ... --version ${OPENCODE_VERSION}`, and asserts
+`opencode --version` equals the pin afterwards. `OPENCODE_VERSION` stays
+1.19.6. Checked 2026-12-16: the recorded digest still matches
+`sha256sum <(curl -fsSL https://opencode.ai/install)`, so the build gate is not
+stale; note the pin is on the script, not the payload, so a re-published
+installer for the same version needs a digest bump.
