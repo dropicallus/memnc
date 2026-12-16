@@ -119,6 +119,10 @@ class ModelManager:
     def __init__(self, node: str, base_url: str):
         self.node = node
         self.base_url = base_url.rstrip("/")
+        # P0.2: one load slot per node. Two starts in flight used to race for
+        # the same pair of cards (13.3 GB + 14.3 GB on 2x16 GB -> the second
+        # one dies at weight-load time and leaves the lane half alive).
+        self._load_slot = threading.Lock()
 
     def collect_health(self, queue_depth: int = 0, mcp: Any | None = None) -> NodeHealth:
         gpu = GpuHealth()
@@ -215,15 +219,31 @@ class ModelManager:
         if mcp is None:
             result = {"ok": False, "op": op.value, "model": model, "reason": "no_mcp"}
         else:
-            try:
-                result = self._run_intent(op, model, mcp, port, default_port)
-            except Exception as exc:  # noqa: BLE001 - intents must never crash
+            # Serialize starts: two loads that both pass the VRAM check see
+            # the same free memory and then both take it. A second start
+            # while one is in flight is refused, not queued — the caller
+            # (worker/operator) decides whether to retry after it settles.
+            takes_slot = op in (ModelIntentOp.LOAD, ModelIntentOp.ENSURE)
+            if takes_slot and not self._load_slot.acquire(blocking=False):
                 result = {
                     "ok": False,
                     "op": op.value,
                     "model": model,
-                    "reason": f"mcp_error: {exc}",
+                    "reason": "vram-slot-busy",
                 }
+            else:
+                try:
+                    result = self._run_intent(op, model, mcp, port, default_port)
+                except Exception as exc:  # noqa: BLE001 - intents must never crash
+                    result = {
+                        "ok": False,
+                        "op": op.value,
+                        "model": model,
+                        "reason": f"mcp_error: {exc}",
+                    }
+                finally:
+                    if takes_slot:
+                        self._load_slot.release()
         log.info(
             "intent %s: model=%s ok=%s port=%s%s",
             op.value,
@@ -267,10 +287,57 @@ class ModelManager:
             return {**base, "stopped_port": running["port"]}
 
         target_port = port or default_port
-        if op is ModelIntentOp.ENSURE:
-            mcp.call("validate_models", {"model_name": model})
+        blocked = self._start_precondition(model, mcp)
+        if blocked is not None:
+            return {**base, "ok": False, **blocked}
         mcp.call("start_server", {"model_name": model, "port": target_port})
         return {**base, "started_port": target_port}
+
+    def _start_precondition(self, model: str, mcp: Any) -> dict[str, Any] | None:
+        """P0.2: never start without llauncher's own VRAM verdict.
+
+        ``validate_models`` returns one entry per model with ``verdicts``
+        (``check``, ``ok``, ``reason``, ``advisory``). Non-advisory failures
+        are hard stops. The VRAM verdict is advisory for the CLI, but a
+        *measured* shortfall ("insufficient VRAM: need ~X, best free Y") is
+        exactly the two-big-models-on-one-card case and blocks the start
+        here. "cannot verify" is a telemetry gap, not a shortfall: it is
+        passed through with a warning so a missing GPU tool cannot freeze
+        every lane on the node.
+        """
+        log = logging.getLogger(__name__)
+        report = mcp.call("validate_models", {"names": [model], "vram": True}) or {}
+        entries = report.get("models") or []
+        entry = next(
+            (e for e in entries if e.get("name") == model),
+            entries[0] if entries else None,
+        )
+        if not entry:  # older llauncher, or nothing to validate
+            return None
+        verdicts = entry.get("verdicts") or []
+        hard = [
+            v for v in verdicts
+            if not v.get("ok", True) and not v.get("advisory", False)
+        ]
+        if hard or entry.get("ok") is False:
+            return {
+                "reason": "precondition-failed",
+                "detail": [f"{v.get('check')}: {v.get('reason')}" for v in hard],
+            }
+        short = [
+            v for v in verdicts
+            if not v.get("ok", True)
+            and str(v.get("reason", "")).startswith("insufficient VRAM")
+        ]
+        if short:
+            return {
+                "reason": "insufficient-vram",
+                "detail": [str(v.get("reason")) for v in short],
+            }
+        for v in verdicts:
+            if not v.get("ok", True) and "cannot verify" in str(v.get("reason", "")):
+                log.warning("starting %s with unverified VRAM headroom: %s", model, v.get("reason"))
+        return None
 
     def _models_registry(self, mcp: Any) -> list[dict[str, Any]]:
         doc = mcp.call("list_models") or {}

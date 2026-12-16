@@ -5,6 +5,9 @@ Fake-MCP records every tool call; drain must stop every running model.
 
 from __future__ import annotations
 
+import threading
+import time
+
 import pytest
 
 from memnc.model_manager import ModelManager
@@ -193,3 +196,123 @@ async def test_listener_subscribe_failure_is_failsoft(manager):
     listener = IntentListener(manager=manager, mcp=mcp, bus=_NoSubscribeBus(), node="node-a")
     await listener.subscribe()  # must not raise
     assert listener.subscribed is False
+
+
+# -- P0.2: one load slot, llauncher's VRAM verdict decides ------------------
+
+
+def _report(name, *, vram_reason=None, weights_ok=True):
+    verdicts = [{"check": "weights", "ok": weights_ok, "reason": "" if weights_ok else "bad", "advisory": False}]
+    if vram_reason is not None:
+        verdicts.append(
+            {"check": "vram", "ok": False, "reason": vram_reason, "advisory": True}
+        )
+    return {
+        "ok": weights_ok,
+        "models": [
+            {
+                "name": name,
+                "ok": weights_ok,
+                "size_bytes": 13_300_000_000,
+                "verdicts": verdicts,
+            }
+        ],
+    }
+
+
+class _ValidatingMCP(_FakeMCP):
+    def __init__(self, models, report, *, start_delay: float = 0.0):
+        super().__init__(models)
+        self._report = report
+        self._start_delay = start_delay
+        self.in_flight = 0
+        self.max_in_flight = 0
+        self._guard = threading.Lock()
+
+    def call(self, name, arguments=None):
+        if name == "validate_models":
+            self.calls.append((name, arguments or {}))
+            return self._report
+        if name == "start_server":
+            with self._guard:
+                self.in_flight += 1
+                self.max_in_flight = max(self.max_in_flight, self.in_flight)
+            try:
+                time.sleep(self._start_delay)
+                return super().call(name, arguments)
+            finally:
+                with self._guard:
+                    self.in_flight -= 1
+        return super().call(name, arguments)
+
+
+def test_validation_is_scoped_to_the_requested_model(manager):
+    """validate_models takes `names`; `model_name` made it validate everything."""
+    mcp = _ValidatingMCP(_registry(), _report("critic-3b"))
+    manager.handle_intent(ModelIntentOp.ENSURE, model="critic-3b", mcp=mcp, port=8098)
+    args = next(a for n, a in mcp.calls if n == "validate_models")
+    assert args["names"] == ["critic-3b"]
+    assert args["vram"] is True
+
+
+def test_measured_vram_shortfall_blocks_the_start(manager):
+    """13.3 GB into a card with 15.3 GB already taken: don't spawn."""
+    mcp = _ValidatingMCP(
+        _registry(),
+        _report("critic-3b", vram_reason="insufficient VRAM: need ~15000 MiB, best free device has 900 MiB"),
+    )
+    result = manager.handle_intent(ModelIntentOp.LOAD, model="critic-3b", mcp=mcp, port=8098)
+    assert result["ok"] is False
+    assert result["reason"] == "insufficient-vram"
+    assert not any(n == "start_server" for n, _ in mcp.calls)
+
+
+def test_unverifiable_vram_does_not_freeze_the_lane(manager):
+    """A missing GPU tool is a telemetry gap, not a shortfall."""
+    mcp = _ValidatingMCP(
+        _registry(),
+        _report("critic-3b", vram_reason="cannot verify VRAM headroom: no device data"),
+    )
+    result = manager.handle_intent(ModelIntentOp.LOAD, model="critic-3b", mcp=mcp, port=8098)
+    assert result["ok"] is True
+    assert any(n == "start_server" for n, _ in mcp.calls)
+
+
+def test_broken_weights_block_the_start(manager):
+    mcp = _ValidatingMCP(_registry(), _report("critic-3b", weights_ok=False))
+    result = manager.handle_intent(ModelIntentOp.LOAD, model="critic-3b", mcp=mcp, port=8098)
+    assert result["ok"] is False
+    assert result["reason"] == "precondition-failed"
+    assert not any(n == "start_server" for n, _ in mcp.calls)
+
+
+def test_second_start_while_one_is_in_flight_is_refused(manager):
+    mcp = _ValidatingMCP(_registry(), _report("critic-3b"), start_delay=0.3)
+    results: list[dict] = []
+
+    def first():
+        results.append(
+            manager.handle_intent(ModelIntentOp.LOAD, model="critic-3b", mcp=mcp, port=8098)
+        )
+
+    t = threading.Thread(target=first)
+    t.start()
+    time.sleep(0.05)
+    second = manager.handle_intent(ModelIntentOp.LOAD, model="coder-7b", mcp=mcp, port=8099)
+    t.join()
+
+    assert second["ok"] is False
+    assert second["reason"] == "vram-slot-busy"
+    assert [n for n, _ in mcp.calls].count("start_server") == 1
+    assert mcp.max_in_flight == 1
+
+
+def test_unload_is_not_blocked_by_a_held_load_slot(manager):
+    """Stopping must stay possible while a load runs — that is the escape."""
+    mcp = _FakeMCP(_registry())
+    assert manager._load_slot.acquire(blocking=False)
+    try:
+        result = manager.handle_intent(ModelIntentOp.UNLOAD, model="coder-7b", mcp=mcp)
+        assert result["ok"] is True
+    finally:
+        manager._load_slot.release()
