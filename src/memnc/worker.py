@@ -172,8 +172,37 @@ async def probe_backend(
 
     Returns ``(ok, error)``; the error string never contains the api key.
     """
+    import json
     import urllib.error
     import urllib.request
+
+    def _model_ids(body: bytes) -> list[str]:
+        """Model ids in an OpenAI ``/v1/models`` or Ollama ``/api/tags`` body.
+
+        An empty answer with status 200 is the interesting case: a server that
+        is still loading its weights (or a proxy in front of nothing) answers
+        the route but serves no model, and a claim there is a guaranteed
+        transport death halfway through the task.
+        """
+        try:
+            data = json.loads(body or b"{}")
+        except (ValueError, TypeError):
+            return []
+        if isinstance(data, dict):
+            items = data.get("data", data.get("models"))
+        else:
+            items = data
+        if not isinstance(items, list):
+            return []
+        ids = []
+        for item in items:
+            if isinstance(item, dict):
+                name = item.get("id") or item.get("name") or item.get("model")
+                if name:
+                    ids.append(str(name))
+            elif isinstance(item, str):
+                ids.append(item)
+        return ids
 
     def _probe() -> tuple[bool, str]:
         last = "unreachable"
@@ -192,8 +221,13 @@ async def probe_backend(
                 with urllib.request.urlopen(  # noqa: S310 - configured internal URL
                     request, timeout=timeout
                 ) as resp:
-                    resp.read()
+                    body = resp.read()
+                if path == "/health":
+                    # last resort only: the route exists, say nothing about it
                     return True, ""
+                if _model_ids(body):
+                    return True, ""
+                return False, f"no model served on {path}"
             except urllib.error.HTTPError as exc:
                 last = f"HTTP {exc.code} on {path}"
                 if exc.code == 404:
@@ -2209,6 +2243,12 @@ class Worker:
                         rep = await self.bus.get_reputation(needs.model)
                         if rep.retired:
                             continue
+                    # P0.1: the probe at the top of the poll can be a TTL old,
+                    # and the claim is the only place where a dead lane costs
+                    # real work (post-claim dispatch dies against 8084). Ask
+                    # once more, uncached, right before taking the task.
+                    if not await self._backend_ready(force=True):
+                        break
                     claimed = await self.bus.try_claim(
                         snapshot.task_id,
                         worker_id,
