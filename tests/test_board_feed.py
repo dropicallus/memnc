@@ -71,17 +71,17 @@ class FakeMesh:
     """submit + snapshot hooks; snapshot returns whatever was scripted."""
 
     def __init__(self):
-        self.submitted: list[str] = []
+        self.submitted: list = []
         self.snapshots: dict[str, TaskSnapshot] = {}
         self.fail_submit = False
         self.counter = 0
 
-    async def submit(self, text: str) -> str:
+    async def submit(self, item) -> str:
         if self.fail_submit:
             raise RuntimeError("nats down")
         self.counter += 1
         task_id = f"task-{self.counter}"
-        self.submitted.append(text)
+        self.submitted.append(item)
         return task_id
 
     async def snapshot(self, task_id: str) -> TaskSnapshot | None:
@@ -92,7 +92,7 @@ def rows(*specs):
     return [{"id": i, "title": t, "state": s, "priority": p} for i, t, s, p in specs]
 
 
-def feeder(tmp_path, board, mesh, capacity=1, max_attempts=3):
+def feeder(tmp_path, board, mesh, capacity=1, max_attempts=3, projects=None):
     return BoardFeeder(
         board=board,
         submit=mesh.submit,
@@ -100,6 +100,7 @@ def feeder(tmp_path, board, mesh, capacity=1, max_attempts=3):
         store=FeedStore(tmp_path / "feed.json"),
         capacity=capacity,
         max_attempts=max_attempts,
+        projects=projects,
     )
 
 
@@ -141,7 +142,7 @@ def test_tick_starts_one_task_and_marks_it_working(tmp_path):
 
     assert result.started == ["T1"]
     assert board.writes == [("T1", "WORKING")]
-    assert mesh.submitted and "[Board T1]" in mesh.submitted[0]
+    assert mesh.submitted and "[Board T1]" in mesh.submitted[0].text
 
 
 def test_capacity_blocks_second_task_until_the_first_finishes(tmp_path):
@@ -314,3 +315,76 @@ def test_in_process_board_carries_evidence_into_the_prompt(tmp_path):
 
     assert task.evidence == "**P0** · first"
     assert "Board evidence: **P0** · first" in task_text(task)
+
+
+def test_theta_row_carries_its_projects_bucket_labels_and_kind(tmp_path):
+    from memnc.projects import Project
+    from memnc.schema import NodeInfo, TaskNeeds, satisfies
+
+    registry = {
+        "theta": Project(
+            name="theta",
+            roadmap=tmp_path / "ROADMAP.md",
+            kind="research",
+            labels=("theta",),
+        )
+    }
+    board = FakeBoard(
+        [
+            {
+                "id": "TH-07",
+                "title": "LAPE path",
+                "state": "SUBMITTED",
+                "priority": "P1",
+                "project": "theta",
+                "kind": "research",
+            }
+        ]
+    )
+    mesh = FakeMesh()
+    feed = feeder(tmp_path, board, mesh, projects=registry)
+
+    assert asyncio.run(feed.tick()).started == ["TH-07"]
+    item = mesh.submitted[0]
+    assert item.project == "theta"
+    assert item.kind == "research"
+    assert item.bucket == "memnc-backlog-theta"
+    assert item.labels == ("theta",)
+    assert "project 'theta'" in item.text
+    assert "docs/roadmap.md" not in item.text
+
+    # The routing is only real if the claim gate honours it: a code worker
+    # must not pick up research work, a theta runner must.
+    needs = TaskNeeds(labels=list(item.labels))
+    code_node = NodeInfo(node_id="node-a", roles=["coder"], labels=["code", "memnc"])
+    theta_node = NodeInfo(node_id="node-a", roles=["coder"], labels=["theta"])
+    assert satisfies(needs, code_node, "coder") is False
+    assert satisfies(needs, theta_node, "coder") is True
+
+
+def test_memnc_rows_stay_unconstrained(tmp_path):
+    from memnc.projects import Project
+
+    registry = {"memnc": Project(name="memnc", roadmap=tmp_path / "roadmap.md", repo_root=tmp_path)}
+    board = FakeBoard(
+        [{"id": "T1", "title": "a", "state": "SUBMITTED", "priority": "P0", "project": "memnc"}]
+    )
+    mesh = FakeMesh()
+    feed = feeder(tmp_path, board, mesh, projects=registry)
+
+    asyncio.run(feed.tick())
+
+    from memnc.backlog import BACKLOG_BUCKET
+
+    item = mesh.submitted[0]
+    assert item.bucket == BACKLOG_BUCKET  # memnc keeps the shared bucket
+    assert item.labels == ()  # every coder may claim it, as before
+    assert item.kind == "code"
+
+
+def test_backlog_store_takes_a_project_bucket():
+    from memnc.backlog import BACKLOG_BUCKET, BacklogStore
+
+    assert BacklogStore(None).bucket == BACKLOG_BUCKET
+    assert BacklogStore(None, "memnc-backlog-theta").bucket == "memnc-backlog-theta"
+    assert BacklogStore(None, "").bucket == BACKLOG_BUCKET

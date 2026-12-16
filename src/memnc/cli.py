@@ -1885,17 +1885,23 @@ async def cmd_board_feed(args: argparse.Namespace, settings: Settings) -> int:
 
 
 async def _feed_loop(args, settings: Settings, board, store) -> int:
-    from .board_feed import BoardFeeder
+    from . import projects as project_registry
+    from .board_feed import BoardFeeder, Submission
+
+    registry = project_registry.load()
 
     # --dry-run previews the board only; it must not need a reachable mesh.
     bus = None if args.dry_run else Bus(settings)
     if bus is not None:
         await bus.connect()
 
-    async def submit(text: str) -> str:
+    async def submit(item: Submission) -> str:
         if bus is None:
             raise RuntimeError("dry run: no submit")
-        submission = TaskSubmission(task=text, claimable=args.mode == "pull")
+        needs = TaskNeeds(labels=list(item.labels)) if item.labels else None
+        submission = TaskSubmission(
+            task=item.text, claimable=args.mode == "pull", needs=needs
+        )
         response = await bus.nc.request(  # type: ignore[union-attr]
             SUBJECT_SUBMIT_NODE.format(node=settings.node_name),
             submission.model_dump_json().encode(),
@@ -1920,6 +1926,7 @@ async def _feed_loop(args, settings: Settings, board, store) -> int:
         mode=args.mode,
         max_attempts=args.max_attempts,
         dry_run=args.dry_run,
+        projects=registry,
     )
     try:
         while True:

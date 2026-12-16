@@ -36,7 +36,7 @@ Generated from the Part I tables by `scripts/board.py`. Edit the rows, not this 
 | T11.7 | VRAM reservation released when the task is terminal | WORKING |
 | T11.20 | Live verification of #47 on both nodes (T11.1–T11.7) and the history rewrite (owner for... | SUBMITTED |
 
-### P1 — next (18)
+### P1 — next (17)
 
 | ID | Task | State |
 |---|---|---|
@@ -57,14 +57,14 @@ Generated from the Part I tables by `scripts/board.py`. Edit the rows, not this 
 | T11.24 | Presence and discovery use the NATS micro-service API ($SRV, service endpoints). NATS i... | SUBMITTED |
 | T11.25 | Workload identity: short-lived, attestable SPIFFE-compatible identities issued at enrol... | SUBMITTED |
 | T11.27 | Observability follows the OpenTelemetry GenAI semantic conventions (agent spans, token ... | SUBMITTED |
-| T11.30 | Per-project execution routing, decided at claim: the task carries its project and runne... | SUBMITTED |
 
-### P2 — later (6)
+### P2 — later (7)
 
 | ID | Task | State |
 |---|---|---|
 | T3.14 | Ablation: arm V vs judge panel vs debate on one task set | SUBMITTED |
 | T9.6 | LAN model sharing and demand planning | SUBMITTED |
+| T9.8 | Twin collected by the orchestrator; mesh.resources.view request/reply endpoint (MM2) | WORKING |
 | T9.10 | Serving and control adapters: llauncher, Ollama, docker, llama-server (MM4, memnc.control) | WORKING |
 | T10.2 | Distribution and deployment | SUBMITTED |
 | T11.14 | Image pins by digest (nats, python) and pip-audit / trivy in CI — plan §21.4 item 2 | WORKING |
@@ -100,7 +100,7 @@ None.
 
 ### Completed (62)
 
-T1.1, T1.2, T1.3, T1.5, T1.6, T2.1, T2.2, T2.3, T2.4, T2.5, T2.6, T3.1, T3.2, T3.3, T3.4, T3.5, T3.6, T3.7, T3.13, T3.9, T4.1, T4.3, T4.4, T4.5, T4.6, T4.8, T5.2, T5.7, T6.1, T6.8, T7.1, T7.3, T8.1, T8.2, T8.3, T8.4, T8.5, T8.6, T8.7, T8.8, T8.9, T9.1, T9.2, T9.3, T9.4, T9.5, T9.7, T9.8, T9.9, T10.1, T10.3, T10.6, T10.7, T11.8, T11.9, T11.10, T11.11, T11.22, T11.28, T11.23, T11.29, T11.32
+T1.1, T1.2, T1.3, T1.5, T1.6, T2.1, T2.2, T2.3, T2.4, T2.5, T2.6, T3.1, T3.2, T3.3, T3.4, T3.5, T3.6, T3.7, T3.13, T3.9, T4.1, T4.3, T4.4, T4.5, T4.6, T4.8, T5.2, T5.7, T6.1, T6.8, T7.1, T7.3, T8.1, T8.2, T8.3, T8.4, T8.5, T8.6, T8.7, T8.8, T8.9, T9.1, T9.2, T9.3, T9.4, T9.5, T9.7, T9.9, T10.1, T10.3, T10.6, T10.7, T11.8, T11.9, T11.10, T11.11, T11.22, T11.28, T11.23, T11.29, T11.30, T11.32
 
 ### Canceled (2)
 
@@ -155,7 +155,7 @@ Bus, FSM, attribution, node membership.
 | T1.4 | node-c (192.168.8.180) back on the bus and on mesh HEAD | 🟡 | **P0** · §15.4.2; mesh task `1a212915d13e…` |
 | T1.5 | Durable tasks instead of one-shot (retry, error-aware) | ✅ | **P2** · §15.4.3 — slice 1 shipped (error-aware retry, failure classification, model rotation: `src/memnc/failclass.py`, `Orchestrator._maybe_rotate_model`); slice 2 shipped: durable task records survive restarts, bounded retry with exponential backoff + jitter, error-aware retry vs. fail-fast (`src/memnc/durable_tasks.py`, `tests/test_durable_tasks.py`, `tests/test_durable_retry.py`) |
 | T1.6 | VRAM as a schedulable resource on the admission path | ✅ | **P2** · §15.4.6; `Allocator` reserves VRAM before routing, denies with a typed reason, releases on terminal; `tests/test_alloc_vram.py` + alloc/gate/capacity/vram suites 25 passed |
-| T1.7 | Complexity hotspots: split the largest functions so each change is testable. Done: `fsm.transition`, result intake (`results.py`), `_apply` actions. Open: `agent.run_agent`, worker run path, `orchestrator._on_control` | 🟡 | **P1** · log §24, §25; each step checked by a differential run against HEAD — differential at `3314129`: 1761 passed / 15 failed (all host-dependent harness tests, unchanged across runs), see log 2026-12-16 |
+| T1.7 | Complexity hotspots: split the largest functions so each change is testable. Done: `fsm.transition`, result intake (`results.py`), `_apply` actions. Open: `agent.run_agent`, worker run path, `orchestrator._on_control` | 🟡 | **P1** · log §24, §25; each step checked by a differential run against HEAD. Differential at `b6a501d` (`python -m pytest tests/ -q`): 15 failed / 1761 passed / 7 skipped — same behaviour before/after, identical across repeated runs; the 15 failures are host-dependent harness tests (`tests/test_harnesses.py` pi/opencode binaries, `tests/test_model_manager_check.py`), not T1.7 hotspots |
 
 ## E2 Harness layer
 
@@ -298,7 +298,7 @@ Per-node llauncher, monitors, the model index.
 | T9.5 | node-c: update to HEAD + Inkling-2-Mini iGPU evaluation | ✅ | **P2** · done via mesh tasks `1a212915d13e…`, `1a2129169b3b…`, `1a2662b83db612fb47c891e` (step s4); evidence in docs/log/roadmap-log.md |
 | T9.6 | LAN model sharing and demand planning | ☐ | **P2** · §14.7 |
 | T9.7 | Model-management twin: health announce and capability matrix (MM1) | ✅ | **P2** · COMPLETED: MM1 closed — `mesh.node.health` now carries the full capability matrix fields; MM2–MM5 remain open (docs/model-management.md) |
-| T9.8 | Twin collected by the orchestrator; `mesh.resources.view` request/reply endpoint (MM2) | ✅ | **P2** · `Orchestrator._on_resources_view` (`src/memnc/orchestrator.py:538`) subscribes to `SUBJECT_RESOURCES_VIEW`, applies the MM2 `view` gate via `twin_view_allowed(role)` and replies with the MODEL_MATRIX snapshot (`ResourceViewRequest`/`ResourceViewReply` in `src/memnc/schema.py`); `tests/test_resources_view.py` 6 passed |
+| T9.8 | Twin collected by the orchestrator; `mesh.resources.view` request/reply endpoint (MM2) | 🟡 | **P2** · collection is built (`_on_health`); the endpoint does not exist |
 | T9.9 | Planner allocation as structured output, executed by the orchestrator (MM3) | ✅ | **P2** · planner view permission on the model-management twin granted; structured allocation output parsed and executed by the orchestrator |
 | T9.10 | Serving and control adapters: llauncher, Ollama, docker, llama-server (MM4, `memnc.control`) | 🟡 | **P2** · adapters and tests exist; not verified on the fleet; drain intents are in the code |
 | T9.11 | Cost model from measured load times (MM5) | ⏸ | not built · deferred, roadmap §22 |
@@ -352,7 +352,7 @@ covered by CI, **not yet run on the live two-node mesh**.
 | T11.28 | Per-role tool scope: planner and critic get read-only tools, coder keeps write and shell. Enforced in the list offered to the model and at dispatch (AGENTS.md: tool scope is per role) | ✅ | **P0** · PR #49 merged (33a1ad9); CI green; tests in `tests/test_tool_scope.py` |
 | T11.23 | Pheromone slug migration: entries keyed before the `_SLUG_BAD` change are orphaned (review F11) | ✅ | **P2** · decided 2026-12-16: **drop, no re-key**. Live check (`mesh_pheromones`, orchestrator NKey): 13 cells, all task-class slugs (`test/generic/docs/feature/fix/infra/research/bench` + seed edges A/B/C), zero legacy prompt-prefix keys. `memnc learn rebuild` folds the observation log and `replace_all()` deletes every key not in the fold, so a leftover orphan dies on the next rebuild. Re-keying was wrong anyway: the old prefix keys gave one cell per task (n=1) — the reason `taskclass.task_class` exists |
 | T11.29 | Project dimension: `projects.toml` registry (name, roadmap, kind, repo_root, bucket), per-project row readers (`board.rows` for code, `projects.research_rows` for checkbox roadmaps), read-only union view. The board stays one renderer; a project is a column, not a second board | ✅ | **P1** · `src/memnc/projects.py`, `scripts/board.py --all` / `--project`; 6 tests in `tests/test_projects.py` |
-| T11.30 | Per-project execution routing, decided at claim: the task carries its project and runner labels, the node compares them against what it advertised (bucket, repository, labels), and only a matching instance claims. Needs `Project.bucket` to reach the task, `BacklogStore(bucket=)` instead of the module constant, and a project label in the claim predicate | ☐ | **P1** · no code path yet: every worker claims `memnc-backlog` and `satisfies()` knows only roles/model/vram, so a theta row would run in the memnc worktree |
+| T11.30 | Per-project execution routing, decided at claim: the task carries its project and runner labels, the node compares them against what it advertised (bucket, repository, labels), and only a matching instance claims. Needs `Project.bucket` to reach the task, `BacklogStore(bucket=)` instead of the module constant, and a project label in the claim predicate | ✅ | **P1** · `BoardTask.project/kind` from the union view → `Submission(text, project, kind, bucket, labels)` (`board_feed.py`) → `TaskNeeds.labels` at submit (`cli.py`); `Project.labels` from `projects.toml` (`theta` requires `theta`), `BacklogStore(bucket=)`; `satisfies()` already gates on labels before the role check, so a code node cannot claim a research row. 3 tests in `tests/test_board_feed.py`. Not exercised live: no node advertises `theta` yet, so theta rows stay unclaimed by design |
 | T11.31 | Research harness (`kind = "research"`): no worktree, run one command on a named node, record seed, GPU and artifact paths as JSONL, and point the board row's evidence at the artifact. Acceptance: TH-02 runs end to end from a board row and the artifact survives a worker restart | ⏸ | **P1** · DEFERRED until T11.30; theta runs stay manual |
 | T11.32 | Workflow files: CI shape (`jobs`, `needs`, `runs-on`, `steps` as `run` or local `uses:`), validated before dispatch. `runs-on` compiles into the task's claim predicate (the node matches it against its own labels at claim time, no routing table), `environment:` is a human gate, an unknown key or a marketplace action is an error. `workflows/coding.yml`, `workflows/research.yml`, composite actions in `.memnc/actions/` | ✅ | **P1** · `src/memnc/workflow.py`, `scripts/workflow.py lint/plan`, 12 tests in `tests/test_workflow.py`; lint reports `research.yml: 5 jobs, 7 steps, 1 gate, 2 local actions, labels gpu:amd, self-hosted` |
 | T11.33 | Workflow executor: one workflow run becomes mesh tasks, one job per task, and the job's `runs-on` labels travel with the task so a node decides at claim (`try_claim` → `satisfies`) whether it may take it. A gate job parks as `WAIT_INPUT`, every step's output and artifact path lands in the run record. A planner authors the file and uses the validator's message as its repair signal | ⏸ | **P1** · DEFERRED: `src/memnc/executor.py` dispatches jobs in `needs` order with labels in `needs.labels`, gate jobs at `gate="always"`, `${{ needs.x.outputs.y }}` resolution and a per-run JSON record; `scripts/workflow.py run [--dry-run]`. Dry run verified against `coding.yml`. Missing: the live path returns only a task id, so a later job's `needs` outputs stay unresolved until the mesh result is fed back (poll or `JobResult` from the caller); no live run yet, mesh is off |

@@ -40,6 +40,9 @@ class Project:
     repo_root: Path | None = None
     bucket: str = ""
     workflow: tuple[str, ...] = field(default_factory=tuple)
+    # Runner labels a claiming node must advertise (TaskNeeds.labels).
+    # Empty = unconstrained, so enabling a project never deadlocks the mesh.
+    labels: tuple[str, ...] = field(default_factory=tuple)
 
     def __post_init__(self) -> None:
         if self.kind not in KINDS:
@@ -76,6 +79,11 @@ def load(path: Path | None = None) -> dict[str, Project]:
         roadmap = entry.get("roadmap")
         if not roadmap:
             raise ValueError(f"{path}: project {name!r} needs a roadmap")
+        labels = entry.get("labels", [])
+        if isinstance(labels, str):
+            labels = labels.replace(",", " ").split()
+        if not isinstance(labels, list) or not all(isinstance(x, str) for x in labels):
+            raise ValueError(f"{path}: project {name!r}: labels must be a list of strings")
         workflow = entry.get("workflow", [])
         if isinstance(workflow, str):
             workflow = [workflow]
@@ -86,6 +94,7 @@ def load(path: Path | None = None) -> dict[str, Project]:
             repo_root=_resolve(str(entry["repo_root"]), base) if entry.get("repo_root") else None,
             bucket=str(entry.get("bucket", "")),
             workflow=tuple(str(step) for step in workflow),
+            labels=tuple(str(x) for x in labels),
         )
     return out
 

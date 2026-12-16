@@ -24,7 +24,7 @@ from __future__ import annotations
 import json
 import logging
 import time
-from collections.abc import Awaitable, Callable
+from collections.abc import Awaitable, Callable, Mapping
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Protocol
@@ -59,6 +59,24 @@ class BoardTask:
     priority: str = ""
     state: str = OPEN_STATE
     evidence: str = ""
+    project: str = ""
+    kind: str = ""
+
+
+@dataclass(frozen=True)
+class Submission:
+    """One board row resolved against its project: prompt plus routing.
+
+    ``bucket`` names the backlog bucket the task belongs to (empty = the
+    default ``memnc-backlog``), ``labels`` are the runner labels a node must
+    advertise before it may claim the task.
+    """
+
+    text: str
+    project: str = ""
+    kind: str = "code"
+    bucket: str = ""
+    labels: tuple[str, ...] = ()
 
 
 @dataclass
@@ -94,6 +112,8 @@ def board_tasks(rows: list[dict]) -> list[BoardTask]:
                 priority=str(row.get("priority", "") or ""),
                 state=str(row.get("state", "") or OPEN_STATE),
                 evidence=str(row.get("evidence", "") or ""),
+                project=str(row.get("project", "") or ""),
+                kind=str(row.get("kind", "") or ""),
             )
         )
     return out
@@ -108,12 +128,16 @@ def open_tasks(rows: list[dict]) -> list[BoardTask]:
 def task_text(task: BoardTask) -> str:
     """The prompt the mesh receives for a board task."""
     evidence = " ".join(task.evidence.split())[:EVIDENCE_CHARS]
+    if task.project and task.project != "memnc":
+        source = f"the roadmap board of project {task.project!r}"
+    else:
+        source = "the roadmap board (docs/roadmap.md)"
     lines = [
         f"[Board {task.id}] {task.title}",
         "",
         f"Priority: {task.priority or 'unset'}.",
-        "This task comes from the roadmap board (docs/roadmap.md). Do not edit "
-        "the board yourself: the feeder marks it WORKING and COMPLETED.",
+        f"This task comes from {source}. Do not edit the board yourself: the "
+        "feeder marks it WORKING and COMPLETED.",
     ]
     if evidence:
         lines += ["", f"Board evidence: {evidence}"]
@@ -151,7 +175,7 @@ class BoardFeeder:
     def __init__(
         self,
         board: BoardSource,
-        submit: Callable[[str], Awaitable[str]],
+        submit: Callable[[Submission], Awaitable[str]],
         snapshot: Callable[[str], Awaitable[TaskSnapshot | None]],
         store: FeedStore,
         capacity: int = DEFAULT_CAPACITY,
@@ -159,6 +183,7 @@ class BoardFeeder:
         max_attempts: int = DEFAULT_MAX_ATTEMPTS,
         now: Callable[[], float] = time.time,
         dry_run: bool = False,
+        projects: Mapping[str, object] | None = None,
     ):
         if mode not in {"pull", "push"}:
             raise ValueError("mode must be 'pull' or 'push'")
@@ -171,6 +196,21 @@ class BoardFeeder:
         self.max_attempts = max(1, max_attempts)
         self.now = now
         self.dry_run = dry_run
+        self.projects = dict(projects or {})
+
+    def _submission(self, task: BoardTask) -> Submission:
+        """Resolve a board row against its project's routing."""
+        project = self.projects.get(task.project) if task.project else None
+        bucket = str(getattr(project, "bucket", "") or "")
+        labels = tuple(getattr(project, "labels", ()) or ())
+        kind = task.kind or str(getattr(project, "kind", "") or "code")
+        return Submission(
+            text=task_text(task),
+            project=task.project,
+            kind=kind,
+            bucket=bucket,
+            labels=labels,
+        )
 
     async def tick(self) -> TickResult:
         result = TickResult()
@@ -240,7 +280,7 @@ class BoardFeeder:
         self, task: BoardTask, in_flight: dict, state: dict, result: TickResult
     ) -> None:
         try:
-            task_id = await self.submit(task_text(task))
+            task_id = await self.submit(self._submission(task))
         except Exception as exc:  # noqa: BLE001 - one bad task must not stop the tick
             log.warning("board %s submit failed: %s", task.id, exc)
             result.errors.append(f"{task.id}: submit failed: {exc}")
