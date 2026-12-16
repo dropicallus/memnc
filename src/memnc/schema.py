@@ -67,6 +67,12 @@ SUBJECT_ASSIGN = "mesh.agent.{worker}.cmd"
 SUBJECT_AUCTION = "mesh.auction.{task_id}.{step_id}"
 SUBJECT_BID = "mesh.bid.{task_id}.{step_id}"
 SUBJECT_HEARTBEAT = "mesh.node.{node}.heartbeat"
+# per-step heartbeat: a live node can still hold a claim without making
+# progress. The worker beats while ``_run`` is in flight so the orchestrator
+# can tell "alive and working" from "alive and stuck".
+SUBJECT_STEP = "mesh.step.{task_id}"
+STEP_HEARTBEAT_S = 60.0  # worker beat interval while a step runs
+STEP_STALL_S = 300.0  # five missed beats: the step is stalled, not the node
 SUBJECT_DLQ = "mesh.dlq"
 # per-node health announce; twin aggregates these into MODEL_MATRIX.
 SUBJECT_HEALTH = "mesh.node.health.{node}"
