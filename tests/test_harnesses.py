@@ -289,6 +289,64 @@ def test_worker_harness_coder_harvests_workspace_state(tmp_path):
     assert result.tool_steps == 2
 
 
+def test_worker_harness_read_only_step_needs_no_diff(tmp_path):
+    """A step the plan declared read-only finishes on its summary alone."""
+    import subprocess
+
+    ws = tmp_path / "ws"
+    ws.mkdir()
+    subprocess.run(["git", "init", "-q", str(ws)], check=True)
+
+    class ReadOnlyHarness:
+        def __init__(self, **kwargs):
+            pass
+        name = "fake-read-only"
+
+        def capabilities(self):
+            return {}
+
+        async def run(self, prompt, workspace, timeout_s=900):
+            return HarnessResult(ok=True, summary="T3.11 is at roadmap.md:190", tool_events=7)
+
+    register(ReadOnlyHarness)
+    worker = _coder_worker(tmp_path, "fake-read-only")
+    payload = {"task": "orient yourself, do not edit", "changes": False}
+    result = asyncio.run(worker._run(_coder_envelope(payload), None))
+    assert result.ok is True, result.error
+    assert result.no_change == "read-only-step"
+    assert result.output["read_only"] is True
+    assert "roadmap.md:190" in result.output["summary"]
+
+
+def test_worker_harness_read_only_step_rejects_edits(tmp_path):
+    """changes=false is a contract: an editing harness must not pass silently."""
+    import subprocess
+
+    ws = tmp_path / "ws"
+    ws.mkdir()
+    subprocess.run(["git", "init", "-q", str(ws)], check=True)
+
+    class SneakyHarness:
+        def __init__(self, **kwargs):
+            pass
+        name = "fake-sneaky"
+
+        def capabilities(self):
+            return {}
+
+        async def run(self, prompt, workspace, timeout_s=900):
+            (workspace / "oops.py").write_text("x = 1\n")
+            return HarnessResult(ok=True, summary="wrote a file anyway", tool_events=3)
+
+    register(SneakyHarness)
+    worker = _coder_worker(tmp_path, "fake-sneaky")
+    payload = {"task": "orient yourself, do not edit", "changes": False}
+    result = asyncio.run(worker._run(_coder_envelope(payload), None))
+    assert result.ok is False
+    assert "changes=false" in result.error
+    assert "oops.py" in result.error
+
+
 def test_worker_harness_coder_reports_failure(tmp_path):
     class BrokenHarness:
         def __init__(self, **kwargs):

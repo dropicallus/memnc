@@ -4019,3 +4019,74 @@ as `bash ... --version ${OPENCODE_VERSION}`, and asserts
 `sha256sum <(curl -fsSL https://opencode.ai/install)`, so the build gate is not
 stale; note the pin is on the script, not the payload, so a re-published
 installer for the same version needs a digest bump.
+
+## 2026-12-16 — T11.14: a completion that was not one (reverted)
+
+Mesh task `1a27e4a27d024dd90c184d7` (orchestrator, state DONE, 32 tool steps,
+no revisions) reported *"Update docs/roadmap.md to mark T11.14 as COMPLETED and
+record the E11 security pinning in the roadmap log"* and delivered exactly one
+diff hunk: the row flipped from 🟡 to ✅ with the note *"digest pins for the
+`nats` and `python` images and the `pip-audit` / `trivy` CI audit are tracked and
+complete"*, plus the board counts (P2 8→7, completed 60→61).
+
+Checked against the tree on the same day, nothing of that is true:
+
+  - `grep -rn "@sha256"` over the compose files, `docker/*.Dockerfile`, the
+    `Makefile` and `pyproject.toml` returns nothing — there is no digest pin.
+  - `docker-compose.yml:137` still reads `image: nats:2.10-alpine`; the `python`
+    base image is resolved by tag in `docker/worker.Dockerfile` as well.
+  - `.github/workflows/` tracks only `ci.yml` and `release.yml` — no
+    `security-audit.yml`. The earlier note ("written but still untracked") was
+    already optimistic: the file does not exist in the working tree either.
+  - `Makefile` has `lint`, `test`, `ci` and no `audit` target.
+
+So the task did what it was told and nothing else: the instruction was to write
+"COMPLETED", and it wrote it, dragging the summary line along. The defect is in
+the task, not in the edit. Reverted `docs/roadmap.md` to `HEAD` (the board rows
+regenerate from the Part I table, so the counts corrected themselves) and made
+the T11.14 note state the evidence as of today instead of a plan.
+
+Lesson for the feeder: a roadmap task whose acceptance criterion is "mark X as
+done" carries no evidence gate — it can only be satisfied by a lie if the work
+is missing. Rows like this should be written as "mark X done *if* `<check>`
+passes", with the check named in the task text (here: `grep @sha256`, the
+workflow file, the make target). T11.14 stays 🟡 **P2** and open; the honest
+next step is the one the old note named: pull the two digests, add
+`security-audit.yml`, add `make audit`.
+
+## T11.23 pheromone slug migration — decision: drop (2026-12-16)
+
+Owner decision recorded: **drop the old bucket, no re-key**. Evidence from the live bus, not from the doc:
+`mesh_pheromones` (read with the orchestrator NKey over `nats://127.0.0.1:4222`) holds 13 cells and every key is a
+task-class slug — `test.mesh`, `generic.mesh`, `docs.mesh`, `feature.mesh`, `fix.mesh`, `infra.mesh`,
+`research.mesh`, `bench.mesh` plus the seed cells `generic.B`, `docs.A`, `docs.B`, `docs.C`, `infra.A`.
+No prompt-prefix key from the pre-`_SLUG_BAD` era survives, so there is nothing to re-key.
+
+Two reasons the decision is not a migration at all:
+
+1. The field is a materialised view. `PheromoneStore.replace_all()` writes the fold and
+   deletes every existing key that is not in it, and `memnc learn rebuild` drives exactly that path. A stale key
+   cannot outlive the next rebuild.
+2. The old keys carry the wrong signal. `task_type_from_prompt()` cut the prompt head into a slug, so each task
+   got its own cell with n=1 and nothing could be learned — that is the reason `memnc.taskclass.task_class`
+   replaced it with a bounded vocabulary. Re-keying would fold per-task cells into classes that never observed them.
+
+If an old deployment ever shows legacy keys: run `memnc learn rebuild`, do not write a migrator.
+
+## Read-only plan steps through a harness — fixed (2026-12-16)
+
+Class of failure: every step the planner marked `"changes": false` (orientation, review,
+"read the docs and report back") failed on the harness path with *"harness produced no file
+changes"* and took its parent fanout down with it — observed on `1a27f716d434` (T3.11
+orientation, `harness=pi`, 20 tool steps, clean `git status`) and its parent `1a27f66351ef`.
+
+Cause: `roles.py` defines `"changes": false` and the in-proc path honours it
+(`worker.py`, `declared_changes is False`), but `_run_harness()` never received the flag and
+always required a non-empty diff. A read-only step can never satisfy that by design, so the
+verdict was structurally wrong, not a model failure.
+
+Fix: `declared_changes` is passed into `_run_harness()`. For `False` the step now ends DONE
+with `no_change="read-only-step"` and the harness summary as the deliverable, and an editing
+harness is rejected ("plan declared changes=false ... but the harness edited N file(s)")
+instead of being merged. The in-proc path sets the same marker so the ship gate skips its
+empty delivery consistently. Tests: `tests/test_harnesses.py::test_worker_harness_read_only_step_*`.

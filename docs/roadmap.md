@@ -36,7 +36,7 @@ Generated from the Part I tables by `scripts/board.py`. Edit the rows, not this 
 | T11.7 | VRAM reservation released when the task is terminal | WORKING |
 | T11.20 | Live verification of #47 on both nodes (T11.1–T11.7) and the history rewrite (owner for... | SUBMITTED |
 
-### P1 — next (19)
+### P1 — next (18)
 
 | ID | Task | State |
 |---|---|---|
@@ -56,11 +56,10 @@ Generated from the Part I tables by `scripts/board.py`. Edit the rows, not this 
 | T11.21 | Watch timeout must not start a second run while the first is still alive: cancel the me... | SUBMITTED |
 | T11.24 | Presence and discovery use the NATS micro-service API ($SRV, service endpoints). NATS i... | SUBMITTED |
 | T11.25 | Workload identity: short-lived, attestable SPIFFE-compatible identities issued at enrol... | SUBMITTED |
-| T11.26 | Cross-vendor agent handoff through an A2A v1.0 gateway at the edge. A2A is hosted by th... | SUBMITTED |
 | T11.27 | Observability follows the OpenTelemetry GenAI semantic conventions (agent spans, token ... | SUBMITTED |
 | T11.30 | Per-project execution routing, decided at claim: the task carries its project and runne... | SUBMITTED |
 
-### P2 — later (8)
+### P2 — later (7)
 
 | ID | Task | State |
 |---|---|---|
@@ -71,13 +70,12 @@ Generated from the Part I tables by `scripts/board.py`. Edit the rows, not this 
 | T10.2 | Distribution and deployment | SUBMITTED |
 | T11.14 | Image pins by digest (nats, python) and pip-audit / trivy in CI — plan §21.4 item 2 | WORKING |
 | T11.15 | Container hardening profile as an opt-in override — plan §21.4 item 3 | SUBMITTED |
-| T11.23 | Pheromone slug migration: entries keyed before the _SLUG_BAD change are orphaned (revie... | SUBMITTED |
 
 ### Unranked (0)
 
 None.
 
-### Deferred (18)
+### Deferred (19)
 
 | ID | Task | State |
 |---|---|---|
@@ -97,12 +95,13 @@ None.
 | T9.11 | Cost model from measured load times (MM5) | DEFERRED |
 | T10.4 | AutoSwarm outlook (heterogeneous harnesses under one roof) | DEFERRED |
 | T11.16 | Per-task subject isolation (NATS accounts) — plan §21.4 item 4 | DEFERRED |
+| T11.26 | Cross-vendor agent handoff through an A2A v1.0 gateway at the edge. A2A is hosted by th... | DEFERRED |
 | T11.31 | Research harness (kind = "research"): no worktree, run one command on a named node, rec... | DEFERRED |
 | T11.33 | Workflow executor: one workflow run becomes mesh tasks, one job per task, and the job's... | DEFERRED |
 
-### Completed (60)
+### Completed (61)
 
-T1.1, T1.2, T1.3, T1.5, T1.6, T2.1, T2.2, T2.3, T2.4, T2.5, T2.6, T3.1, T3.2, T3.3, T3.4, T3.5, T3.6, T3.7, T3.13, T3.9, T4.1, T4.3, T4.4, T4.5, T4.6, T4.8, T5.2, T5.7, T6.1, T6.8, T7.1, T7.3, T8.1, T8.2, T8.3, T8.4, T8.5, T8.6, T8.7, T8.8, T8.9, T9.1, T9.2, T9.3, T9.4, T9.5, T9.7, T9.9, T10.1, T10.3, T10.6, T10.7, T11.8, T11.9, T11.10, T11.11, T11.22, T11.28, T11.29, T11.32
+T1.1, T1.2, T1.3, T1.5, T1.6, T2.1, T2.2, T2.3, T2.4, T2.5, T2.6, T3.1, T3.2, T3.3, T3.4, T3.5, T3.6, T3.7, T3.13, T3.9, T4.1, T4.3, T4.4, T4.5, T4.6, T4.8, T5.2, T5.7, T6.1, T6.8, T7.1, T7.3, T8.1, T8.2, T8.3, T8.4, T8.5, T8.6, T8.7, T8.8, T8.9, T9.1, T9.2, T9.3, T9.4, T9.5, T9.7, T9.9, T10.1, T10.3, T10.6, T10.7, T11.8, T11.9, T11.10, T11.11, T11.22, T11.28, T11.23, T11.29, T11.32
 
 ### Canceled (2)
 
@@ -349,10 +348,10 @@ covered by CI, **not yet run on the live two-node mesh**.
 | T11.22 | Pin the opencode installer by version and checksum in the worker image (review F10) | ✅ | `OPENCODE_VERSION` + `OPENCODE_SHA256` in `docker/worker.Dockerfile`; a wrong digest fails the build; base image still unpinned (T11.14) |
 | T11.24 | Presence and discovery use the NATS micro-service API (`$SRV`, service endpoints). NATS is CNCF graduated and runs NVIDIA's AI-factory event bus (DSX Exchange). The Synadia Agent Protocol draft is an optional interop profile, not a dependency. The roster KV stays as the cache | ☐ | **P1**, standard (NATS; plan D2, D7) |
 | T11.25 | Workload identity: short-lived, attestable SPIFFE-compatible identities issued at enrollment. NATS credentials stay NKey-based. Replaces the "no CA" rule (plan §21.1 rule 3, D4, D7) | ☐ | **P1**, standard. Enrollment stays one command |
-| T11.26 | Cross-vendor agent handoff through an A2A v1.0 gateway at the edge. A2A is hosted by the Agentic AI Foundation, which AWS, Google, Microsoft, OpenAI and Anthropic belong to. MCP stays the tool surface (plan D6, D7) | ☐ | **P1**, standard; after the P0 live checks |
+| T11.26 | Cross-vendor agent handoff through an A2A v1.0 gateway at the edge. A2A is hosted by the Agentic AI Foundation, which AWS, Google, Microsoft, OpenAI and Anthropic belong to. MCP stays the tool surface (plan D6, D7) | ⏸ | **P1** · evidence: `docs/a2a-gateway.md` — design note is delivered there; implementation is deferred until the P0 live checks (T11.20) close |
 | T11.27 | Observability follows the OpenTelemetry GenAI semantic conventions (agent spans, token and cost metrics). Adopted by Google Cloud, AWS, Azure and Datadog. Telemetry is logs and monitoring tools today | ☐ | **P1**, standard (CNCF; plan D7) |
 | T11.28 | Per-role tool scope: planner and critic get read-only tools, coder keeps write and shell. Enforced in the list offered to the model and at dispatch (AGENTS.md: tool scope is per role) | ✅ | **P0** · PR #49 merged (33a1ad9); CI green; tests in `tests/test_tool_scope.py` |
-| T11.23 | Pheromone slug migration: entries keyed before the `_SLUG_BAD` change are orphaned (review F11) | ☐ | **P2** · needs an owner decision: re-key, or drop the old bucket on upgrade |
+| T11.23 | Pheromone slug migration: entries keyed before the `_SLUG_BAD` change are orphaned (review F11) | ✅ | **P2** · decided 2026-12-16: **drop, no re-key**. Live check (`mesh_pheromones`, orchestrator NKey): 13 cells, all task-class slugs (`test/generic/docs/feature/fix/infra/research/bench` + seed edges A/B/C), zero legacy prompt-prefix keys. `memnc learn rebuild` folds the observation log and `replace_all()` deletes every key not in the fold, so a leftover orphan dies on the next rebuild. Re-keying was wrong anyway: the old prefix keys gave one cell per task (n=1) — the reason `taskclass.task_class` exists |
 | T11.29 | Project dimension: `projects.toml` registry (name, roadmap, kind, repo_root, bucket), per-project row readers (`board.rows` for code, `projects.research_rows` for checkbox roadmaps), read-only union view. The board stays one renderer; a project is a column, not a second board | ✅ | **P1** · `src/memnc/projects.py`, `scripts/board.py --all` / `--project`; 6 tests in `tests/test_projects.py` |
 | T11.30 | Per-project execution routing, decided at claim: the task carries its project and runner labels, the node compares them against what it advertised (bucket, repository, labels), and only a matching instance claims. Needs `Project.bucket` to reach the task, `BacklogStore(bucket=)` instead of the module constant, and a project label in the claim predicate | ☐ | **P1** · no code path yet: every worker claims `memnc-backlog` and `satisfies()` knows only roles/model/vram, so a theta row would run in the memnc worktree |
 | T11.31 | Research harness (`kind = "research"`): no worktree, run one command on a named node, record seed, GPU and artifact paths as JSONL, and point the board row's evidence at the artifact. Acceptance: TH-02 runs end to end from a board row and the artifact survives a worker restart | ⏸ | **P1** · DEFERRED until T11.30; theta runs stay manual |

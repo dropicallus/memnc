@@ -1346,6 +1346,7 @@ class Worker:
                 model,
                 harness_name,
                 acceptance=str((envelope.payload or {}).get("acceptance") or ""),
+                declared_changes=(envelope.payload or {}).get("changes"),
             )
         self._written_files = {}
         tools = self._role_tools(role)
@@ -1447,6 +1448,10 @@ class Worker:
                         tool_steps=run.tool_steps,
                         artifact_sizes=verify_artifacts(root, checked_files(output)),
                         artifact_lines=artifact_line_counts(root, checked_files(output)),
+                        # Same marker as the harness path: a declared read-only
+                        # step has no artifact by design, so the ship gate must
+                        # not read the empty delivery as a failed one.
+                        no_change="read-only-step",
                     )
                 files_ = getattr(output, "files", None) or []
                 return ResultPayload(
@@ -1629,6 +1634,7 @@ class Worker:
         model: str,
         harness_name: str = "",
         acceptance: str = "",
+        declared_changes: bool | None = None,
     ) -> ResultPayload:
         """Run the coder role through an external harness (workspace state).
 
@@ -1756,6 +1762,34 @@ class Worker:
                 ok=False,
                 error="python syntax error: " + "; ".join(errors),
                 tool_steps=result.tool_events,
+            )
+        if declared_changes is False:
+            # The planner declared this step read-only ("changes": false =
+            # analysis, review, running a check; roles.py). There is no
+            # artifact to commit by design, so an empty diff is the expected
+            # outcome and the summary *is* the deliverable. Before this branch
+            # every orientation step run through a harness died with "harness
+            # produced no file changes" and took its parent fanout with it.
+            if changed:
+                if task is not None:
+                    await task.close(discard=True)
+                return ResultPayload(
+                    ok=False,
+                    error=(
+                        "plan declared changes=false (read-only step) but the "
+                        f"harness edited {len(changed)} file(s): "
+                        + ", ".join(sorted(changed)[:5])
+                    ),
+                    tool_steps=result.tool_events,
+                )
+            if task is not None:
+                await task.close(discard=True)
+            return ResultPayload(
+                ok=True,
+                output={"summary": result.summary or "", "files": [], "read_only": True},
+                prompt_version=PROMPT_VERSION,
+                tool_steps=result.tool_events,
+                no_change="read-only-step",
             )
         if not changed:
             # A harness can exit 0 having only *announced* the edit ("Now I'll
