@@ -99,6 +99,46 @@ from .worktree import (
 log = logging.getLogger(__name__)
 
 
+# A dead backend announces itself in three shapes: as an httpx exception, as
+# an HTTP status line, and — most often on this mesh — as plain text from a
+# coder harness or a subprocess ("ECONNREFUSED 172.17.0.1:8084"). The last
+# shape used to take the normal FSM path and burn an attempt, so nine of 48
+# tasks on 16.12. died on an environment fault that had nothing to do with
+# their content.
+_TRANSPORT_MARKERS = (
+    "econnrefused",
+    "connection refused",
+    "connect call failed",
+    "all connection attempts failed",
+    "connection error",
+    "connecterror",
+    "connect timeout",
+    "read timeout",
+    "connection reset by peer",
+    "server disconnected",
+    "no route to host",
+    "temporary failure in name resolution",
+    "502 bad gateway",
+    "503 service unavailable",
+    "504 gateway timeout",
+    "http 502",
+    "http 503",
+    "http 504",
+    "no model served",
+    "model not found",
+)
+
+
+def is_transport_error(text: str) -> bool:
+    """True when an error *string* names a dead/absent inference backend."""
+    low = (text or "").lower()
+    if not low:
+        return False
+    if "context" in low or "exceed" in low:
+        return False
+    return any(marker in low for marker in _TRANSPORT_MARKERS)
+
+
 def is_model_fault(exc: BaseException) -> bool:
     """True when a step died on a HARD model/backend fault.
 
@@ -119,7 +159,7 @@ def is_model_fault(exc: BaseException) -> bool:
         if "context" in low or "exceed" in low:
             return False
         return True
-    return False
+    return is_transport_error(text)
 
 
 async def _no_tool(name: str, arguments: dict) -> str:  # pragma: no cover
@@ -505,6 +545,10 @@ class Worker:
         # hard model fault (avoids immediately re-winning the very
         # task that just died on this instance).
         self._model_fault_until: float = 0.0
+        # Consecutive lane faults without a successful step in between. A
+        # dead backend stays dead: the stand-down doubles per repeat (capped)
+        # instead of retrying the same corpse every two minutes.
+        self._fault_streak: int = 0
         # Cached readiness of this node's inference backend. Starts
         # optimistic; the first heartbeat/claim poll replaces it with a real
         # probe so a dead :8095 keeps the node out of the pool.
@@ -1189,12 +1233,34 @@ class Worker:
         try:
             result = await asyncio.wait_for(self._run(envelope, snapshot), timeout=timeout_s + 5)
         except TimeoutError:
-            result = ResultPayload(ok=False, error="worker timed out")
+            result = ResultPayload(ok=False, error="worker timed out", fault="model")
         except Exception as exc:  # noqa: BLE001
             log.exception("agent run failed", extra={"task_id": envelope.task_id})
-            result = ResultPayload(ok=False, error=f"{type(exc).__name__}: {exc}")
+            result = ResultPayload(
+                ok=False,
+                error=f"{type(exc).__name__}: {exc}",
+                fault="model" if is_model_fault(exc) else "",
+            )
 
         self._record_budget_outcome(envelope, result)
+        if result.ok:
+            self._fault_streak = 0
+
+        # P1.1/T3.19: a lane fault is not a content failure. In the command
+        # path the orchestrator would only see ok=False and burn an attempt,
+        # so the worker releases the claim itself — same contract as the
+        # self-pipeline recycle.
+        if (
+            not result.ok
+            and result.fault == "model"
+            and self.settings.model_fault_recycle
+        ):
+            fresh = await self.bus.get_snapshot(snapshot.task_id) or snapshot
+            await self._model_fault_recycle(
+                fresh, envelope.role or self.role, result
+            )
+            await message.ack()
+            return
 
         result_envelope = Envelope(
             task_id=envelope.task_id,
@@ -1747,7 +1813,11 @@ class Worker:
         except Exception as exc:  # noqa: BLE001
             if task is not None:
                 await task.close(discard=True)
-            return ResultPayload(ok=False, error=f"harness error: {exc}")
+            return ResultPayload(
+                ok=False,
+                error=f"harness error: {exc}",
+                fault="model" if is_model_fault(exc) else "",
+            )
         log.info(
             "harness result",
             extra={
@@ -1764,9 +1834,13 @@ class Worker:
         if not result.ok:
             if task is not None:
                 await task.close(discard=True)
+            error_text = result.error or f"harness {harness_name} failed"
             return ResultPayload(
                 ok=False,
-                error=result.error or f"harness {harness_name} failed",
+                error=error_text,
+                # A harness that cannot reach its backend reports the
+                # transport error as text, not as an exception.
+                fault="model" if is_transport_error(error_text) else "",
                 tool_steps=result.tool_events,
             )
         changed = (
@@ -2341,6 +2415,12 @@ class Worker:
                     fault="model" if is_model_fault(exc) else "",
                 )
 
+            # A step that completed proves the lane works again: a later fault
+            # is a new event, not a continuation, and starts at the base
+            # cooldown again.
+            if result.ok:
+                self._fault_streak = 0
+
             # Slice A (fallback-by-rotation): a HARD model fault (backend
             # unreachable, HTTP 404/5xx, timeout) must not fail the task
             # terminal. Release the claim — the task goes back into the pool
@@ -2372,6 +2452,19 @@ class Worker:
             # Busy bookkeeping lives in _start()/_active now; nothing to reset.
             pass
 
+    def _fault_cooldown_s(self) -> float:
+        """Stand-down for the next claim: base, doubling per repeat, capped.
+
+        ``model_fault_cooldown_s`` (120 s) is the right pause for a hiccup
+        that a rotation can paper over. It is too short for a backend that is
+        gone: the node would keep re-winning and re-losing tasks. Cap at 15 min
+        so a recovered backend is picked up again within one task cycle.
+        """
+        base = float(self.settings.model_fault_cooldown_s)
+        if base <= 0:
+            return 0.0
+        return min(base * (2 ** min(self._fault_streak, 4)), 900.0)
+
     async def _model_fault_recycle(
         self, snapshot: TaskSnapshot, role: Role, result: ResultPayload
     ) -> None:
@@ -2383,7 +2476,8 @@ class Worker:
         ``attempt`` is untouched (an infra death is not a model failure and
         must not consume the weak->strong budget, see bus.release_claim).
         """
-        self._model_fault_until = time.time() + self.settings.model_fault_cooldown_s
+        self._model_fault_until = time.time() + self._fault_cooldown_s()
+        self._fault_streak += 1
         reason = f"model fault: {result.error or 'unknown'}"
         released = await self.bus.release_claim(snapshot.task_id, reason, role=role)
         log.warning(
