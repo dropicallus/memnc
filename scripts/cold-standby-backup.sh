@@ -26,11 +26,29 @@ BACKUP_DIR="${BACKUP_DIR:-$HOME/.local/share/memnc-backups}"
 KEEP_DAYS="${KEEP_DAYS:-14}"
 
 mkdir -p "$BACKUP_DIR"
+# One run at a time: meshctl backup retries NATS indefinitely, so a downed
+# broker used to leave one hung process behind every 15 min.
+LOCK="$BACKUP_DIR/.backup.lock"
+exec 9>"$LOCK"
+if ! flock -n 9; then
+  echo "backup: another run still holds $LOCK — skipping $(date -Is)"
+  exit 0
+fi
+
+# Fail fast when the broker is not reachable (cron shell, no docker healthcheck).
+NATS_HOSTPORT="${NATS_URL#nats://}"
+NATS_HOSTPORT="${NATS_HOSTPORT%%/*}"
+NATS_HOST="${NATS_HOSTPORT%%:*}"
+NATS_PORT="${NATS_HOSTPORT##*:}"
+if ! timeout 3 bash -c "exec 3<>/dev/tcp/$NATS_HOST/$NATS_PORT" 2>/dev/null; then
+  echo "backup: NATS $NATS_HOST:$NATS_PORT unreachable — skip $(date -Is)"
+  exit 0
+fi
 STAMP="$(date +%F-%H%M)"
 OUT="$BACKUP_DIR/memnc-$STAMP.json"
 
 cd "$(dirname "$MESHCTL")/.."
-env -u PYTHONPATH NATS_URL="$NATS_URL" "$MESHCTL" backup --out "$OUT"
+env -u PYTHONPATH NATS_URL="$NATS_URL" timeout --kill-after=15 300 "$MESHCTL" backup --out "$OUT"
 
 # prune dumps older than KEEP_DAYS
 find "$BACKUP_DIR" -name 'memnc-*.json' -mtime "+$KEEP_DAYS" -delete
