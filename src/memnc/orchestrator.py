@@ -635,14 +635,20 @@ class Orchestrator:
             "retry": self._control_retry,
             "decide": self._control_decide,
             "answer": self._control_answer,
-            "pause_node": self._control_toggle_node,
-            "resume_node": self._control_toggle_node,
+            "pause_node": self._control_pause_node,
+            "resume_node": self._control_resume_node,
             "stop_worker": self._control_stop_worker,
             "shutdown": self._control_shutdown,
         }
         handler = handlers.get(cmd.action)
         if handler is not None:
             await handler(cmd, message)
+
+    async def _control_pause_node(self, cmd: ControlCommand, message) -> None:
+        await self._control_toggle_node(cmd, message)
+
+    async def _control_resume_node(self, cmd: ControlCommand, message) -> None:
+        await self._control_toggle_node(cmd, message)
 
     async def _control_submit(self, cmd: ControlCommand, message) -> None:
         if not cmd.task.strip():
