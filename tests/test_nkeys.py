@@ -82,6 +82,10 @@ class TestGenerator:
         # worker egress per schema.py
         for needed in (
             "mesh.task.*.events",
+            # P1.2: the step heartbeat travels on mesh.step.{task_id}; without
+            # this publish right NATS drops the beat silently and every slow
+            # claim looks stalled.
+            "mesh.step.*",
             "mesh.task.submit.>",
             "mesh.agent.*.result",
             "mesh.bid.*.*",
