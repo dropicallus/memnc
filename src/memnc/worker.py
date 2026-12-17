@@ -22,7 +22,7 @@ from .artifacts import ArtifactError, ArtifactStore, base_manifest, deleted_sinc
 from .backends import make_backend
 from .bus import Bus, emit_debate
 from .config import Settings, get_settings, secret_text
-from .fsm import Event, done_block_reason, transition
+from .fsm import STATE_ROLE, Event, done_block_reason, transition
 from .fsutil import (
     PathEscapeError,
     apply_artifacts,
@@ -535,6 +535,10 @@ class Worker:
         # and heartbeat can report what is running.
         self._active: set[asyncio.Task] = set()
         self._active_ids: dict[asyncio.Task, str] = {}
+        # Anything claimed before this instant belongs to a previous process:
+        # a restart reuses the instance id, so the ledger cannot tell the dead
+        # process from this one by claimed_by alone.
+        self._boot_epoch = time.time()
         self._slots = asyncio.Semaphore(self.settings.max_concurrency)
         self._subscription = None
         self._written_files: dict[str, str] = {}
@@ -608,6 +612,10 @@ class Worker:
     # -- lifecycle ---------------------------------------------------------
     async def start(self) -> None:
         await self.bus.connect()
+        # A restart inherits its own claims from the dead process. Releasing
+        # them here is the only thing that keeps the task out of an ~80 min
+        # wait for claim_ttl (critic timeout doubled).
+        await self._release_dead_claims()
         Path(self.settings.workspace_root).mkdir(parents=True, exist_ok=True)
         if self.backend is None:
             self.backend = make_backend(self.settings)
@@ -2234,6 +2242,63 @@ class Worker:
             f"{self.settings.node_name}~{self.role.value}~"
             f"{self.settings.model_for(self.role)}~{self.settings.harness_coder}"
         )
+
+    async def _release_dead_claims(self) -> None:
+        """Hand back claims this instance held in a previous process.
+
+        ``claimed_by`` names the instance, not the process, so after a crash
+        the ledger still shows the dead process as owner. The stale reaper only
+        fires after ``claim_ttl`` (critic timeout + grace, doubled — ~80 min
+        with the current .env), and until then nobody else may take the task.
+        A claim older than this process therefore cannot be in flight here and
+        is released (compare-and-set, counted as a reap by the ledger).
+
+        Best effort: a broken sweep must never keep a worker from starting.
+        """
+        try:
+            me = self._instance_id()
+        except Exception:  # noqa: BLE001 - settings may be partial in tests
+            return
+        try:
+            snapshots = await self.bus.list_tasks()
+        except Exception:  # noqa: BLE001 - startup probe, not a gate
+            log.warning("dead-claim sweep skipped: ledger unreadable", exc_info=True)
+            return
+        released = 0
+        for snapshot in snapshots:
+            if snapshot.claimed_by != me:
+                continue
+            if snapshot.state in TERMINAL_STATES or snapshot.needs_human:
+                continue
+            if snapshot.claimed_at_epoch >= self._boot_epoch:
+                continue  # claimed by this process, i.e. genuinely in flight
+            role = STATE_ROLE.get(snapshot.state)
+            try:
+                reaped = await self.bus.release_claim(
+                    snapshot.task_id,
+                    "worker restarted: claim left by a previous process",
+                    role=role,
+                )
+            except Exception:  # noqa: BLE001 - one bad task must not stop the rest
+                log.warning(
+                    "dead-claim release failed", extra={"task_id": snapshot.task_id},
+                    exc_info=True,
+                )
+                continue
+            if reaped is None:
+                continue  # ownership moved in the meantime
+            released += 1
+            try:
+                await self.bus.emit_event(
+                    reaped, "claim.reaped", "worker restarted: dead claim"
+                )
+            except Exception:  # noqa: BLE001 - notification only
+                log.debug("claim.released emit failed", exc_info=True)
+        if released:
+            log.warning(
+                "released claims of the previous process",
+                extra={"count": released, "instance": me},
+            )
 
     async def _claim_loop(self) -> None:
         """Poll the ledger and CAS-claim tasks matching our next role.
