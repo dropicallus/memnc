@@ -1804,6 +1804,27 @@ class Orchestrator:
 
         record_observation_locked(self.settings.experience_store_path, observation)
 
+    def _coder_acceptance(self, snapshot: TaskSnapshot) -> str:
+        """Return the plan's acceptance criteria, never gate evidence.
+
+        ``snapshot.acceptance`` is overwritten by ``_acceptance_gate`` with
+        the ``[PASS]/[FAIL]`` evidence report. Sending that back to the coder
+        as criteria makes ``acceptance_gate`` return None, so a retry on a
+        clean tree can never be proven complete. The plan steps hold the
+        contract the planner promised.
+        """
+        criteria: list[str] = []
+        if snapshot.plan is not None:
+            for step in snapshot.plan.plan or []:
+                text = (step.acceptance or "").strip()
+                if text and text not in criteria:
+                    criteria.append(text)
+        if not criteria:
+            text = (snapshot.acceptance or "").strip()
+            if text and not text.startswith(("[PASS]", "[FAIL]")):
+                criteria.append(text)
+        return "\n".join(criteria)
+
     async def _dispatch(self, snapshot: TaskSnapshot, role: Role) -> None:
         timeout_s = self.settings.timeout_for(role)
         route_budget = None
@@ -1861,7 +1882,11 @@ class Orchestrator:
                 "prefer_node": snapshot.prefer_node,
                 "harness": snapshot.harness,
                 "changes": snapshot.changes,
-                "acceptance": snapshot.acceptance,
+                "acceptance": (
+                    self._coder_acceptance(snapshot)
+                    if role is Role.CODER
+                    else snapshot.acceptance
+                ),
                 # 15.4.3: a rotated role model (error-aware retry) wins over
                 # the task-wide override for THIS role only.
                 "model_override": (
