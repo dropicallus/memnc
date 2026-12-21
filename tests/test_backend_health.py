@@ -290,12 +290,23 @@ def test_backend_that_dies_between_poll_and_claim_loses_the_task(
 # -- roster / dispatch -----------------------------------------------------
 
 
-def test_roster_merge_keeps_a_dead_instance_visible_as_unhealthy():
-    alive = NodeInfo(node_id="n1", roles=["planner"], healthy=True)
+def test_roster_merge_lets_a_fresh_healthy_heartbeat_clear_unready():
     dead = NodeInfo(node_id="n1", roles=["planner"], healthy=False, health_error="refused")
-    merged = dead.merge(alive)
-    assert merged.healthy is False
-    assert merged.health_error == "refused"
+    alive = NodeInfo(node_id="n1", roles=["planner"], healthy=True)
+    merged = alive.merge(dead)
+    assert merged.healthy is True
+    assert merged.health_error == ""
+
+
+def test_roster_merge_does_not_latch_unready_from_an_old_entry():
+    for _ in range(3):
+        fresh = NodeInfo(node_id="n1", roles=["coder"], healthy=True)
+        old = NodeInfo(
+            node_id="n1", roles=["coder"], healthy=False, health_error="connection refused"
+        )
+        merged = fresh.merge(old)
+        assert merged.healthy is True
+        assert merged.health_error == ""
 
 
 def test_healthy_default_keeps_old_nodes_dispatchable():
