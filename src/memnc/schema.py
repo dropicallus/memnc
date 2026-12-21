@@ -267,9 +267,13 @@ class NodeInfo(BaseModel):
             # a pause must survive heartbeat refreshes; only resume_node
             # (or the node's own restart) clears it again.
             paused=self.paused or other.paused,
-            # 14.14: one dead instance makes the host unready for dispatch.
-            healthy=self.healthy and other.healthy,
-            health_error=self.health_error or other.health_error,
+            # 14.14: readiness comes from the freshest probe (self is the
+            # incoming heartbeat). Never latch an old healthy=False: a backend
+            # that came back would stay "unready" forever after one blip.
+            # A dead process stops beating, so liveness is the entry's age,
+            # not a stale health flag carried forward by the merge.
+            healthy=self.healthy,
+            health_error=self.health_error,
             updated_at=now_iso(),
         )
 
