@@ -469,13 +469,18 @@ class Orchestrator:
             depth=submission.depth,
             claimable=submission.claimable,
             needs=submission.needs,
+            experiment=submission.experiment,
             prefer_node=submission.prefer_node,
             harness=submission.harness,
             gate=submission.gate,
             changes=submission.changes,
             acceptance=submission.acceptance,
             # worker-driven pipeline for claimable tasks
-            next_role=("planner" if submission.claimable and self.settings.self_pipeline else ""),
+            next_role=(
+                ("experiment" if submission.experiment else "planner")
+                if submission.claimable and self.settings.self_pipeline
+                else ""
+            ),
             # the orchestrator that accepted the submission owns it.
             origin_node=self.settings.node_name,
             state=TaskState.RECEIVED,
@@ -494,7 +499,9 @@ class Orchestrator:
             await self.bus.emit_event(snapshot, "task.claimable", "waiting for claim")
         else:
             await self._select_strategy(snapshot)
-            await self._apply(snapshot, Event("start"))
+            await self._apply(
+                snapshot, Event("start", experiment=snapshot.experiment is not None)
+            )
         await self._maybe_request_model(snapshot)
         return snapshot
 
@@ -576,7 +583,10 @@ class Orchestrator:
                 await self.bus.emit_event(
                     snapshot, "human.retry", f"re-dispatched by {cmd.agent_id}"
                 )
-                await self._apply(snapshot, Event("start"))
+                await self._apply(
+                    snapshot,
+                    Event("start", experiment=snapshot.experiment is not None),
+                )
                 await self._maybe_request_model(snapshot)
                 await message.respond(json.dumps({"ok": True}).encode())
             elif cmd.action == "decide":
@@ -2305,7 +2315,10 @@ class Orchestrator:
                     # attribution is written by bus.try_claim at CAS win.
                     snapshot.record("task.claimed", snapshot.claimed_by)
                     await self.bus.put_snapshot(snapshot)
-                    await self._apply(snapshot, Event("start"))
+                    await self._apply(
+                        snapshot,
+                        Event("start", experiment=snapshot.experiment is not None),
+                    )
             except Exception:  # noqa: BLE001 - one bad claim must not stop the pass
                 log.exception("claim dispatch failed", extra={"task_id": snapshot.task_id})
 
@@ -2357,7 +2370,10 @@ class Orchestrator:
                 and not snapshot.last_action
                 and not (snapshot.claimable and not snapshot.claimed_by)
             ):
-                await self._apply(snapshot, Event("start"))
+                await self._apply(
+                    snapshot,
+                    Event("start", experiment=snapshot.experiment is not None),
+                )
             else:
                 log.info(
                     "recovered in-flight task",

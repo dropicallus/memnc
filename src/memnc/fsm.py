@@ -31,6 +31,7 @@ ROLE_STATE: dict[Role, TaskState] = {
     Role.PLANNER: TaskState.PLANNING,
     Role.CODER: TaskState.CODING,
     Role.CRITIC: TaskState.CRITIQUE,
+    Role.EXPERIMENT: TaskState.EXPERIMENT,
 }
 STATE_ROLE: dict[TaskState, Role] = {state: role for role, state in ROLE_STATE.items()}
 
@@ -52,6 +53,9 @@ class Event:
     # ``exhausted`` stops re-auctioning a failed step and fails the task.
     all_steps_done: bool = False
     exhausted: bool = False
+    # Starting an experiment task goes directly to EXPERIMENT instead of
+    # the planner pipeline.
+    experiment: bool = False
 
 
 @dataclass(frozen=True)
@@ -142,7 +146,51 @@ def _wait_input(event: Event, lim: _Limits) -> Transition | None:
 def _received(event: Event, lim: _Limits) -> Transition | None:
     if event.type != "start":
         return None
+    if event.experiment:
+        return Transition(
+            TaskState.EXPERIMENT, (Action("dispatch", Role.EXPERIMENT),)
+        )
     return Transition(TaskState.PLANNING, (Action("dispatch", Role.PLANNER),))
+
+
+def _experiment(event: Event, lim: _Limits) -> Transition | None:
+    """Experiment path: retry or finish, never REVISE.
+
+    ``gate`` behaves like on the critic: "always" parks success as well,
+    "always"/"fail" park failures. A human rejection escalates directly to
+    FAILED without asking a coder for a revision.
+    """
+    if event.type == "start":
+        return Transition(
+            TaskState.EXPERIMENT, (Action("dispatch", Role.EXPERIMENT),)
+        )
+    if event.type == "human_decision":
+        if event.approved:
+            return Transition(TaskState.DONE, (Action("finish"),))
+        return Transition(
+            TaskState.FAILED,
+            (Action("escalate", reason="rejected at gate"),),
+        )
+    if event.type == "result" and event.ok:
+        if lim.gate == "always":
+            return Transition(
+                TaskState.EXPERIMENT, (Action("park", reason="gate always"),)
+            )
+        return Transition(TaskState.DONE, (Action("finish"),), attempt_reset=True)
+    if event.type in _FAILURE_EVENTS:
+        if lim.gate in ("always", "fail"):
+            return Transition(
+                TaskState.EXPERIMENT,
+                (Action("park", reason="experiment failed"),),
+            )
+        return _retry_or_fail(
+            TaskState.EXPERIMENT,
+            Role.EXPERIMENT,
+            lim.attempt,
+            lim.max_attempts,
+            event.reason,
+        )
+    return None
 
 
 def _planning(event: Event, lim: _Limits) -> Transition | None:
@@ -290,6 +338,7 @@ _HANDLERS: dict[TaskState, Handler] = {
     TaskState.CODING: _coding,
     TaskState.REVISE: _revise,
     TaskState.CRITIQUE: _critique,
+    TaskState.EXPERIMENT: _experiment,
 }
 
 

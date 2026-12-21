@@ -26,6 +26,9 @@ class Role(StrEnum):
     PLANNER = "planner"
     CODER = "coder"
     CRITIC = "critic"
+    # Runs a command in a project path (no worktree, no LLM backend) and
+    # stores a run under runs/<run_id>/.
+    EXPERIMENT = "experiment"
 
 
 class Kind(StrEnum):
@@ -38,6 +41,9 @@ class Kind(StrEnum):
 
 class TaskState(StrEnum):
     RECEIVED = "RECEIVED"
+    # Standalone state of the experiment role: the command runs; the result
+    # is ExperimentOutput. No path back to REVISE.
+    EXPERIMENT = "EXPERIMENT"
     PLANNING = "PLANNING"
     CODING = "CODING"
     CRITIQUE = "CRITIQUE"
@@ -197,6 +203,42 @@ class TaskNeeds(BaseModel):
     vram_gb: float = 0.0  # 0 = no VRAM requirement
     model: str = ""  # exact model name ("" = any)
     roles: list[str] = Field(default_factory=list)  # empty = any role
+    # Runner labels (e.g. gpu:amd, theta); empty = no label requirement.
+    labels: list[str] = Field(default_factory=list)
+
+
+class ExperimentSpec(BaseModel):
+    """What an experiment task executes.
+
+    The task carries the command itself; the worker needs no LLM for it.
+    ``expected_outputs`` are paths relative to the run directory whose
+    existence is checked after the run. ``timeout_s`` 0 = harness default.
+    """
+
+    command: str = ""
+    project: str = ""
+    seed: int | None = None
+    expected_outputs: list[str] = Field(default_factory=list)
+    timeout_s: int = Field(default=0, ge=0)
+
+
+class ExperimentOutput(BaseModel):
+    """Result of an experiment run (result.json in the run directory)."""
+
+    ok: bool
+    exit_code: int | None = None
+    command: str = ""
+    project: str = ""
+    run_id: str = ""
+    seed: int | None = None
+    duration_s: float = 0.0
+    gpu: str = ""
+    metrics: dict[str, float] = Field(default_factory=dict)
+    artifacts: list[str] = Field(default_factory=list)
+    result_path: str = ""
+    stdout_path: str = ""
+    git_commit: str = ""
+    error: str | None = None
 
 
 class NodeInfo(BaseModel):
@@ -206,6 +248,8 @@ class NodeInfo(BaseModel):
     version: str = "dev"
     roles: list[str] = Field(default_factory=list)
     models: list[str] = Field(default_factory=list)
+    # Runner labels (e.g. gpu:amd, theta); matched by TaskNeeds.labels.
+    labels: list[str] = Field(default_factory=list)
     disk_models: list[str] = Field(default_factory=list)  # loadable, not loaded
     vram_gb: float = 0.0
     # live numbers (vram_probe): measured, not configured. vram_free_mb is
@@ -238,6 +282,7 @@ class NodeInfo(BaseModel):
             # (a "dev" entry must not mask a real fingerprint in the merge).
             version=self.version if self.version and self.version != "dev" else other.version,
             roles=sorted(set(self.roles) | set(other.roles)),
+            labels=sorted(set(self.labels) | set(other.labels)),
             models=sorted(set(self.models) | set(other.models)),
             disk_models=sorted(set(self.disk_models) | set(other.disk_models)),
             vram_gb=self.vram_gb or other.vram_gb,
@@ -289,15 +334,28 @@ def satisfies(needs: TaskNeeds | None, node: NodeInfo | None, role: str) -> bool
     no live roster entry for the claiming node means the claim is denied.
     """
     if needs is None:
+        # An experiment worker must prove its role in the roster; a missing
+        # roster entry is fail-closed.
+        if role == Role.EXPERIMENT:
+            return node is not None and Role.EXPERIMENT in node.roles
         return True
     if node is None:
         return False
-    if role != "coder":
+    experiment_task = Role.EXPERIMENT in needs.roles or role == Role.EXPERIMENT
+    if experiment_task and needs.labels and not set(needs.labels) <= set(node.labels):
+        return False
+    if role == Role.EXPERIMENT:
+        if Role.EXPERIMENT not in node.roles:
+            return False
+        if needs.roles and role not in needs.roles:
+            return False
+    elif role != "coder":
         # VRAM/model/role constraints target the executing claim;
         # infrastructure roles (planner/critic) run fixed per-node models and
         # must still be able to claim a coder-constrained task for PLANNING.
-        return True
-    if needs.roles and role not in needs.roles:
+        # Experiment tasks never go through the planner pipeline.
+        return not experiment_task
+    elif needs.roles and role not in needs.roles:
         return False
     if needs.model and needs.model not in node.models:
         return False
@@ -768,6 +826,7 @@ ROLE_OUTPUT: dict[Role, type[BaseModel]] = {
     Role.PLANNER: PlannerOutput,
     Role.CODER: CoderOutput,
     Role.CRITIC: CriticOutput,
+    Role.EXPERIMENT: ExperimentOutput,
 }
 
 
@@ -891,6 +950,9 @@ class TaskSubmission(BaseModel):
     # resource-aware claim: capability constraints a claiming node must
     # satisfy (see satisfies() below). None = unconstrained (legacy tasks).
     needs: TaskNeeds | None = None
+    # Experiment tasks carry their command themselves; set = the task starts
+    # directly in TaskState.EXPERIMENT instead of the planner pipeline.
+    experiment: ExperimentSpec | None = None
     # human approval gate carried over from the submission.
     gate: Literal["always", "fail", "never"] = "never"
     # Weak->strong routing: when set, workers on other nodes nak the command
@@ -1005,6 +1067,10 @@ class TaskSnapshot(BaseModel):
     peer_answers: dict[str, str] = Field(default_factory=dict)
     plan: PlannerOutput | None = None
     code: CoderOutput | None = None
+    # Experiment spec and result; experiment_result is taken from
+    # runs/<run_id>/result.json.
+    experiment: ExperimentSpec | None = None
+    experiment_result: ExperimentOutput | None = None
     # Hammer-level cause of the latest coder run: [{tool, kind, detail,
     # repeats}]. Persisted with the output so the critic hop can SEE why the
     # coder produced no usable files instead of "claimed and absent". This is

@@ -267,7 +267,7 @@ class Settings(BaseSettings):
     # harnesses share one contract (memnc.harnesses.Harness), so weak->strong
     # handoff stays routing policy. A single task may override it via its
     # "harness" field — the choice belongs to the caller, not the image.
-    harness_coder: Literal["discuss", "inproc", "opencode", "pi"] = "inproc"
+    harness_coder: Literal["discuss", "inproc", "opencode", "pi", "research"] = "inproc"
     # Claim/command concurrency per worker process. The serving layer exposes
     # N parallel slots (strata: parallel 4); one task per process cannot fill
     # them, so a node bundle may run N tasks at once — each in its own git
@@ -534,6 +534,8 @@ class Settings(BaseSettings):
             Role.PLANNER: self.model_planner,
             Role.CODER: self.model_coder,
             Role.CRITIC: self.model_critic,
+            # Experiment tasks run without an LLM; the worker needs no model.
+            Role.EXPERIMENT: "",
         }[role]
 
     def timeout_for(self, role: Role) -> int:
@@ -541,6 +543,7 @@ class Settings(BaseSettings):
             Role.PLANNER: self.planner_timeout_s,
             Role.CODER: self.coder_timeout_s,
             Role.CRITIC: self.critic_timeout_s,
+            Role.EXPERIMENT: self.coder_timeout_s,
         }[role]
 
     def models(self) -> dict[Role, str]:
