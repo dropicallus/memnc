@@ -689,7 +689,11 @@ class WorktreeTask:
         self.branch: str | None = None
         self.base: str | None = None
         # Deterministic per task: every step of a task writes to this branch.
-        self.branch_name = f"mem-{task_id[:8]}" if task_id else None
+        # The full id, not a prefix: task ids start with a millisecond
+        # timestamp, so the first 8 chars collide for tasks spawned in the
+        # same few seconds (fanout subtasks do) and made them share a branch
+        # and therefore one worktree.
+        self.branch_name = f"mem-{task_id}" if task_id else None
 
     async def open(self) -> tuple[Path, str]:
         if self.worktree is not None:

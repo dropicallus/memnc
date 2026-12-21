@@ -178,7 +178,7 @@ async def test_task_reuses_one_branch_across_steps(repo):
     task_id = "1a26b07b77c9aa8c2bb"
     first = WorktreeTask(repo, task_id=task_id)
     wt1, branch1 = await first.open()
-    assert branch1 == "mem-1a26b07b"
+    assert branch1 == f"mem-{task_id}"
     (wt1 / "one.txt").write_text("step one\n")
     commit1 = await first.commit("step one")
     await first.close()
@@ -197,6 +197,25 @@ async def test_task_reuses_one_branch_across_steps(repo):
     # The branch outlives the sandbox; the shared checkout never moved.
     assert git(repo, "branch", "--list", branch1).stdout.strip()
     assert git(repo, "log", "-1", "--format=%s", "main").stdout.strip() == "base"
+
+
+@pytest.mark.asyncio
+async def test_tasks_with_same_id_prefix_get_separate_worktrees(repo):
+    """Fanout tasks share the timestamp prefix; they must not share a tree."""
+    a = WorktreeTask(repo, task_id="1a29a60c111111111111")
+    b = WorktreeTask(repo, task_id="1a29a60c222222222222")
+    wt_a, branch_a = await a.open()
+    wt_b, branch_b = await b.open()
+    try:
+        assert branch_a != branch_b
+        assert wt_a != wt_b
+        (wt_a / "a.py").write_text("a = 1\n")
+        (wt_b / "b.py").write_text("b = 1\n")
+        assert not (wt_a / "b.py").exists()
+        assert not (wt_b / "a.py").exists()
+    finally:
+        await a.close(discard=True)
+        await b.close(discard=True)
 
 
 @pytest.mark.asyncio
