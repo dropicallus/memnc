@@ -12,6 +12,13 @@ deterministic merge that enforces both ACE guards. Producers (bench runs
 now, observation deposits later) append bullets; nothing here calls an
 LLM. (The sibling module memnc.experience is the 14.13 step 4 ranked
 attention over observation deposits — read-only ranking, not storage.)
+
+Concurrency (PR #47): every write path holds a per-host
+advisory lock (fcntl.flock) on a sibling ``<store>.lock`` file across the
+whole load-modify-save cycle, so two processes on the same host cannot
+interleave updates and lose one. The lock is advisory and per-host only:
+it excludes other processes on this machine's filesystem, not across hosts.
+Use :meth:`ExperienceStore.update` for the canonical locked cycle.
 """
 
 from __future__ import annotations
@@ -19,7 +26,8 @@ from __future__ import annotations
 import fcntl
 import json
 import re
-from collections.abc import Iterator
+import threading
+from collections.abc import Callable, Iterator
 from contextlib import contextmanager
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -86,12 +94,19 @@ class ExperienceStore:
         return self
 
     def save(self) -> None:
+        """Persist bullets atomically, under the per-host advisory lock.
+
+        The lock is re-entrant, so callers that already hold it (e.g.
+        update() or an outer exclusive() block) do not deadlock. The write
+        itself stays atomic via atomic_write (temp file + rename).
+        """
         if not self.path:
             raise ValueError("store has no backing file")
-        atomic_write(
-            self.path,
-            json.dumps([b.to_dict() for b in self.bullets], indent=2) + "\n",
-        )
+        with self._hold():
+            atomic_write(
+                self.path,
+                json.dumps([b.to_dict() for b in self.bullets], indent=2) + "\n",
+            )
 
     # -- reads -------------------------------------------------------------
 
@@ -100,8 +115,36 @@ class ExperienceStore:
 
     # -- writes ------------------------------------------------------------
 
+    @contextmanager
+    def _hold(self) -> Iterator[None]:
+        """Hold this store's per-host advisory lock (re-entrant per thread)."""
+        if not self.path:
+            raise ValueError("store has no backing file")
+        with exclusive(self.path):
+            yield
+
+    def update(self, mutator: Callable[[ExperienceStore], object]) -> None:
+        """One locked load-modify-save cycle on the backing file.
+
+        Acquire the per-host advisory lock -> self.load() -> mutator(self)
+        -> self.save() -> release. The mutator receives the store after a
+        fresh load, so concurrent writers on this host serialise and no
+        update is lost. Mutators that raise leave the file untouched (save
+        never ran).
+        """
+        if not self.path:
+            raise ValueError("store has no backing file")
+        with self._hold():
+            self.load()
+            mutator(self)
+            self.save()
+
     def append(self, topic: str, text: str, source: str = "") -> Bullet:
-        """Append one bullet; ids continue the topic's sequence."""
+        """Append one bullet; ids continue the topic's sequence.
+
+        Pure in-memory mutation: persist via save() (locked) or inside
+        update() (locked load-modify-save cycle).
+        """
         seq = sum(1 for b in self.bullets if b.topic == topic) + 1
         bullet = Bullet(id=f"{topic}-{seq}", topic=topic, text=text, source=source)
         self.bullets.append(bullet)
@@ -270,23 +313,53 @@ def record_bench_run(jsonl_path: str | Path, store: ExperienceStore) -> dict[str
     return reports
 
 
+_lock_depths = threading.local()
+
+
 @contextmanager
 def exclusive(path: str | Path) -> Iterator[None]:
     """Hold an advisory lock across one load-modify-save cycle on ``path``.
 
     The worker, the orchestrator and the dreaming job all write the same store.
     Without the lock two cycles interleave and one update is lost. The lock is
-    advisory and per host: it protects the store on one machine's filesystem.
+    advisory and per host (PR #47): fcntl.flock on a sibling
+    ``<store>.lock`` file excludes other processes on this machine's
+    filesystem only — it is not a cross-host lock. The lock file is left on
+    disk after release (no unlink) to avoid unlink races between holders.
+
+    Re-entrant within one thread: nested ``exclusive()`` calls for the same
+    lock file only bump a depth counter. Callers such as the dreaming job hold
+    this lock around a load-merge-save cycle where ``save()`` acquires it
+    again; flock() on a second descriptor would otherwise self-deadlock.
+    Another thread or process still blocks until the outermost holder releases.
     """
     path = Path(path)
-    lock_path = path.with_name(path.name + ".lock")
-    lock_path.parent.mkdir(parents=True, exist_ok=True)
-    with open(lock_path, "a", encoding="utf-8") as handle:
-        fcntl.flock(handle.fileno(), fcntl.LOCK_EX)
+    lock_path = path.with_name(path.name + ".lock").resolve()
+    depths = getattr(_lock_depths, "by_path", None)
+    if depths is None:
+        depths = {}
+        _lock_depths.by_path = depths
+    key = str(lock_path)
+    if depths.get(key, 0) > 0:
+        depths[key] += 1
         try:
             yield
         finally:
+            depths[key] -= 1
+        return
+    lock_path.parent.mkdir(parents=True, exist_ok=True)
+    with open(lock_path, "a", encoding="utf-8") as handle:
+        fcntl.flock(handle.fileno(), fcntl.LOCK_EX)
+        depths[key] = 1
+        try:
+            yield
+        finally:
+            depths[key] = 0
             fcntl.flock(handle.fileno(), fcntl.LOCK_UN)
+
+
+# Alias for the module-level locking helper; same per-host advisory flock.
+locked = exclusive
 
 
 def record_observation_locked(path: str | Path, observation: TaskObservation) -> bool:

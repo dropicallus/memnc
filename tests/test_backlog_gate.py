@@ -26,9 +26,10 @@ def test_open_row_is_not_gated():
     assert cli._roadmap_claim_block("some title [T1.1] here", text) is None
 
 
-def test_in_progress_row_is_not_gated():
-    text = _roadmap("| T1.1 | Build thing | 🟡 | |\n")
-    assert cli._roadmap_claim_block("some title [T1.1] here", text) is None
+def test_in_progress_row_is_gated():
+    text = _roadmap("| T1.1 | Build thing | 🟡 | feeder owns the row |\n")
+    reason = cli._roadmap_claim_block("some title [T1.1] here", text)
+    assert reason == "roadmap WORKING"
 
 
 def test_deferred_row_blocks_with_reason():

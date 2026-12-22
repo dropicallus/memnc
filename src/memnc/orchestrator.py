@@ -111,6 +111,75 @@ def now_iso_age_s(ts: str, now: float) -> float:
         return 0.0
 
 
+def _step_writes(step: PlanStep) -> set[str]:
+    """Files a plan step declares it writes (normalised, read-only steps skip)."""
+    if step.changes is False:
+        return set()
+    out: set[str] = set()
+    for raw in step.files or []:
+        name = str(raw).strip().replace("\\", "/")
+        while name.startswith("./"):
+            name = name[2:]
+        if name:
+            out.add(name)
+    return out
+
+
+def steps_ordered(ids: set[str], steps: list[PlanStep]) -> list[str]:
+    """Deterministic order: plan position first, unknown ids last."""
+    pos = {s.id: i for i, s in enumerate(steps)}
+    return sorted(ids, key=lambda sid: (pos.get(sid, len(steps)), sid))
+
+
+def order_overlapping_steps(steps: list[PlanStep]) -> list[tuple[str, str]]:
+    """Serialise plan steps that write the same file (returns the new edges).
+
+    Worktree isolation gives every subtask its own branch off the shared
+    checkout, so two subtasks that touch the same file merge over each other:
+    the later merge wins and the earlier change silently disappears. The
+    planner's ``files`` field already names what a step writes, which makes the
+    overlap machine-checkable, so two steps that write the same file without an
+    ordering between them get an edge from the earlier plan position to the
+    later one. Only ordering is ever added, never removed; a step that already
+    precedes the other indirectly keeps its plan as is.
+    """
+    steps_by_id = {s.id: s for s in steps}
+    deps = {s.id: set(s.depends_on) for s in steps}
+    writer: dict[str, str] = {}
+    added: list[tuple[str, str]] = []
+
+    def reachable(start: str) -> set[str]:
+        seen: set[str] = set()
+        stack = [start]
+        while stack:
+            cur = stack.pop()
+            for dep in deps.get(cur, ()):  # upstream (earlier) steps
+                if dep not in seen and dep in steps_by_id:
+                    seen.add(dep)
+                    stack.append(dep)
+        return seen
+
+    for step in steps:
+        writes = _step_writes(step)
+        upstream = reachable(step.id)
+        for name in sorted(writes):
+            prev = writer.get(name)
+            if prev is None or prev == step.id:
+                continue
+            if prev in upstream:  # already ordered, nothing to add
+                continue
+            deps[step.id].add(prev)
+            upstream.add(prev)
+            added.append((prev, step.id))
+        for name in writes:
+            writer[name] = step.id
+    for step in steps:
+        ordered = [d for d in steps_ordered(deps[step.id], steps)]
+        if ordered != list(step.depends_on):
+            step.depends_on = ordered
+    return added
+
+
 # live router cadence + subject for published rankings.
 ROUTER_INTERVAL = 10.0
 ROUTER_SUBJECT = "mesh.router.scores"
@@ -1949,6 +2018,18 @@ class Orchestrator:
         """
         assert self.bus.nc is not None
         assert snapshot.plan is not None  # caller guarantees this
+        # Two steps that write the same file must not run in the same wave:
+        # each subtask merges its own worktree branch, so the later merge
+        # would silently drop the earlier change. The planner already names
+        # the files per step, so the overlap is ordered here instead of lost.
+        added = order_overlapping_steps(snapshot.plan.plan)
+        if added:
+            ordered = ", ".join(f"{a}->{b}" for a, b in added)
+            snapshot.record("task.fanout_order", f"serialised overlapping writes: {ordered}")
+            log.info(
+                "fanout ordered overlapping steps",
+                extra={"task_id": snapshot.task_id, "edges": ordered},
+            )
         if not await self._plan_is_valid_dag(snapshot, snapshot.plan.plan):
             return  # parent already failed by _plan_is_valid_dag
         await self._fanout_emit_ready(snapshot)
@@ -2235,6 +2316,7 @@ class Orchestrator:
                 ("fanout aggregation", self._check_fanouts),
                 ("claim dispatch", self._dispatch_claimed),
                 ("clarify sweep", self._sweep_clarify),
+                ("workflow_state prune", self._sweep_workflow_state),
                 ("dependency release", self._release_dependents),
             ):
                 try:
@@ -2598,6 +2680,15 @@ class Orchestrator:
                 await clarify.finish(self.bus, snapshot, apply=None)
             except Exception:  # noqa: BLE001 - one round must not stop the sweep
                 log.exception("clarify sweep failed", extra={"task_id": listed.task_id})
+
+    async def _sweep_workflow_state(self) -> None:
+        """Prune workflow_state (background) keys of terminal-state tasks.
+
+        Retention bound: the orchestrator's
+        maintenance sweep calls Bus.prune_workflow_state so the KV bucket
+        cannot grow unbounded. A failure here must not stop the other sweeps.
+        """
+        await self.bus.prune_workflow_state()
 
     async def _recover(self) -> None:
         for snapshot in await self.bus.list_tasks():

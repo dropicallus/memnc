@@ -105,9 +105,15 @@ def test_env_file_may_carry_keys_the_model_does_not_own(tmp_path) -> None:
 
 
 def test_secrets_are_masked_in_repr_and_unwrapped_on_purpose() -> None:
-    settings = Settings(nats_token="nats-secret-value", telegram_bot_token="bot-secret-value")
-    assert "nats-secret-value" not in repr(settings)
+    settings = Settings(telegram_bot_token="bot-secret-value")
     assert "bot-secret-value" not in repr(settings)
-    assert secret_text(settings.nats_token) == "nats-secret-value"
-    assert secret_text(Settings(nats_token="").nats_token) is None
+    assert secret_text(settings.telegram_bot_token) == "bot-secret-value"
     assert secret_text(None) is None
+
+
+def test_removed_shared_nats_token_is_rejected_loudly(monkeypatch) -> None:
+    with pytest.raises(RuntimeError, match="shared NATS token"):
+        Settings(nats_token="nats-secret-value")
+    monkeypatch.setenv("NATS_TOKEN", "from-env")
+    with pytest.raises(RuntimeError, match="NATS_TOKEN is set"):
+        Settings()

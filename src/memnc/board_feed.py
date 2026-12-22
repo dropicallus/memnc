@@ -23,6 +23,7 @@ from __future__ import annotations
 
 import json
 import logging
+import re
 import time
 from collections.abc import Awaitable, Callable, Mapping
 from dataclasses import dataclass, field
@@ -40,6 +41,9 @@ WORKING = "WORKING"
 DEFAULT_CAPACITY = 1
 DEFAULT_MAX_ATTEMPTS = 3
 EVIDENCE_CHARS = 1200
+AFTER_TOKEN = "after:"
+_ID_CHARS = frozenset("abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789.-")
+COMPLETED = "COMPLETED"
 
 
 class BoardSource(Protocol):
@@ -85,6 +89,7 @@ class TickResult:
     completed: list[str] = field(default_factory=list)
     requeued: list[str] = field(default_factory=list)
     deferred: list[str] = field(default_factory=list)
+    blocked: list[str] = field(default_factory=list)
     running: list[dict] = field(default_factory=list)
     errors: list[str] = field(default_factory=list)
 
@@ -94,6 +99,7 @@ class TickResult:
             "completed": self.completed,
             "requeued": self.requeued,
             "deferred": self.deferred,
+            "blocked": self.blocked,
             "running": self.running,
             "errors": self.errors,
         }
@@ -123,6 +129,88 @@ def open_tasks(rows: list[dict]) -> list[BoardTask]:
     """Open board tasks in dispatch order: priority first, then board order."""
     tasks = [task for task in board_tasks(rows) if task.state == OPEN_STATE]
     return sorted(tasks, key=lambda task: PRIORITY_ORDER.get(task.priority, 99))
+
+
+def has_acceptance_evidence(acceptance: str | None) -> bool:
+    """True only when the acceptance text records a pass and no failure."""
+    text = acceptance or ""
+    return "[PASS]" in text and "[FAIL]" not in text
+
+
+def dependency_claim_block(text: str, task_id: str, rows: list[dict] | None = None) -> str | None:
+    """The dependency gate both dispatchers run: honour the ``after:`` token.
+
+    A row's evidence may carry one strict token — ``after:T3.12,T6.9``: a
+    comma-separated list of roadmap ids, case-sensitive, no spaces. The row
+    may only be dispatched once every referenced id is COMPLETED. Returns
+    ``blocked:<first-open-id>`` (first reference not COMPLETED, in token
+    order), ``blocked:parse`` when the token is malformed (empty id list,
+    whitespace, trailing comma, non-id characters — fail closed), or None
+    when there is no token or all references are COMPLETED. ``rows`` are the
+    board rows the references resolve against; unknown ids count as open.
+    """
+    start = text.find(AFTER_TOKEN)
+    if start < 0:
+        return None
+    pos = start + len(AFTER_TOKEN)
+    ids: list[str] = []
+    current = ""
+    while pos < len(text):
+        ch = text[pos]
+        if ch in _ID_CHARS:
+            current += ch
+        elif ch == ",":
+            if not current:
+                return "blocked:parse"  # leading or doubled comma
+            ids.append(current)
+            current = ""
+        else:
+            break  # token ends here: whitespace, end of cell or other text
+        pos += 1
+    if current:
+        ids.append(current)
+    trailing_comma = pos > start + len(AFTER_TOKEN) and text[pos - 1] == ","
+    if not ids or trailing_comma:
+        return "blocked:parse"  # empty id list or trailing comma
+    by_id = {task.id: task for task in board_tasks(rows or [])}
+    for ref in ids:
+        task = by_id.get(ref)
+        if task is None or task.state != COMPLETED:
+            return f"blocked:{ref}"
+    return None
+
+
+_TASK_MARKER = re.compile(r"\[(T[\d.]+)\]")
+
+
+def claim_block(title: str, roadmap_text: str) -> str | None:
+    """Return a reason when title's roadmap row is no longer actionable.
+
+    Backlog entries copied from the roadmap carry a ``[T<id>]`` marker in their
+    title (``RoadmapTask.marker``). The roadmap-sync importer is add-only: a row
+    that flips from ``☐`` to ``⏸`` (DEFERRED) or ``✅``/``🗑`` stays in the
+    entries stay ``planned`` forever, and the driver would keep submitting it.
+    ``WORKING`` rows are blocked as well: the board feeder owns them, so a
+    backlog claim must not spawn a second dispatcher. This is the deterministic
+    gate at the claim boundary — the host still has the ROADMAP document and
+    the backlog store here, so no spawn of subtasks against work the roadmap no
+    longer wants. Returns None to let the claim through; a reason string blocks
+    it.
+    """
+    match = _TASK_MARKER.search(title)
+    if not match:
+        return None
+    from .board import get_task
+
+    try:
+        task = get_task(roadmap_text, match.group(1))
+    except KeyError:
+        # Not in Part I anymore: treat as gone, do not block on it.
+        return None
+    state = task["state"]
+    if state == "SUBMITTED":
+        return None
+    return f"roadmap {state}"
 
 
 def task_text(task: BoardTask) -> str:
@@ -244,9 +332,19 @@ class BoardFeeder:
                 continue
             if snapshot.state == TaskState.DONE:
                 in_flight.pop(board_id, None)
-                attempts.pop(board_id, None)
-                await self._set_state(board_id, "COMPLETED", result)
-                result.completed.append(board_id)
+                if has_acceptance_evidence(snapshot.acceptance):
+                    attempts.pop(board_id, None)
+                    await self._set_state(board_id, "COMPLETED", result)
+                    result.completed.append(board_id)
+                else:
+                    # DONE without recorded acceptance evidence: requeue it.
+                    log.info(
+                        "board %s is DONE without acceptance evidence (no-acceptance)",
+                        board_id,
+                    )
+                    await self._requeue(
+                        board_id, result, attempts, reason="no-acceptance"
+                    )
             elif snapshot.state in TERMINAL_STATES:
                 in_flight.pop(board_id, None)
                 reason = f"mesh task {snapshot.state.value.lower()}"
@@ -269,6 +367,10 @@ class BoardFeeder:
                     continue
                 if int(attempts.get(task.id, 0)) >= self.max_attempts:
                     result.deferred.append(task.id)
+                    continue
+                reason = dependency_claim_block(task.evidence, task.id, rows)
+                if reason is not None:
+                    result.blocked.append(reason)
                     continue
                 await self._start(task, in_flight, state, result)
                 free -= 1

@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import os
 import shlex
 import socket
 from functools import lru_cache
@@ -85,7 +86,9 @@ class Settings(BaseSettings):
     # is compared against them at claim time; nothing routes to this node.
     node_labels: str = ""
     nats_url: str = "nats://127.0.0.1:4222"
-    nats_token: SecretStr | None = None
+    # The shared NATS_TOKEN is gone. Transport identity is the
+    # per-node NKey seed (nats_nkeys_seed); a legacy NATS_TOKEN env var is
+    # rejected loudly by _reject_legacy_shared_token below, never ignored.
     # Topology (framework, not any specific host setup): nats_url accepts a
     # comma-separated seed list ("nats://a:4222,nats://b:4222") — the
     # client round-robins/reconnects across it. kv_replicas follows the
@@ -194,11 +197,37 @@ class Settings(BaseSettings):
     # "node-b-*"). Empty = no auto-grant; manual `meshctl grant` only.
     grant_nodes: str = ""
 
+    @model_validator(mode="before")
+    @classmethod
+    def _reject_legacy_shared_token(cls, data):
+        """Fail loudly on the removed shared NATS_TOKEN.
+
+        An existing deployment that still exports NATS_TOKEN (or leaves it in
+        .env) must not silently start without transport auth: raise with
+        migration instructions instead of falling back to anything.
+        """
+        if os.environ.get("NATS_TOKEN"):
+            raise RuntimeError(
+                "NATS_TOKEN is set but the shared NATS token was removed. "
+                "Migrate to NKey mode: set NATS_CONF "
+                "(server config, e.g. secrets/nats.conf from "
+                "scripts/gen_nkeys.py) and per-node NATS_NKEYS_SEED, then "
+                "unset NATS_TOKEN."
+            )
+        if isinstance(data, dict):
+            for key in data:
+                if str(key).lower() == "nats_token":
+                    raise RuntimeError(
+                        "Settings(nats_token=...) was removed with the shared "
+                        "NATS token; use NATS_CONF + "
+                        "NATS_NKEYS_SEED (NKey mode) instead."
+                    )
+        return data
+
     @field_validator(
         "inference_fallback_provider",
         "inference_fallback_api_key",
         "inference_api_key",
-        "nats_token",
         "nats_name",
         mode="before",
     )

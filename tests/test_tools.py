@@ -164,3 +164,92 @@ def test_run_status_reads_log_inside_workspace(tmp_path):
     (tmp_path / "run.log").write_text("a\nb\n")
     result = run_status("memnc-no-such-process-xyz", log="run.log", root=tmp_path)
     assert result["log_tail"] == ["a", "b"]
+
+
+def test_list_dir_caps_output_as_valid_json(tmp_path):
+    """T2.8: a big listing must stay valid JSON with count/truncated and
+    never exceed the transcript cap."""
+    from memnc.agent import MAX_TOOL_OUTPUT_CHARS
+
+    bulk = tmp_path / "bulk"
+    bulk.mkdir()
+    for i in range(400):
+        (bulk / f"entry_with_a_long_name_{i}.txt").write_text("x")
+    payload = list_dir(tmp_path, "bulk")
+    assert len(payload) <= MAX_TOOL_OUTPUT_CHARS
+    result = json.loads(payload)
+    assert result["count"] == 400
+    assert result["truncated"] is True
+    assert len(result["files"]) < 400
+
+
+def test_search_text_caps_output_as_valid_json(tmp_path):
+    from memnc.agent import MAX_TOOL_OUTPUT_CHARS
+
+    for i in range(200):
+        (tmp_path / f"f{i}.py").write_text(f"NEEDLE = {i}\n")
+    payload = search_text(tmp_path, "NEEDLE", max_results=200)
+    assert len(payload) <= MAX_TOOL_OUTPUT_CHARS
+    result = json.loads(payload)
+    assert result["count"] == 200
+    assert result["truncated"] is True
+
+
+def test_read_file_pages_with_offset_and_limit(tmp_path):
+    (tmp_path / "big.txt").write_text("abcdefghij" * 20)
+    page1 = json.loads(read_file(tmp_path, "big.txt", limit=30))
+    page2 = json.loads(read_file(tmp_path, "big.txt", offset=30, limit=30))
+    assert page1["truncated"] is True
+    assert page1["next_offset"] == 30
+    assert page2["offset"] == 30
+    assert page1["content"] + page2["content"] == ("abcdefghij" * 20)[:60]
+    # Default behavior unchanged when offset/limit are omitted.
+    full = json.loads(read_file(tmp_path, "big.txt"))
+    assert full["content"] == "abcdefghij" * 20
+    assert full["truncated"] is False
+
+
+def test_list_dir_cap_stays_parseable(tmp_path):
+    """Roadmap E2: a listing that hits the transcript cap must stay parseable
+    JSON, report the full entry count, flag truncation, and never exceed the
+    cap itself."""
+    from memnc.agent import MAX_TOOL_OUTPUT_CHARS
+
+    bulk = tmp_path / "four_hundred"
+    bulk.mkdir()
+    for i in range(400):
+        (bulk / f"payload_item_{i:04d}.txt").write_text("x")
+    payload = list_dir(tmp_path, "four_hundred")
+    assert len(payload) <= MAX_TOOL_OUTPUT_CHARS
+    result = json.loads(payload)
+    assert result["count"] == 400
+    assert result["truncated"] is True
+    assert len(json.dumps(result)) <= MAX_TOOL_OUTPUT_CHARS
+
+
+def test_read_file_offset_limit_pages(tmp_path):
+    """Roadmap E2: paging with offset/limit must cover the whole file so that
+    concatenating the pages reproduces the original content."""
+    lines = [f"line {i}: " + "z" * 50 for i in range(60)]
+    original = "\n".join(lines) + "\n"
+    (tmp_path / "paged.txt").write_text(original)
+    pages = []
+    offset = 0
+    limit = 256
+    while True:
+        page = json.loads(read_file(tmp_path, "paged.txt", offset=offset, limit=limit))
+        assert page["ok"] is True
+        assert page["offset"] == offset
+        pages.append(page["content"])
+        if not page["truncated"]:
+            break
+        offset = page["next_offset"]
+    assert "".join(pages) == original
+
+
+def test_truncation_mark_mentions_offset():
+    """Roadmap E2: the transcript truncation mark must tell the model how to
+    page (offset=), not just that something was cut."""
+    from memnc.agent import TRUNCATION_MARK
+
+    assert "offset=" in TRUNCATION_MARK

@@ -147,3 +147,86 @@ def test_exclusive_creates_a_lock_file_beside_the_store(tmp_path):
     target = tmp_path / "store.json"
     with exclusive(target):
         assert (tmp_path / "store.json.lock").exists()
+
+
+def test_update_runs_load_modify_save_under_the_lock(tmp_path):
+    path = tmp_path / "store.json"
+    store = ExperienceStore(path)
+    store.append("t", "seed bullet", source="bench")
+    store.save()
+
+    def mutate(s: ExperienceStore) -> None:
+        s.append("t", "bullet added by update", source="bench")
+
+    store.update(mutate)
+
+    reloaded = ExperienceStore(path).load()
+    assert [b.text for b in reloaded.topic("t")] == [
+        "seed bullet",
+        "bullet added by update",
+    ]
+    # update() reloaded before mutating: ids continue the on-disk sequence.
+    assert [b.id for b in reloaded.topic("t")] == ["t-1", "t-2"]
+
+
+def test_update_creates_the_sibling_lock_file(tmp_path):
+    path = tmp_path / "store.json"
+    store = ExperienceStore(path)
+    store.update(lambda s: s.append("t", "locked write"))
+    assert (tmp_path / "store.json.lock").exists()
+    # save() alone also routes through the lock.
+    store2 = ExperienceStore(path)
+    store2.save()
+    assert (tmp_path / "store.json.lock").exists()
+
+
+def test_update_keeps_merge_semantics_unchanged(tmp_path):
+    path = tmp_path / "store.json"
+    seed = ExperienceStore(path)
+    seed.append("t", "Hard tier separates the two arms under load")
+    seed.save()
+
+    seen: dict[str, object] = {}
+
+    def mutate(s: ExperienceStore) -> None:
+        seen["report"] = s.merge(
+            "t", ["Hard tier separates the two arms under load consistently"]
+        )
+
+    store = ExperienceStore(path)
+    store.update(mutate)
+    report = seen["report"]
+    assert report.added == ["Hard tier separates the two arms under load consistently"]
+    texts = [b.text for b in ExperienceStore(path).load().topic("t")]
+    assert texts == ["Hard tier separates the two arms under load consistently"]
+
+
+def test_two_sequential_updates_serialize_on_the_same_path(tmp_path):
+    path = tmp_path / "store.json"
+    first = ExperienceStore(path)
+    first.update(lambda s: s.append("t", "first writer bullet"))
+    second = ExperienceStore(path)
+    second.update(lambda s: s.append("t", "second writer bullet"))
+    texts = [b.text for b in ExperienceStore(path).load().topic("t")]
+    assert texts == ["first writer bullet", "second writer bullet"]
+
+
+def test_nested_hold_is_reentrant_and_does_not_deadlock(tmp_path):
+    path = tmp_path / "store.json"
+    store = ExperienceStore(path)
+    with store._hold():
+        store.append("t", "nested bullet")
+        store.save()  # save() re-acquires the same lock: must not deadlock.
+    assert [b.text for b in ExperienceStore(path).load().topic("t")] == [
+        "nested bullet"
+    ]
+
+
+def test_update_without_path_raises(tmp_path):
+    store = ExperienceStore()
+    try:
+        store.update(lambda s: None)
+    except ValueError:
+        pass
+    else:
+        raise AssertionError("update() on a pathless store must raise")

@@ -25,17 +25,13 @@ def test_launcher_exists_and_executable() -> None:
 def test_launcher_never_sources_env() -> None:
     text = SCRIPT.read_text()
     assert "\nsource " not in text and "\n. " not in text.replace("\n. \"", "\nX")
-    assert "awk -F= -v k=NATS_TOKEN" in text, "token must be extracted, not sourced"
+    assert "export NATS_TOKEN" not in text, "shared token must not be exported"
 
 
-def test_launcher_never_exports_empty_token() -> None:
+def test_launcher_drops_retired_shared_token() -> None:
     text = SCRIPT.read_text()
-    assert 'if [ -n "$nats_token" ]; then' in text
-    # The guarded export must be inside the if-block, not a `[ -n ] && export`
-    # chain (returns 1 under set -e when empty).
-    assert "[ -n" not in text.split("exec ")[0].replace(
-        'if [ -n "$nats_token" ]; then', ""
-    )
+    assert "unset NATS_TOKEN" in text, "a leftover shared token aborts Settings"
+    assert "nats_token=" not in text, "the retired token must not be read"
 
 
 def test_launcher_defaults_to_loopback_url() -> None:

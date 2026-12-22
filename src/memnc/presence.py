@@ -8,6 +8,9 @@ own — the same TTL-as-presence design the registry KV bucket uses in
 and no live server is required. The roster KV bucket stays as the cache
 layer: every registration is mirrored into it (best effort), and queries
 fall back to cached records when the in-memory view has gone cold.
+
+All ``$SRV`` probing is delegated to :mod:`memnc.nats_services`, the single
+entry point for presence and discovery over the NATS micro-service API.
 """
 
 from __future__ import annotations
@@ -19,10 +22,13 @@ from collections.abc import Callable
 from dataclasses import dataclass, field
 from typing import Any
 
+from . import nats_services
+from .nats_services import probe_subject
+
 log = logging.getLogger(__name__)
 
-#: NATS micro-service API subject prefix (service endpoints live under it).
-SRV_PREFIX = "$SRV"
+#: NATS micro-service API subject prefix (re-exported from nats_services).
+SRV_PREFIX = nats_services.SRV_PREFIX
 
 #: Prefix for per-node presence keys in the roster KV cache layer.
 CACHE_KEY_PREFIX = "presence."
@@ -100,6 +106,12 @@ class PresenceService:
     async def register(self, node_id: str, capabilities: list[str]) -> PresenceEntry:
         return await self.register_presence(node_id, capabilities)
 
+    async def probe_peer(
+        self, node_id: str, endpoint: str = "presence", timeout: float = 5.0
+    ) -> bytes | None:
+        """Probe a peer's $SRV endpoint via nats_services (request/response)."""
+        return await probe_subject(self._nc, self.subject(node_id, endpoint), timeout=timeout)
+
     async def refresh(self, node_id: str) -> PresenceEntry | None:
         """Extend an existing record; None if the node is unknown."""
         entry = self._entries.get(node_id)
@@ -137,7 +149,10 @@ class PresenceService:
         if self._kv is None:
             return
         try:
-            await self._kv.store(f"{CACHE_KEY_PREFIX}{entry.node_id}", entry.to_json().encode())
+            put = getattr(self._kv, "put", None)
+            if put is None:
+                put = self._kv.store
+            await put(f"{CACHE_KEY_PREFIX}{entry.node_id}", entry.to_json().encode())
         except Exception as exc:  # cache miss must never break presence
             log.debug("presence cache store failed for %s: %s", entry.node_id, exc)
 

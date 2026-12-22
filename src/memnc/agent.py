@@ -58,7 +58,34 @@ CHARS_PER_TOKEN = 3.2
 # 60 KB file alone would blow a 16k context.
 MAX_TOOL_OUTPUT_CHARS = 6000
 
-TRUNCATION_MARK = "\n\n[... truncated {dropped} chars to fit the context window; narrow the call instead (search_text, offset/limit) ...]"
+# The mark must stay actionable: when the truncated payload is a tool result
+# the model can page (a ``read_file`` result carries ``path``/``next_offset``),
+# name the exact next call, e.g. "use read_file(path, offset=N) to page the
+# rest", instead of generic "narrow the call" advice.
+TRUNCATION_MARK = (
+    "\n\n[... truncated {dropped} chars to fit the context window; "
+    "use offset= to page through the file; {hint} ...]"
+)
+TRUNCATION_GENERIC_HINT = "narrow the call instead (search_text, offset=)"
+
+
+def _truncation_hint(text: str) -> str:
+    """Concrete continuation advice for a tool result, else generic advice."""
+    try:
+        data = json.loads(text)
+    except (ValueError, TypeError):
+        return TRUNCATION_GENERIC_HINT
+    if (
+        isinstance(data, dict)
+        and data.get("ok")
+        and isinstance(data.get("path"), str)
+        and data.get("next_offset") is not None
+    ):
+        return (
+            f"use read_file({data['path']}, offset={data['next_offset']}) "
+            "to page the rest"
+        )
+    return TRUNCATION_GENERIC_HINT
 
 
 def approx_tokens(text: str) -> int:
@@ -107,7 +134,13 @@ def _truncate(text: str, limit: int) -> str:
     dropped = len(text) - limit
     head = int(limit * 0.7)
     tail = limit - head
-    return text[:head] + TRUNCATION_MARK.format(dropped=dropped) + (text[-tail:] if tail > 0 else "")
+    return (
+        text[:head]
+        + TRUNCATION_MARK.format(
+            dropped=dropped, hint=_truncation_hint(text)
+        )
+        + (text[-tail:] if tail > 0 else "")
+    )
 
 
 def fit_messages(

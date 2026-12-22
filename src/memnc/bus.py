@@ -7,6 +7,7 @@ import json
 import logging
 import os
 import time
+from typing import Any
 
 import nats
 from nats.aio.client import Client as NATSClient
@@ -115,6 +116,68 @@ def _profile_from_json(raw: bytes) -> Profile:
         successes=float(body.get("successes", 0.0)),
         updated_at=float(body.get("updated_at", 0.0)),
     )
+
+
+class SnapshotConflict(Exception):
+    """Raised when a snapshot compare-and-swap write hits a stale revision.
+
+    Carries the current stored snapshot (``current``, None when the key is
+    absent) so callers can re-read and merge instead of losing data.
+    """
+
+    def __init__(
+        self,
+        task_id: str,
+        expected_revision: int,
+        current: TaskSnapshot | None,
+    ) -> None:
+        self.task_id = task_id
+        self.expected_revision = expected_revision
+        self.current = current
+        actual = current.revision if current is not None else None
+        super().__init__(
+            f"snapshot CAS conflict for task {task_id}: "
+            f"expected revision {expected_revision}, stored revision {actual}"
+        )
+
+
+async def put_snapshot_cas(
+    bus: Bus,
+    snapshot: TaskSnapshot,
+    mutate,
+    max_retries: int = 3,
+) -> TaskSnapshot:
+    """Compare-and-swap write of ``snapshot`` with a bounded retry rule.
+
+    Retry rule: read the current snapshot via ``bus.get_snapshot``, apply the
+    caller's mutation through ``mutate(current) -> TaskSnapshot``, then write
+    with ``expected_revision`` set to the read snapshot's revision. On a
+    :class:`SnapshotConflict` (the snapshot changed under us) sleep a small
+    backoff (0.05s * attempt) and retry, re-applying ``mutate`` against the
+    re-read snapshot. After ``max_retries`` attempts the final
+    ``SnapshotConflict`` is re-raised to the caller, whose existing error
+    handling then fails or requeues the task.
+
+    Returns the snapshot that was successfully written.
+    """
+    last_conflict: SnapshotConflict | None = None
+    for attempt in range(1, max_retries + 1):
+        current = await bus.get_snapshot(snapshot.task_id)
+        candidate = mutate(current)
+        expected = current.revision if current is not None else None
+        if expected is None:
+            # No stored snapshot yet: write unconditionally to create it.
+            await bus.put_snapshot(candidate)
+            return candidate
+        try:
+            await bus.put_snapshot(candidate, expected_revision=expected)
+            return candidate
+        except SnapshotConflict as exc:
+            last_conflict = exc
+            if attempt < max_retries:
+                await asyncio.sleep(0.05 * attempt)
+    assert last_conflict is not None
+    raise last_conflict
 
 
 class Bus:
@@ -1004,9 +1067,28 @@ class Bus:
             return None
         return TaskSnapshot.model_validate_json(entry.value)
 
-    async def put_snapshot(self, snapshot: TaskSnapshot) -> None:
+    async def put_snapshot(
+        self,
+        snapshot: TaskSnapshot,
+        expected_revision: int | None = None,
+    ) -> None:
+        """Write a snapshot, optionally guarded by compare-and-swap.
+
+        ``expected_revision=None`` writes unconditionally (bootstrap paths).
+        Otherwise the stored snapshot's ``revision`` must equal
+        ``expected_revision``; on mismatch a :class:`SnapshotConflict` is
+        raised carrying the current stored snapshot. Every accepted write
+        bumps ``snapshot.revision`` monotonically (stored + 1; a new key
+        starts at 1).
+        """
         assert self.kv is not None
-        await self.kv.put(f"task.{snapshot.task_id}", snapshot.model_dump_json().encode())
+        key = f"task.{snapshot.task_id}"
+        current = await self.get_snapshot(snapshot.task_id)
+        stored_revision = current.revision if current is not None else 0
+        if expected_revision is not None and stored_revision != expected_revision:
+            raise SnapshotConflict(snapshot.task_id, expected_revision, current)
+        snapshot.revision = stored_revision + 1
+        await self.kv.put(key, snapshot.model_dump_json().encode())
 
     # -- persistent background (docs/roadmap.md) ---------------
     async def save_background(self, task_id: str, background: Background) -> None:
@@ -1023,6 +1105,93 @@ class Bus:
         except (KeyError, NotFoundError):
             return None
         return Background.model_validate_json(entry.value)
+
+    # -- command dispatch + workflow_state housekeeping --------------------
+    async def publish_command_ack(
+        self, command: Envelope, reason: str = "terminal-not-run"
+    ) -> None:
+        """Tell the sender a command was seen but deliberately not executed.
+
+        Best effort: callers wrap this so a broken event stream never blocks
+        skipping a stale command.
+        """
+        ack = Envelope(
+            task_id=command.task_id,
+            trace_id=command.trace_id,
+            kind=Kind.EVENT,
+            node=self.settings.node_name,
+            role=command.role,
+            state=command.state,
+            attempt=command.attempt,
+            payload={
+                "event": "command.ack",
+                "command_id": command.id,
+                "reason": reason,
+                "attempt": command.attempt,
+            },
+        )
+        await self.publish_envelope(SUBJECT_EVENTS.format(task_id=command.task_id), ack)
+
+    async def dispatch_command(self, envelope: Envelope, handler) -> Any:
+        """Run a command only when its attempt matches the task's current one.
+
+        A command left over from an earlier attempt (or a redelivery for a
+        finished task) is acknowledged with ``stale-attempt`` and dropped:
+        executing it would mutate a workflow that has moved on. Unknown tasks
+        run normally because there is no attempt to compare against.
+
+        ``handler`` may be sync or async; its return value is passed through.
+        """
+        snapshot = await self.get_snapshot(envelope.task_id)
+        if snapshot is not None and envelope.attempt != snapshot.attempt:
+            log.info(
+                "skipping stale-attempt command",
+                extra={
+                    "task_id": envelope.task_id,
+                    "command_id": envelope.id,
+                    "command_attempt": envelope.attempt,
+                    "task_attempt": snapshot.attempt,
+                },
+            )
+            try:
+                await self.publish_command_ack(envelope, "stale-attempt")
+            except Exception:  # noqa: BLE001 - the ack is best effort
+                log.debug("command ack publish failed", exc_info=True)
+            return None
+        result = handler(envelope)
+        if hasattr(result, "__await__"):
+            result = await result
+        return result
+
+    async def prune_workflow_state(self) -> list[str]:
+        """Delete terminal task snapshots, leaving live tasks and companions.
+
+        Returns the task ids removed, sorted. Companion entries (``bg.*`` and
+        other non-``task.`` keys) are never touched.
+        """
+        assert self.kv is not None
+        try:
+            keys = await self.kv.keys()
+        except NoKeysError:
+            return []
+        removed: list[str] = []
+        for raw_key in keys:
+            key = raw_key.decode() if isinstance(raw_key, bytes) else str(raw_key)
+            if not key.startswith("task."):
+                continue
+            task_id = key[len("task.") :]
+            try:
+                entry = await self.kv.get(key)
+                snapshot = TaskSnapshot.model_validate_json(entry.value)
+            except (KeyError, NotFoundError):
+                continue
+            except Exception:  # noqa: BLE001 - malformed entry: leave it visible
+                log.warning("not pruning unreadable workflow_state key %s", key, exc_info=True)
+                continue
+            if snapshot.state in TERMINAL_STATES:
+                await self.kv.delete(key)
+                removed.append(task_id)
+        return sorted(removed)
 
     async def try_claim(
         self,
@@ -1088,12 +1257,22 @@ class Bus:
         # submitter-signed attribution into the trust ledger — written at
         # the moment the CAS claim wins, because the orchestrator referee loop
         # ticks every 5s and loses the race against a fast worker otherwise.
-        # Only ids that hold a grant earn trust on claim. A self-asserted name
-        # would otherwise build trust by choosing a name.
+        # Only ids that hold a valid grant earn trust on claim (deny-by-default,
+        # same gate as the registry write check): grantless, AUTO-only and
+        # expired ids are skipped. A self-asserted name would otherwise build
+        # trust by choosing a name.
         try:
             await self.ensure_trust()
             await self.ensure_grants()
-            if await self.grant_read(worker_id) is not None:
+            decision = acl.check_registry_write(await self.grant_read(worker_id), worker_id)
+            if not decision:
+                log.debug(
+                    "trust credit on claim %s denied for %s: %s",
+                    task_id,
+                    worker_id,
+                    decision.reason,
+                )
+            else:
                 await self.trust_credit(
                     worker_id,
                     "claim",

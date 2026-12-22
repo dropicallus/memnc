@@ -1,4 +1,7 @@
-FROM python:3.12-slim
+# Base image pinned by digest: resolved
+# via the Docker Hub registry API (docker manifest inspect equivalent),
+# multi-arch index for tag 3.12-slim.
+FROM python:3.12-slim@sha256:5b5fe805d367f8f5a359ded6ab2652b7f9a206453ee6ee789c0045ba6ec15016
 
 ENV PYTHONUNBUFFERED=1 \
     PYTHONDONTWRITEBYTECODE=1 \
@@ -38,7 +41,7 @@ ARG OPENCODE_VERSION=1.19.6
 # sha256 of the install script recorded for OPENCODE_VERSION; the build
 # aborts until the value is filled in, so a missing pin never installs
 # silently. Record it with: sha256sum <(curl -fsSL https://opencode.ai/install)
-ARG OPENCODE_INSTALL_SHA256=a2dd59522b9a091b6cdb2e4870c0f2135f7da09807cd5a7e04222d4316925b72
+ARG OPENCODE_INSTALL_SHA256=63662e2a1afe320ec3eda1a52b3ce9dad20af7fe6eb8a5779da8eb3878298f5e
 RUN curl -fsSL https://opencode.ai/install -o /tmp/opencode-install.sh \
     && if [ -n "${OPENCODE_INSTALL_SHA256}" ]; then \
          echo "${OPENCODE_INSTALL_SHA256}  /tmp/opencode-install.sh" | sha256sum -c -; \

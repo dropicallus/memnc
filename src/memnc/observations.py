@@ -103,6 +103,21 @@ def format_observations(
     return "\n".join(out)
 
 
+def _snapshot_token_total(snapshot: TaskSnapshot) -> int:
+    """Task token spend from the snapshot, defensive across snapshot shapes.
+
+    Prefers the split prompt/completion counters (OpenTelemetry GenAI names);
+    falls back to a single total token field; snapshots carrying neither
+    (older rows) yield 0, which TaskObservation documents as "not measured".
+    """
+    prompt = int(getattr(snapshot, "prompt_tokens", 0) or 0)
+    completion = int(getattr(snapshot, "completion_tokens", 0) or 0)
+    if prompt or completion:
+        return prompt + completion
+    total = getattr(snapshot, "tokens", None)
+    return int(total) if total is not None else 0
+
+
 def observation_from_snapshot(snapshot: TaskSnapshot) -> TaskObservation | None:
     """Build an observation from a terminal task snapshot.
 
@@ -126,6 +141,7 @@ def observation_from_snapshot(snapshot: TaskSnapshot) -> TaskObservation | None:
         task_class=task_class(snapshot.task),
         harness=snapshot.harness,
         revisions=snapshot.revisions,
+        tokens=_snapshot_token_total(snapshot),
         critic_verdict=(("approved" if critique.approved else "rejected") if critique else None),
         critique_summary=(critique.summary if critique else ""),
         error=snapshot.error,

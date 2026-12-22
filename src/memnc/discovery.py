@@ -8,10 +8,16 @@ falls back to the last known endpoint cached in the roster KV bucket
 (:data:`ROSTER_BUCKET`) — the roster stays the cache layer, not the
 source of truth. The NATS connection is injected so unit tests can pass a
 fake and no live server is required.
+
+The Synadia Agent Protocol draft is an optional interop profile for peer
+messaging; it is not a dependency of this module. Discovery relies solely
+on the NATS micro-service API (``$SRV`` endpoints) and the roster KV
+cache fallback described above.
 """
 
 from __future__ import annotations
 
+import copy as _copy
 import json
 import logging
 import time
@@ -164,9 +170,14 @@ class ServiceDiscovery:
                     log.info(
                         "service %s unreachable; using cached endpoint %s", name, cached.subject
                     )
-                    endpoint.subject = cached.subject
+                    fallback = _copy.deepcopy(endpoint)
+                    fallback.subject = cached.subject
+                    fallback.reachable = False
+                    fallback.cached = True
+                    results.append(fallback)
+                    continue
                 endpoint.reachable = False
-                endpoint.cached = cached is not None
+                endpoint.cached = False
             results.append(endpoint)
         return results
 

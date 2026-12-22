@@ -116,16 +116,6 @@ x-mesh-service: &mesh-service
     - ./data:/app/data
     # H4: per-node NKey seeds (secrets/<node>.nk, mode 0600, never committed).
     # Each service mounts only its own seed, see the service blocks below.
-    # 15.4.1: per-node opencode provider config. Read-only on purpose, and
-    # NOT mounted at the path opencode uses: 1.19 writes a .gitignore next to
-    # its config on startup, so a read-only config dir aborts every run. The
-    # harness copies opencode.json into the tmpfs and points the child there
-    # (OPENCODE_CONFIG_SOURCE). Nodes without the dir get an empty one —
-    # harmless, the harness only runs when a task asks for it.
-    - ${HOME:-/root}/.config/opencode:/opt/opencode-config:ro
-    # Cross-node ops (node-c/180) need an ssh client + the host's keys;
-    # HOME=/tmp inside the worker, so ~/.ssh is /tmp/.ssh.
-    - ${HOME:-/root}/.ssh:/tmp/.ssh:ro
     # The model index lives on the host. Read-only on purpose: a 7B coder
     # rewrote the whole file with a stub when this was writable. Tasks propose
     # their section in /workspace; the human applies it.
@@ -135,7 +125,7 @@ x-mesh-service: &mesh-service
 
 services:
   nats:
-    image: nats:2.10-alpine
+    image: nats:2.10-alpine@sha256:b83efabe3e7def1e0a4a31ec6e078999bb17c80363f881df35edc70fcb6bb927
     restart: unless-stopped
     # H4: NKey mode (NATS_CONF set) uses per-node identities from
     # secrets/nats.conf; token mode keeps the H3 shared-token guard.
@@ -210,8 +200,6 @@ services:
       - ${MEMNC_REPO_ROOT:-/home/frank/memnc}:/workspace
       - memnc-venv-mask:/workspace/.venv:ro
       - ./data:/app/data
-      - ${HOME:-/root}/.config/opencode:/opt/opencode-config:ro
-      - ${HOME:-/root}/.ssh:/tmp/.ssh:ro
       - ${HOME:-/root}/ai_models:/workspace/ai_models:ro
       - ./secrets/orchestrator.nk:/secrets/orchestrator.nk:ro
     depends_on:
@@ -247,9 +235,7 @@ services:
       - ${MEMNC_REPO_ROOT:-/home/frank/memnc}:/workspace
       - memnc-venv-mask:/workspace/.venv:ro
       - ./data:/app/data
-      - ${HOME:-/root}/.config/opencode:/opt/opencode-config:ro
       - ${HOME:-/root}/.pi/agent/models.json:/opt/pi/models.json:ro
-      - ${HOME:-/root}/.ssh:/tmp/.ssh:ro
       - ${HOME:-/root}/ai_models:/workspace/ai_models:ro
       - ./secrets/${NODE_NAME:-node-a}-planner.nk:/secrets/${NODE_NAME:-node-a}-planner.nk:ro
     depends_on:
@@ -278,9 +264,7 @@ services:
       - ${MEMNC_REPO_ROOT:-/home/frank/memnc}:/workspace
       - memnc-venv-mask:/workspace/.venv:ro
       - ./data:/app/data
-      - ${HOME:-/root}/.config/opencode:/opt/opencode-config:ro
       - ${HOME:-/root}/.pi/agent/models.json:/opt/pi/models.json:ro
-      - ${HOME:-/root}/.ssh:/tmp/.ssh:ro
       - ${HOME:-/root}/ai_models:/workspace/ai_models:ro
       - ./secrets/${NODE_NAME:-node-a}-coder.nk:/secrets/${NODE_NAME:-node-a}-coder.nk:ro
     depends_on:
@@ -310,9 +294,7 @@ services:
       - ${MEMNC_REPO_ROOT:-/home/frank/memnc}:/workspace
       - memnc-venv-mask:/workspace/.venv:ro
       - ./data:/app/data
-      - ${HOME:-/root}/.config/opencode:/opt/opencode-config:ro
       - ${HOME:-/root}/.pi/agent/models.json:/opt/pi/models.json:ro
-      - ${HOME:-/root}/.ssh:/tmp/.ssh:ro
       - ${HOME:-/root}/ai_models:/workspace/ai_models:ro
       - ./secrets/node-b-planner.nk:/secrets/node-b-planner.nk:ro
     depends_on:
@@ -344,9 +326,7 @@ services:
       - ${MEMNC_REPO_ROOT:-/home/frank/memnc}:/workspace
       - memnc-venv-mask:/workspace/.venv:ro
       - ./data:/app/data
-      - ${HOME:-/root}/.config/opencode:/opt/opencode-config:ro
       - ${HOME:-/root}/.pi/agent/models.json:/opt/pi/models.json:ro
-      - ${HOME:-/root}/.ssh:/tmp/.ssh:ro
       - ${HOME:-/root}/ai_models:/workspace/ai_models:ro
       - ./secrets/node-b-coder.nk:/secrets/node-b-coder.nk:ro
     depends_on:
@@ -374,9 +354,7 @@ services:
       - ${MEMNC_REPO_ROOT:-/home/frank/memnc}:/workspace
       - memnc-venv-mask:/workspace/.venv:ro
       - ./data:/app/data
-      - ${HOME:-/root}/.config/opencode:/opt/opencode-config:ro
       - ${HOME:-/root}/.pi/agent/models.json:/opt/pi/models.json:ro
-      - ${HOME:-/root}/.ssh:/tmp/.ssh:ro
       - ${HOME:-/root}/ai_models:/workspace/ai_models:ro
       - ./secrets/node-b-critic.nk:/secrets/node-b-critic.nk:ro
     depends_on:
@@ -406,9 +384,7 @@ services:
       - ${MEMNC_REPO_ROOT:-/home/frank/memnc}:/workspace
       - memnc-venv-mask:/workspace/.venv:ro
       - ./data:/app/data
-      - ${HOME:-/root}/.config/opencode:/opt/opencode-config:ro
       - ${HOME:-/root}/.pi/agent/models.json:/opt/pi/models.json:ro
-      - ${HOME:-/root}/.ssh:/tmp/.ssh:ro
       - ${HOME:-/root}/ai_models:/workspace/ai_models:ro
       - ./secrets/${NODE_NAME:-node-a}-coder-2.nk:/secrets/${NODE_NAME:-node-a}-coder-2.nk:ro
     depends_on:
@@ -440,9 +416,7 @@ services:
       - ${MEMNC_REPO_ROOT:-/home/frank/memnc}:/workspace
       - memnc-venv-mask:/workspace/.venv:ro
       - ./data:/app/data
-      - ${HOME:-/root}/.config/opencode:/opt/opencode-config:ro
       - ${HOME:-/root}/.pi/agent/models.json:/opt/pi/models.json:ro
-      - ${HOME:-/root}/.ssh:/tmp/.ssh:ro
       - ${HOME:-/root}/ai_models:/workspace/ai_models:ro
       - ./secrets/${NODE_NAME:-node-a}-critic.nk:/secrets/${NODE_NAME:-node-a}-critic.nk:ro
     depends_on:

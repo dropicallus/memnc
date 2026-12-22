@@ -18,6 +18,14 @@
 # With MESH_GATE=true the orchestrator on the first node auto-grants agents
 # whose node matches MESH_GRANT_NODES (set e.g. MESH_GRANT_NODES=node-b-*
 # there). The adapter below joins as a memnc.agent (M7 capability registry).
+#
+# Image pins (T11.14 / plan §21.4 item 2): every service here inherits its
+# image from docker-compose.yml via `extends`, where the base images are
+# pinned by digest (resolved via the Docker Hub registry API, manifest-inspect
+# equivalent):
+#   nats: nats:2.10-alpine@sha256:b83efabe3e7def1e0a4a31ec6e078999bb17c80363f881df35edc70fcb6bb927
+#   worker build base: python:3.12-slim@sha256:5b5fe805d367f8f5a359ded6ab2652b7f9a206453ee6ee789c0045ba6ec15016
+# (docker/worker.Dockerfile). This file adds no image of its own.
 
 services:
   worker-planner:

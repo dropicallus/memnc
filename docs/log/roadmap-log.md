@@ -4090,3 +4090,24 @@ with `no_change="read-only-step"` and the harness summary as the deliverable, an
 harness is rejected ("plan declared changes=false ... but the harness edited N file(s)")
 instead of being merged. The in-proc path sets the same marker so the ship gate skips its
 empty delivery consistently. Tests: `tests/test_harnesses.py::test_worker_harness_read_only_step_*`.
+
+## T2.7 -- behavior digest per bench round (2026-12-22)
+
+Task T2.7 (E2 harness layer): a scripted bench round built real ``RunResult`` rows from ``memnc.bench.runner`` (two arms, equal pass rate, different issue histograms), recorded the behavior digest with the SIM edit via ``SimStore.record_edit(..., behavior=...)``, and captured the actual ``sim.digest()`` output below verbatim.
+
+```
+SIM (root cause | edits | observed failures | last verdict | last edit):
+- harness-behavior-drift | 1e | 0o | unknown | T2.7 bench round with behavior digest recorded on the SIM edit
+
+Behavior digest (comparable across harness/prompt versions when pass rates are equal):
+arm=A prompt=1.3 rows=4 pass_rate=2/4
+  median calls/task=6.0 revisions/task=3.0 tokens/solved-task=2060.0
+  issues: compile-errorx2, test-failurex1
+  solved per tier: smoke=1, standard=1
+arm=B prompt=1.3 rows=4 pass_rate=2/4
+  median calls/task=4.0 revisions/task=1.5 tokens/solved-task=1650.0
+  issues: test-failurex2, timeoutx1
+  solved per tier: smoke=1, standard=1
+```
+
+Two harness or prompt versions are comparable when their pass rates are equal: the behavior digest (median calls/revisions per task, tokens per solved task, issue-class histogram, solved per tier) distinguishes them where the pass rate alone cannot.

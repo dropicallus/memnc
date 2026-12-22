@@ -1095,10 +1095,16 @@ class Worker:
         if snapshot.state in TERMINAL_STATES:
             # A command that outlived its task (redelivery after a finish or
             # cancel) must not run again: its side effects are already decided.
+            # Acknowledge it with a terminal/not-run reason instead of a silent
+            # ack, so the sender sees the refusal; execution is skipped.
             log.info(
                 "skipping command for a finished task",
                 extra={"task_id": envelope.task_id, "command_id": envelope.id},
             )
+            try:
+                await self.bus.publish_command_ack(envelope, "terminal-not-run")
+            except Exception:  # noqa: BLE001 - the ack is best effort
+                log.debug("command ack publish failed", exc_info=True)
             await message.ack()
             return
         # planner allocation gate — a command with an alloc claim is for
@@ -2281,7 +2287,8 @@ class Worker:
                 )
             except Exception:  # noqa: BLE001 - one bad task must not stop the rest
                 log.warning(
-                    "dead-claim release failed", extra={"task_id": snapshot.task_id},
+                    "dead-claim release failed",
+                    extra={"task_id": snapshot.task_id},
                     exc_info=True,
                 )
                 continue
