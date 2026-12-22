@@ -19,11 +19,10 @@ set -euo pipefail
 
 REPO="$(cd "$(dirname "$0")/.." && pwd)"
 
-nats_token="$(awk -F= -v k=NATS_TOKEN '$1 == k {sub(/^[^=]*=/,""); gsub(/^"|"$/,""); print; exit}' "$REPO/.env")"
+# Legacy shared token: the server dropped it for NKey mode and Settings()
+# raises on a non-empty NATS_TOKEN, so never forward the stale .env value.
+unset NATS_TOKEN
 export NATS_URL="${NATS_URL:-nats://127.0.0.1:4222}"
-if [ -n "$nats_token" ]; then
-  export NATS_TOKEN="$nats_token"
-fi
 # NKey seed: the node's transport identity. Default: this host's gpu
 # identity; override per node with MEMNC_NKEYS_SEED.
 export NATS_NKEYS_SEED="${MEMNC_NKEYS_SEED:-$REPO/secrets/$(hostname)-gpu.nk}"

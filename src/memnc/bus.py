@@ -1388,12 +1388,28 @@ class Bus:
         except nats.js.errors.NoKeysError:
             keys = []
         snapshots = []
+        skipped: list[str] = []
         for key in keys:
             if not key.startswith("task."):
                 continue
-            snapshot = await self.get_snapshot(key.removeprefix("task."))
+            try:
+                snapshot = await self.get_snapshot(key.removeprefix("task."))
+            except ValueError as exc:  # pydantic ValidationError subclasses ValueError
+                # One legacy snapshot (e.g. an old plan schema) must not brick
+                # every whole-board reader; skip it loudly instead of aborting.
+                skipped.append(key)
+                log.warning(
+                    "list_tasks: skipping unparseable snapshot",
+                    extra={"key": key, "error": str(exc).splitlines()[0][:200]},
+                )
+                continue
             if snapshot is not None:
                 snapshots.append(snapshot)
+        if skipped:
+            log.warning(
+                "list_tasks: skipped unparseable snapshots",
+                extra={"count": len(skipped), "keys": skipped[:5]},
+            )
         return snapshots
 
     # -- consumers ---------------------------------------------------------
