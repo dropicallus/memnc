@@ -518,7 +518,7 @@ class Orchestrator:
             harness=submission.harness,
             gate=submission.gate,
             changes=submission.changes,
-            acceptance=submission.acceptance,
+            acceptance_criteria=list(submission.acceptance),
             # Cross-task ordering: a dependent stays parked (not claimable,
             # no pipeline role) until its prerequisites are DONE.
             waiting_on=waiting,
@@ -1188,7 +1188,7 @@ class Orchestrator:
             claim = parse_planner_alloc(output)
             if claim is not None and twin_view_allowed(role):
                 self._planner_claims[snapshot.task_id] = claim
-            if getattr(self.settings, "require_plan_acceptance", False):
+            if getattr(self.settings, "require_plan_acceptance", True):
                 offenders = unverifiable_steps(snapshot.plan.plan)
                 if offenders:
                     snapshot.plan = None
@@ -1816,13 +1816,15 @@ class Orchestrator:
         criteria: list[str] = []
         if snapshot.plan is not None:
             for step in snapshot.plan.plan or []:
-                text = (step.acceptance or "").strip()
-                if text and text not in criteria:
-                    criteria.append(text)
+                for criterion in step.acceptance or []:
+                    text = criterion.render()
+                    if text not in criteria:
+                        criteria.append(text)
         if not criteria:
-            text = (snapshot.acceptance or "").strip()
-            if text and not text.startswith(("[PASS]", "[FAIL]")):
-                criteria.append(text)
+            for criterion in snapshot.acceptance_criteria or []:
+                text = criterion.render()
+                if text not in criteria:
+                    criteria.append(text)
         return "\n".join(criteria)
 
     async def _dispatch(self, snapshot: TaskSnapshot, role: Role) -> None:

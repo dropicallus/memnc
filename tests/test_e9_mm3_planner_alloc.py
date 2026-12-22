@@ -71,7 +71,13 @@ def test_store_output_records_planner_claim():
         snap,
         Role.PLANNER,
         {
-            "plan": [{"step": 1, "description": "run", "acceptance": "tests pass"}],
+            "plan": [
+                {
+                    "step": 1,
+                    "description": "run",
+                    "acceptance": [{"kind": "command", "args": ["true"]}],
+                }
+            ],
             "alloc": {"model": "coder-7b", "node": "node-a"},
         },
     )

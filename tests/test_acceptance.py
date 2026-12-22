@@ -13,10 +13,10 @@ from memnc.acceptance import (
 )
 
 
-def _plan_step(step=1, description="do it", acceptance=""):
+def _plan_step(step=1, description="do it", acceptance=None):
     from memnc.schema import PlanStep
 
-    return PlanStep(step=step, description=description, acceptance=acceptance)
+    return PlanStep(step=step, description=description, acceptance=acceptance or [])
 
 
 def _critique(approved=True):
@@ -28,7 +28,7 @@ def _critique(approved=True):
 def _snapshot(plan_steps=None, critique=None):
     from memnc.schema import PlannerOutput, PlanStep, TaskSnapshot
 
-    plan = PlannerOutput(plan=[PlanStep(step=1, description="d", acceptance="")])
+    plan = PlannerOutput(plan=[PlanStep(step=1, description="d", acceptance=[])])
     if plan_steps:
         plan = PlannerOutput(plan=plan_steps)
     snap = TaskSnapshot(task_id="t-acc-1", trace_id="tr-1", task="task")
@@ -111,19 +111,17 @@ class TestRunChecks:
 
 class TestAcceptanceFromSteps:
     def test_noop_when_no_criteria(self, tmp_path: Path):
-        steps = [_plan_step(acceptance="report must exist"), _plan_step(acceptance="")]
+        steps = [_plan_step(acceptance=[]), _plan_step(acceptance=[])]
         report, total = asyncio.run(acceptance_from_steps(steps, tmp_path))
         assert total == 0
         assert report.all_passed
-        # prose is recorded as ignored evidence, never silently dropped
-        assert "ignored" in report.evidence
-        assert "report must exist" in report.evidence
+        assert report.evidence == ""
 
     def test_runs_all_steps(self, tmp_path: Path):
         (tmp_path / "a.md").write_text("x" * 10)
         steps = [
-            _plan_step(1, acceptance="file_exists a.md"),
-            _plan_step(2, acceptance="file_min_size a.md 5"),
+            _plan_step(1, acceptance=[{"kind": "file_exists", "args": ["a.md"]}]),
+            _plan_step(2, acceptance=[{"kind": "file_min_size", "args": ["a.md", "5"]}]),
         ]
         report, total = asyncio.run(acceptance_from_steps(steps, tmp_path))
         assert total == 2
@@ -142,7 +140,7 @@ class TestWorkerGate:
         gate, fake_self = self._worker_like(tmp_path)
 
         snap = _snapshot(
-            plan_steps=[_plan_step(acceptance="file_exists nowhere.md")],
+            plan_steps=[_plan_step(acceptance=[{"kind": "file_exists", "args": ["nowhere.md"]}])],
             critique=_critique(),
         )
         asyncio.run(gate(fake_self, snap))
@@ -157,7 +155,7 @@ class TestWorkerGate:
         (tmp_path / "ok.md").write_text("fine")
 
         snap = _snapshot(
-            plan_steps=[_plan_step(acceptance="file_exists ok.md")],
+            plan_steps=[_plan_step(acceptance=[{"kind": "file_exists", "args": ["ok.md"]}])],
             critique=_critique(),
         )
         asyncio.run(gate(fake_self, snap))
@@ -173,7 +171,7 @@ class TestWorkerGate:
 
     def test_no_critic_verdict_is_noop(self, tmp_path: Path):
         gate, fake_self = self._worker_like(tmp_path)
-        snap = _snapshot(plan_steps=[_plan_step(acceptance="file_exists x.md")])
+        snap = _snapshot(plan_steps=[_plan_step(acceptance=[{"kind": "file_exists", "args": ["x.md"]}])])
         asyncio.run(gate(fake_self, snap))
         assert snap.critique is None
 
@@ -184,7 +182,7 @@ class TestWorkerGate:
         settings = Settings(workspace_root=str(tmp_path), acceptance_gate=False)
         fake_self = SimpleNamespace(settings=settings)
         snap = _snapshot(
-            plan_steps=[_plan_step(acceptance="file_exists nowhere.md")],
+            plan_steps=[_plan_step(acceptance=[{"kind": "file_exists", "args": ["nowhere.md"]}])],
             critique=_critique(),
         )
         asyncio.run(Worker.__dict__["_acceptance_gate"](fake_self, snap))
