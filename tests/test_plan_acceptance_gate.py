@@ -126,6 +126,31 @@ def test_task_snapshot_migrates_legacy_string_acceptance():
     assert again.plan.plan[0].changes is True
 
 
+def test_task_snapshot_migrates_malformed_legacy_acceptance():
+    snap = TaskSnapshot.model_validate(
+        {
+            "task_id": "t-old-2",
+            "trace_id": "tr-old-2",
+            "task": "legacy task bad quotes",
+            "state": "DONE",
+            "plan": {
+                "plan": [
+                    {
+                        "step": 1,
+                        "description": "old step",
+                        "files": ["a.py"],
+                        "acceptance": 'file_contains a.py "unterminated',
+                    }
+                ]
+            },
+        }
+    )
+    assert snap.plan is not None
+    step = snap.plan.plan[0]
+    assert step.acceptance == []
+    assert step.acceptance_legacy is True
+
+
 def test_store_output_rejects_string_acceptance_before_building():
     snap = TaskSnapshot(task_id="t-gate-1", trace_id="tr-1", task="task")
     output = {

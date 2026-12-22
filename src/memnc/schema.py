@@ -1128,7 +1128,10 @@ class TaskSnapshot(BaseModel):
     def _migrate_legacy_step(step: Any) -> Any:
         if not isinstance(step, dict) or not isinstance(step.get("acceptance"), str):
             return step
-        criteria, _ = parse_criteria(step["acceptance"])
+        try:
+            criteria, _ = parse_criteria(step["acceptance"])
+        except ValueError:
+            criteria = []
         migrated = dict(step)
         migrated["acceptance"] = [c.model_dump() for c in criteria]
         migrated["acceptance_legacy"] = True
