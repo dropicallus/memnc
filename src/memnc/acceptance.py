@@ -30,8 +30,18 @@ import signal
 from dataclasses import dataclass
 from pathlib import Path
 
+from pydantic import BaseModel, ConfigDict, field_validator, model_validator
+
 _CHECK_TIMEOUT_S = 30
 _MAX_EVIDENCE = 2000
+
+_CHECK_ARITY: dict[str, tuple[int, int | None]] = {
+    "file_exists": (1, 1),
+    "file_min_size": (2, 2),
+    "file_contains": (2, None),
+    "command": (1, None),
+    "ffprobe_duration_min": (2, 2),
+}
 
 
 def _resolve_rel(root: Path, raw: str) -> Path | None:
@@ -62,10 +72,51 @@ _SUBPROC_ENV = {
 }
 
 
-@dataclass
-class AcceptanceCriterion:
+class AcceptanceCriterion(BaseModel):
+    """One machine-checkable criterion, carried as structured JSON.
+
+    ``{"kind": "file_exists", "args": ["report.md"]}``
+    """
+
+    model_config = ConfigDict(extra="forbid")
+
     kind: str
     args: list[str]
+
+    @field_validator("kind")
+    @classmethod
+    def _known_kind(cls, value: str) -> str:
+        kind = value.strip().lower().replace("-", "_")
+        if kind not in _CHECK_ARITY:
+            raise ValueError(
+                f"unknown acceptance kind {value!r}; expected one of: "
+                + ", ".join(sorted(_CHECK_ARITY))
+            )
+        return kind
+
+    @field_validator("args")
+    @classmethod
+    def _nonempty_args(cls, value: list[str]) -> list[str]:
+        if any(not isinstance(arg, str) or not arg.strip() for arg in value):
+            raise ValueError("acceptance args must be non-empty strings")
+        return value
+
+    @model_validator(mode="after")
+    def _arity(self) -> AcceptanceCriterion:
+        lo, hi = _CHECK_ARITY[self.kind]
+        if len(self.args) < lo or (hi is not None and len(self.args) > hi):
+            expected = f"{lo}" if lo == hi else (f"at least {lo}" if hi is None else f"{lo}-{hi}")
+            raise ValueError(
+                f"kind {self.kind!r} expects {expected} argument(s), got {len(self.args)}"
+            )
+        return self
+
+    def render(self) -> str:
+        return shade_args(self.kind, self.args)
+
+
+def shade_args(kind: str, args: list[str]) -> str:
+    return " ".join([kind, *(shlex.quote(arg) for arg in args)])
 
 
 @dataclass
@@ -90,7 +141,12 @@ class AcceptanceReport:
 
 
 def parse_criteria(text: str) -> tuple[list[AcceptanceCriterion], list[str]]:
-    """Parse an acceptance field into criteria plus unparsable lines."""
+    """LEGACY compatibility parser for free-text criteria.
+
+    The planner/API wire format is the structured ``AcceptanceCriterion`` list;
+    this parser only exists so already-stored evidence and internal string
+    helpers keep working. It is never used to validate a new plan.
+    """
     criteria: list[AcceptanceCriterion] = []
     unparsed: list[str] = []
     for raw in (text or "").splitlines():
@@ -134,9 +190,15 @@ def unverifiable_steps(steps) -> list[tuple[int, str, list[str]]]:
         writes = bool(getattr(step, "files", None)) if changes is None else bool(changes)
         if not writes:
             continue
-        criteria, unparsed = parse_criteria(getattr(step, "acceptance", "") or "")
-        if criteria:
-            continue
+        value = getattr(step, "acceptance", None) or []
+        if isinstance(value, list):
+            if value:
+                continue
+            unparsed = ["acceptance must list {kind, args} JSON criteria"]
+        else:
+            criteria, unparsed = parse_criteria(value)
+            if criteria:
+                continue
         description = (getattr(step, "description", "") or "").strip()
         offenders.append((int(getattr(step, "step", 0) or 0), description[:120], unparsed))
     return offenders
@@ -277,13 +339,6 @@ async def _check_ffprobe_duration(args: list[str], root: Path) -> CheckResult:
     return CheckResult(line, duration >= min_seconds, f"duration={duration:.2f}s (min {min_seconds})")
 
 
-_CHECK_ARITY: dict[str, tuple[int, int | None]] = {
-    "file_exists": (1, 1),
-    "file_min_size": (2, 2),
-    "file_contains": (2, None),
-    "command": (1, None),
-    "ffprobe_duration_min": (2, 2),
-}
 _CHECKS = {
     "file_exists": _check_file_exists,
     "file_min_size": _check_file_min_size,
@@ -301,20 +356,18 @@ async def acceptance_from_steps(steps, root: Path) -> tuple[AcceptanceReport, in
     empty report (no-op gate).
     """
     criteria: list[AcceptanceCriterion] = []
-    unparsed: list[str] = []
     for step in steps:
-        text = getattr(step, "acceptance", "")
-        if not text:
+        value = getattr(step, "acceptance", [])
+        if not value:
             continue
-        got, missed = parse_criteria(text)
-        criteria.extend(got)
-        unparsed.extend(f"step {getattr(step, 'id', '?')}: {m}" for m in missed)
+        if not isinstance(value, list):
+            raise TypeError(
+                f"step {getattr(step, 'id', '?')!r}: acceptance must be a JSON list "
+                "of {kind, args} criteria, not free text"
+            )
+        for item in value:
+            criteria.append(
+                item if isinstance(item, AcceptanceCriterion) else AcceptanceCriterion.model_validate(item)
+            )
     report = await run_acceptance(criteria, root)
-    if unparsed:
-        note = CheckResult(
-            line="unparsed acceptance lines (ignored, not verified)",
-            ok=True,
-            evidence="\n".join(unparsed)[:_MAX_EVIDENCE],
-        )
-        report.results.append(note)
     return report, len(criteria)

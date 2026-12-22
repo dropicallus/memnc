@@ -40,8 +40,18 @@ def test_coder_gets_plan_criteria_not_acceptance_evidence():
         acceptance="[PASS] file_contains a.py X\n[FAIL] command pytest -q",
         plan=PlannerOutput(
             plan=[
-                PlanStep(step=1, description="one", acceptance="file_exists a.py", changes=True),
-                PlanStep(step=2, description="two", acceptance="file_contains a.py X", changes=True),
+                PlanStep(
+                    step=1,
+                    description="one",
+                    acceptance=[{"kind": "file_exists", "args": ["a.py"]}],
+                    changes=True,
+                ),
+                PlanStep(
+                    step=2,
+                    description="two",
+                    acceptance=[{"kind": "file_contains", "args": ["a.py", "X"]}],
+                    changes=True,
+                ),
             ]
         ),
     )
@@ -66,6 +76,6 @@ def test_coder_falls_back_to_top_level_criteria_without_a_plan():
         task_id="t3",
         trace_id="t3",
         task="subtask with a contract",
-        acceptance="file_exists out.txt",
+        acceptance_criteria=[{"kind": "file_exists", "args": ["out.txt"]}],
     )
     assert _dispatch(snap)["acceptance"] == "file_exists out.txt"

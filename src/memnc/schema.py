@@ -13,6 +13,8 @@ from typing import Any, Literal
 
 from pydantic import BaseModel, Field, field_validator, model_validator
 
+from .acceptance import AcceptanceCriterion
+
 
 def new_id() -> str:
     """Sortable-enough unique id (time prefix + random suffix)."""
@@ -624,7 +626,7 @@ class PlanStep(BaseModel):
     id: str = ""
     skills: list[str] = Field(default_factory=list)
     depends_on: list[str] = Field(default_factory=list)
-    acceptance: str = ""
+    acceptance: list[AcceptanceCriterion] = Field(default_factory=list)
     # Declared at plan time: does this step write files at all? A read-only
     # step (analysis, verification, a gate run) must not go through the
     # worktree round-trip, because an empty commit is rejected and a merge
@@ -644,6 +646,11 @@ class PlanStep(BaseModel):
             self.skills = ["code"]
         if self.changes is None:
             self.changes = bool(self.files)
+        if self.changes and not self.acceptance:
+            raise ValueError(
+                "acceptance is required when changes=true: give a JSON list of "
+                '{"kind": "...", "args": [...]} criteria (never prose)'
+            )
         return self
 
 
@@ -717,7 +724,7 @@ class AuctionRequest(BaseModel):
     step_id: str
     skill: str = "code"
     description: str = ""
-    acceptance: str = ""
+    acceptance: list[AcceptanceCriterion] = Field(default_factory=list)
     attempt: int = 1
     preferences: dict[str, float] = Field(default_factory=dict)
     window_ms: int = 1200
@@ -926,12 +933,21 @@ class TaskSubmission(BaseModel):
     # round-trip, no merge); None = unknown, behave like today.
     # acceptance — machine-checkable criteria the merged tree must satisfy.
     changes: bool | None = None
-    acceptance: str = Field(default="", max_length=MAX_CONTEXT_CHARS)
+    acceptance: list[AcceptanceCriterion] = Field(default_factory=list)
     # Cross-task ordering: task ids that must reach DONE before this task may
     # be claimed. The task is created immediately but stays parked in
     # RECEIVED with ``waiting_on`` set, so a sibling can never start against a
     # base commit that lacks its prerequisite's output.
     depends_on: list[str] = Field(default_factory=list)
+
+    @model_validator(mode="after")
+    def _acceptance(self) -> TaskSubmission:
+        if self.changes and not self.acceptance:
+            raise ValueError(
+                "acceptance is required when changes=true: give a JSON list of "
+                '{"kind": "...", "args": [...]} criteria (never prose)'
+            )
+        return self
 
     @field_validator("task")
     @classmethod
@@ -959,6 +975,10 @@ class TaskSnapshot(BaseModel):
     attempt: int = 0
     revisions: int = 0
     max_revisions: int = 3
+    # Monotonic CAS revision for snapshot compare-and-swap (bus.put_snapshot).
+    # Distinct from the task-level `revisions` counter above; bumped on every
+    # write. Defaults to 0 so stored snapshots without the field stay valid.
+    revision: int = 0
     self_assign: bool = False
     # fan-out: parent task that spawned subtasks and aggregates them.
     fanout: bool = False
@@ -993,7 +1013,9 @@ class TaskSnapshot(BaseModel):
     # keeps the legacy behaviour (worktree round-trip whenever the coder
     # returned files).
     changes: bool | None = None
-    acceptance: str = ""
+    # Carried plan/submission contract (structured JSON criteria); the coder
+    # dispatch derives its prompt lines from this list, never from evidence.
+    acceptance_criteria: list[AcceptanceCriterion] = Field(default_factory=list)
     # Retry-with-intent: model set by a human retry command; workers use it
     # instead of their role default for every re-dispatch of this snapshot.
     model_override: str = ""
