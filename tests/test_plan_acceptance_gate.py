@@ -87,6 +87,45 @@ def _stub() -> Orchestrator:
     return Orchestrator()
 
 
+def test_task_snapshot_migrates_legacy_string_acceptance():
+    snap = TaskSnapshot.model_validate(
+        {
+            "task_id": "t-old-1",
+            "trace_id": "tr-old-1",
+            "task": "legacy task",
+            "state": "DONE",
+            "plan": {
+                "plan": [
+                    {
+                        "step": 1,
+                        "description": "old step",
+                        "files": ["a.py"],
+                        "acceptance": "",
+                    },
+                    {
+                        "step": 2,
+                        "description": "old step with criteria",
+                        "files": ["b.py"],
+                        "acceptance": "file_exists b.py",
+                    },
+                ]
+            },
+        }
+    )
+    assert snap.plan is not None
+    first, second = snap.plan.plan
+    assert first.changes is True
+    assert first.acceptance == []
+    assert first.acceptance_legacy is True
+    assert [c.kind for c in second.acceptance] == ["file_exists"]
+    assert second.acceptance_legacy is True
+
+    again = TaskSnapshot.model_validate_json(snap.model_dump_json())
+    assert again.plan is not None
+    assert again.plan.plan[0].acceptance_legacy is True
+    assert again.plan.plan[0].changes is True
+
+
 def test_store_output_rejects_string_acceptance_before_building():
     snap = TaskSnapshot(task_id="t-gate-1", trace_id="tr-1", task="task")
     output = {

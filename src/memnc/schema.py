@@ -13,7 +13,7 @@ from typing import Any, Literal
 
 from pydantic import BaseModel, Field, field_validator, model_validator
 
-from .acceptance import AcceptanceCriterion
+from .acceptance import AcceptanceCriterion, parse_criteria
 
 
 def new_id() -> str:
@@ -633,6 +633,10 @@ class PlanStep(BaseModel):
     # would only add noise. ``None`` means the planner left it out; it is then
     # derived from ``files`` so old plans keep working unchanged.
     changes: bool | None = None
+    # Historical snapshots stored free-text acceptance strings; those are
+    # migrated on load and exempt from the mandatory-criteria check so old
+    # terminal tasks remain readable. New plans never set this.
+    acceptance_legacy: bool = False
     status: StepStatus = StepStatus.PENDING
     worker: str | None = None
     attempts: int = 0
@@ -646,7 +650,7 @@ class PlanStep(BaseModel):
             self.skills = ["code"]
         if self.changes is None:
             self.changes = bool(self.files)
-        if self.changes and not self.acceptance:
+        if self.changes and not self.acceptance and not self.acceptance_legacy:
             raise ValueError(
                 "acceptance is required when changes=true: give a JSON list of "
                 '{"kind": "...", "args": [...]} criteria (never prose)'
@@ -1097,6 +1101,38 @@ class TaskSnapshot(BaseModel):
     created_at: str = Field(default_factory=now_iso)
     updated_at: str = Field(default_factory=now_iso)
     error: str | None = None
+
+    @model_validator(mode="before")
+    @classmethod
+    def _migrate_legacy_plan_acceptance(cls, data: Any) -> Any:
+        """Keep pre-structured snapshots readable after the JSON acceptance gate.
+
+        Old snapshots stored PlanStep.acceptance as free text. Migrate those
+        strings with the legacy parser instead of rejecting the whole task.
+        """
+        if not isinstance(data, dict):
+            return data
+        data = dict(data)
+        plan = data.get("plan")
+        if isinstance(plan, dict):
+            plan = dict(plan)
+            steps = plan.get("plan")
+            if isinstance(steps, list):
+                plan["plan"] = [cls._migrate_legacy_step(s) for s in steps]
+            data["plan"] = plan
+        if isinstance(data.get("final_review"), dict):
+            data["final_review"] = cls._migrate_legacy_step(data["final_review"])
+        return data
+
+    @staticmethod
+    def _migrate_legacy_step(step: Any) -> Any:
+        if not isinstance(step, dict) or not isinstance(step.get("acceptance"), str):
+            return step
+        criteria, _ = parse_criteria(step["acceptance"])
+        migrated = dict(step)
+        migrated["acceptance"] = [c.model_dump() for c in criteria]
+        migrated["acceptance_legacy"] = True
+        return migrated
 
     def question_output(self, role: Role) -> str:
         """The clarifying question the role's latest output asks, if any."""

@@ -197,13 +197,20 @@ def _dependent_snapshot(task_id="p-dep") -> TaskSnapshot:
     )
     snapshot.plan = PlannerOutput(
         plan=[
-            {"step": 1, "id": "s1", "description": "write src/model.py", "files": ["src/model.py"]},
+            {
+                "step": 1,
+                "id": "s1",
+                "description": "write src/model.py",
+                "files": ["src/model.py"],
+                "acceptance": [{"kind": "file_exists", "args": ["src/model.py"]}],
+            },
             {
                 "step": 2,
                 "id": "s2",
                 "description": "write tests/test_model.py",
                 "files": ["tests/test_model.py"],
                 "depends_on": ["s1"],
+                "acceptance": [{"kind": "file_exists", "args": ["tests/test_model.py"]}],
             },
         ]
     )
