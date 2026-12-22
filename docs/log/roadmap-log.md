@@ -4090,3 +4090,14 @@ with `no_change="read-only-step"` and the harness summary as the deliverable, an
 harness is rejected ("plan declared changes=false ... but the harness edited N file(s)")
 instead of being merged. The in-proc path sets the same marker so the ship gate skips its
 empty delivery consistently. Tests: `tests/test_harnesses.py::test_worker_harness_read_only_step_*`.
+
+## Build pin: opencode tarball instead of the mutable installer (2026-12-22)
+
+The T11.22 checksum pinned `https://opencode.ai/install`, but that script is mutable:
+upstream edited it twice within an hour and the build failed each time with a
+checksum mismatch. Replace the script download with the immutable npm release
+tarball `opencode-linux-x64-<OPENCODE_VERSION>.tgz` from the registry, verified
+against `OPENCODE_TARBALL_SHA256` before extraction. The binary is installed from
+`package/bin/opencode` and the build still checks `opencode --version` against
+`OPENCODE_VERSION`. The dependency (opencode 1.19.6) is unchanged; only the
+acquisition path is now reproducible.

@@ -29,27 +29,22 @@ RUN apt-get update \
     && HOME=/usr/local npm install -g --no-fund --no-audit @earendil-works/pi-coding-agent \
     && test -x /usr/local/bin/pi && pi --version
 
-# Review F10: pin the opencode installer (opencode-installer==1.19.5) by
-# version and checksum instead of piping the live script into a shell. The
-# script is fetched to a file, its sha256 checksum is verified against the
-# recorded value, and only then executed with the pinned version. Bump both
-# ARGs together on upgrade; a changed or missing checksum fails the build.
+# Review F10: pin opencode by version and checksum instead of piping the live
+# installer into a shell. The vendor's install script is mutable and its hash
+# changes whenever upstream edits it, breaking reproducible builds. The npm
+# release tarball is immutable; fetch it, verify sha256, then extract the
+# binary. Bump both ARGs together on upgrade; a changed checksum fails the
+# build and a missing pin never installs silently.
 ARG OPENCODE_VERSION=1.19.6
-# sha256 of the install script recorded for OPENCODE_VERSION; the build
-# aborts until the value is filled in, so a missing pin never installs
-# silently. Record it with: sha256sum <(curl -fsSL https://opencode.ai/install)
-ARG OPENCODE_INSTALL_SHA256=63662e2a1afe320ec3eda1a52b3ce9dad20af7fe6eb8a5779da8eb3878298f5e
-RUN curl -fsSL https://opencode.ai/install -o /tmp/opencode-install.sh \
-    && if [ -n "${OPENCODE_INSTALL_SHA256}" ]; then \
-         echo "${OPENCODE_INSTALL_SHA256}  /tmp/opencode-install.sh" | sha256sum -c -; \
-       else \
-         echo "OPENCODE_INSTALL_SHA256 is not set: refusing to run an unpinned installer" >&2; \
-         exit 1; \
-       fi \
-    && HOME=/usr/local bash /tmp/opencode-install.sh --version "${OPENCODE_VERSION}" \
-    && rm -f /tmp/opencode-install.sh \
-    && ln -s /usr/local/.opencode/bin/opencode /usr/local/bin/opencode \
-    && chmod -R a+rX /usr/local/.opencode \
+ARG OPENCODE_TARBALL_SHA256=378f7ba827c63e61390e35b9b26336c56b202bfe71a531cd10b488da771321ff
+RUN test -n "${OPENCODE_TARBALL_SHA256}" \
+    && curl -fsSL --retry 3 "https://registry.npmjs.org/opencode-linux-x64/-/opencode-linux-x64-${OPENCODE_VERSION}.tgz" \
+       -o /tmp/opencode.tgz \
+    && echo "${OPENCODE_TARBALL_SHA256}  /tmp/opencode.tgz" | sha256sum -c - \
+    && mkdir -p /tmp/opencode \
+    && tar -xzf /tmp/opencode.tgz -C /tmp/opencode --strip-components=2 package/bin/opencode \
+    && install -m 0755 /tmp/opencode/opencode /usr/local/bin/opencode \
+    && rm -rf /tmp/opencode.tgz /tmp/opencode \
     && test "$(opencode --version)" = "${OPENCODE_VERSION}"
 
 # The compose stack runs as ${UID:-1000}:${GID:-1000} (host user). ssh(1)
