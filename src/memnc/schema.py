@@ -48,6 +48,10 @@ class TaskState(StrEnum):
     # An agent asked a clarifying question back (the mesh "asks" instead of
     # guessing). Parked until a human answers via meshctl answer / Telegram.
     WAIT_INPUT = "WAIT_INPUT"
+    # No healthy lane answered (server/rate-limit outage) or the lane was
+    # rotated away: a non-terminal park with exponential backoff. The task's
+    # attempt budget is untouched; a healthy candidate resumes it.
+    BLOCKED_LANE = "BLOCKED_LANE"
     DONE = "DONE"
     FAILED = "FAILED"
     CANCELLED = "CANCELLED"
@@ -558,12 +562,31 @@ class GrantLevel(StrEnum):
     AUTO = "auto"
 
 
+# Short control-action names mapped to the capability they authorize.
+# Fixed vocabulary (matches ControlCommand actions and the API write verbs);
+# not a deployment knob, so a module constant is correct here.
+CONTROL_CAPS: dict[str, str] = {
+    "submit": "task.submit",
+    "cancel": "task.cancel",
+    "retry": "task.retry",
+    "decide": "task.decide",
+    "answer": "task.answer",
+    "stop_worker": "node.stop_worker",
+    "pause_node": "node.pause_node",
+    "resume_node": "node.resume_node",
+    "shutdown": "mesh.shutdown",
+}
+
+
 class GrantRecord(BaseModel):
     """an orchestrator-issued capability grant for one agent."""
 
     agent_id: str
     level: GrantLevel = GrantLevel.CHAIN
     granted_by: str = "orchestrator"
+    # Capability values this grant authorizes (CONTROL_CAPS values); empty
+    # means the level alone decides. Optional so existing grants stay valid.
+    caps: list[str] = Field(default_factory=list)
     issued_at: float = Field(default_factory=time.time)
     # Epoch seconds at which the grant stops being valid; 0 = no expiry.
     expires_at: float = 0
@@ -573,6 +596,22 @@ class GrantRecord(BaseModel):
         # (e.g. ':' or '[]' in agent ids) so put/get use the same valid key.
         safe = "".join(c if c.isalnum() or c in "-_./" else "-" for c in self.agent_id)
         return GRANT_KEY.format(agent_id=safe)
+
+
+def grant_has_cap(grant: GrantRecord | None, capability: str) -> bool:
+    """Does ``grant`` authorize ``capability`` (a CONTROL_CAPS value)?
+
+    CHAIN is the full-authority service grant and implies every capability.
+    ROOT with an empty ``caps`` list means "the level alone decides", so it
+    implies every capability too; ROOT with an explicit subset authorizes
+    only those values. AUTO is self-declared and holds nothing, and no grant
+    at all authorizes nothing.
+    """
+    if grant is None or grant.level == GrantLevel.AUTO:
+        return False
+    if grant.level == GrantLevel.CHAIN or not grant.caps:
+        return True
+    return capability in grant.caps
 
 
 class Envelope(BaseModel):

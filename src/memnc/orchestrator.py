@@ -15,7 +15,7 @@ from pathlib import Path
 from . import acl, capacity, clarify, escalation, journal, routing
 from . import consolidate as _consolidate
 from .acceptance import UnverifiablePlan, acceptance_gate_message, unverifiable_steps
-from .acl import check_registry_write
+from .acl import check_control
 from .api import ApiServer
 from .bus import Bus
 from .config import Settings, get_settings
@@ -707,14 +707,15 @@ class Orchestrator:
         """Grant-checked human commands: submit / cancel / retry / stop_worker /
         decide / pause_node / resume_node.
 
-        Deny-by-default: the command's agent_id must hold a valid CHAIN grant
-        (the Telegram observer gets one via ``meshctl grant`` once). Every
-        accepted action is recorded on the task snapshot as a human.* event.
+        Deny-by-default: the command's agent_id must hold a valid grant that
+        carries the capability for the action (see acl.check_control); the
+        Telegram observer gets one via ``meshctl grant`` once. Every accepted
+        action is recorded on the task snapshot as a human.* event.
         """
         try:
             cmd = ControlCommand.model_validate_json(message.data)
             grant = await self.bus.grant_read(cmd.agent_id)
-            decision = check_registry_write(grant, cmd.agent_id)
+            decision = check_control(grant, cmd.agent_id, cmd.action)
             if not decision:
                 await message.respond(json.dumps({"error": decision.reason}).encode())
                 return

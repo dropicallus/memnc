@@ -716,6 +716,7 @@ class Bus:
         level: GrantLevel = GrantLevel.CHAIN,
         granted_by: str = "orchestrator",
         ttl_s: float = 0,
+        caps: list[str] | None = None,
     ) -> GrantRecord:
         """Mint and store a grant for ``agent_id`` (ROOT only does this)."""
         assert self._grants is not None
@@ -724,6 +725,7 @@ class Bus:
             level=level,
             granted_by=granted_by,
             expires_at=(time.time() + ttl_s) if ttl_s > 0 else 0,
+            caps=list(caps) if caps else [],
         )
         await self._grants.put(grant.key(), grant.model_dump_json().encode())
         log.info("issued %s grant to %s (by %s)", level.value, agent_id, granted_by)

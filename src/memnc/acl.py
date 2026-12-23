@@ -35,7 +35,7 @@ import time
 from collections.abc import Sequence
 from dataclasses import dataclass
 
-from .schema import GrantLevel, GrantRecord
+from .schema import CONTROL_CAPS, GrantLevel, GrantRecord, grant_has_cap
 
 # Subject an agent may subscribe for direct (pinned) work delivery. The
 # anycast subject stays open for anonymous pickup.
@@ -57,17 +57,19 @@ class GateDecision:
 ALLOW = GateDecision(allowed=True, reason="granted")
 
 
-def check_registry_write(
+def _base_grant_check(
     grant: GrantRecord | None,
     agent_id: str,
     *,
     now: float | None = None,
-) -> GateDecision:
-    """Can ``agent_id`` write/refresh its records in the registry KV?
+) -> GateDecision | None:
+    """Shared identity/expiry/AUTO/no-grant gate for registry and control.
 
-    Deny-by-default: no grant at all, an expired grant, or a grant for a
-    *different* agent is rejected.  AUTO (self-declared) is never enough —
-    that is the ormica permission-chain: authority is *granted*, not claimed.
+    Returns a denial :class:`GateDecision`, or ``None`` when the base checks
+    pass. Deny-by-default: no grant, a grant for a *different* agent
+    (impersonation), AUTO (self-declared) authority, or an expired grant is
+    rejected — that is the ormica permission chain: authority is *granted*,
+    not claimed.
     """
     if grant is None:
         return GateDecision(False, "no grant on file (deny-by-default)")
@@ -77,11 +79,55 @@ def check_registry_write(
             f"grant is for {grant.agent_id!r}, not {agent_id!r} (impersonation?)",
         )
     if grant.level == GrantLevel.AUTO:
-        return GateDecision(False, "AUTO self-declaration does not authorize registry writes")
+        return GateDecision(False, "AUTO self-declaration does not authorize this action")
     ts = time.time() if now is None else now
     if grant.expires_at > 0 and ts > grant.expires_at:
         return GateDecision(False, f"grant expired at {grant.expires_at:.0f}")
+    return None
+
+
+def check_registry_write(
+    grant: GrantRecord | None,
+    agent_id: str,
+    *,
+    now: float | None = None,
+) -> GateDecision:
+    """Can ``agent_id`` write/refresh its records in the registry KV?
+
+    Delegates to the shared base check (no-grant / impersonation / AUTO /
+    expiry denials); a passing ROOT or CHAIN grant authorizes registry writes.
+    """
+    denied = _base_grant_check(grant, agent_id, now=now)
+    if denied is not None:
+        return denied
     return GateDecision(True, f"{grant.level.value} grant by {grant.granted_by}")
+
+
+def check_control(
+    grant: GrantRecord | None,
+    agent_id: str,
+    action: str,
+    *,
+    now: float | None = None,
+) -> GateDecision:
+    """May ``agent_id`` perform control ``action``?
+
+    Runs the shared base gate (no-grant / impersonation / AUTO / expiry),
+    then requires the capability mapped from ``action`` via ``CONTROL_CAPS``
+    and :func:`grant_has_cap`. Answering a parked task therefore no longer
+    needs registry-write authority: an agent holding only ``task.answer``
+    may answer, but not submit/cancel/shutdown. A CHAIN grant implies every
+    capability, so no existing CHAIN holder loses access.
+    """
+    denied = _base_grant_check(grant, agent_id, now=now)
+    if denied is not None:
+        return denied
+    capability = CONTROL_CAPS.get(action)
+    if capability is None:
+        return GateDecision(False, f"unknown control action {action!r}")
+    if not grant_has_cap(grant, capability):
+        return GateDecision(False, f"missing capability {capability}")
+    return ALLOW
 
 
 def check_grant_issuance(

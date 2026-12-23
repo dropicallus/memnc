@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import logging
 
 import pytest
 
@@ -404,7 +405,7 @@ def _start_one(tmp_path):
     return board, mesh, feed
 
 
-def test_done_with_pass_acceptance_completes_the_row(tmp_path):
+def test_done_with_acceptance_marks_completed(tmp_path):
     # Case 1: DONE whose acceptance records '[PASS]' -> row becomes COMPLETED.
     board, mesh, feed = _start_one(tmp_path)
     mesh.snapshots["task-1"] = snap("task-1", TaskState.DONE, acceptance="[PASS] pytest -q")
@@ -419,13 +420,15 @@ def test_done_with_pass_acceptance_completes_the_row(tmp_path):
     assert ATTEMPTS(tmp_path).get("T1") is None
 
 
-def test_done_without_acceptance_returns_row_to_submitted_and_bumps_attempt(tmp_path):
-    # Case 2: DONE with empty acceptance -> row back to SUBMITTED, attempt +1.
+def test_done_without_acceptance_requeues(tmp_path, caplog):
+    # Case 2: DONE with empty acceptance -> row back to SUBMITTED, attempt +1,
+    # and the requeue reason is recorded as 'no-acceptance'.
     board, mesh, feed = _start_one(tmp_path)
     assert ATTEMPTS(tmp_path).get("T1", 0) == 0
     mesh.snapshots["task-1"] = snap("task-1", TaskState.DONE, acceptance="")
 
-    result = asyncio.run(feed.tick())
+    with caplog.at_level(logging.INFO, logger="memnc.board_feed"):
+        result = asyncio.run(feed.tick())
 
     assert result.requeued == ["T1"]
     assert result.completed == []
@@ -433,27 +436,32 @@ def test_done_without_acceptance_returns_row_to_submitted_and_bumps_attempt(tmp_
     assert ("T1", "SUBMITTED") in board.writes
     assert ATTEMPTS(tmp_path)["T1"] == 1  # incremented by exactly one
     assert "T1" not in FLIGHT(tmp_path)
+    # The feeder logs the reason 'no-acceptance' for this requeue.
+    assert any("no-acceptance" in record.getMessage() for record in caplog.records)
 
 
-def test_done_with_fail_acceptance_requeues_the_row(tmp_path):
-    # Case 3: DONE whose acceptance contains '[FAIL]' -> requeued.
+def test_done_with_fail_acceptance_requeues(tmp_path, caplog):
+    # Case 3: DONE whose acceptance contains '[FAIL]' -> requeued to SUBMITTED
+    # with the attempt incremented; reason is 'no-acceptance'.
     board, mesh, feed = _start_one(tmp_path)
     mesh.snapshots["task-1"] = snap(
         "task-1", TaskState.DONE, acceptance="[FAIL] criteria not met"
     )
 
-    result = asyncio.run(feed.tick())
+    with caplog.at_level(logging.INFO, logger="memnc.board_feed"):
+        result = asyncio.run(feed.tick())
 
     assert result.requeued == ["T1"]
     assert result.completed == []
     assert board.rows[0]["state"] == "SUBMITTED"
     assert ("T1", "SUBMITTED") in board.writes
     assert ATTEMPTS(tmp_path)["T1"] == 1
+    assert any("no-acceptance" in record.getMessage() for record in caplog.records)
 
 
-def test_third_failure_with_default_max_attempts_defers_the_row(tmp_path):
+def test_third_failure_defers(tmp_path):
     # Case 4: max_attempts stays at the default 3; after the third failure
-    # the row is DEFERRED and no longer picked up.
+    # (attempt reaching max_attempts) the row is DEFERRED, not reopened.
     board = FakeBoard(rows(("T1", "a", "SUBMITTED", "P0")))
     mesh = FakeMesh()
     feed = feeder(tmp_path, board, mesh)  # default max_attempts == 3

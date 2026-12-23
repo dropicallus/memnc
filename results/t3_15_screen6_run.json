@@ -1,0 +1,1 @@
+{"arm": "A", "delta": -0.06387500000000013, "drift": false, "full_score": 0.5714583333333333, "screen_size": 6, "seed": 0, "subset_ids": ["easy_palindrome", "easy_reverse_words", "medium_brackets", "medium_roman", "hard_rate_limiter", "hard_word_ladder"], "subset_margin": 0.15, "subset_score": 0.6353333333333334}

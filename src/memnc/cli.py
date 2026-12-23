@@ -43,6 +43,7 @@ from .harnesses import get_harness
 from .roadmap import missing as missing_roadmap_rows
 from .roadmap import open_tasks
 from .schema import (
+    CONTROL_CAPS,
     SUBJECT_CONTROL,
     SUBJECT_EVENTS,
     SUBJECT_LEDGER,
@@ -964,18 +965,51 @@ async def cmd_ledger(args: argparse.Namespace, settings: Settings) -> int:
         await client.close()
 
 
+def _resolve_caps(raw: str | None) -> list[str]:
+    """Map a comma-separated list of short names to CONTROL_CAPS values.
+
+    Accepts either the short name (``answer``) or the full capability
+    (``task.answer``, matched by the suffix after the last dot). Empty
+    entries are ignored; duplicates are dropped; unknown names raise a
+    CLI-visible ValueError.
+    """
+    out: list[str] = []
+    for part in (raw or "").split(","):
+        name = part.strip()
+        if not name:
+            continue
+        if name in CONTROL_CAPS:
+            cap = CONTROL_CAPS[name]
+        else:
+            short = name.rsplit(".", 1)[-1]
+            if short not in CONTROL_CAPS:
+                known = ", ".join(sorted(CONTROL_CAPS))
+                raise ValueError(f"unknown capability '{name}' (known: {known})")
+            cap = CONTROL_CAPS[short]
+        if cap not in out:
+            out.append(cap)
+    return out
+
+
 async def cmd_grant(args: argparse.Namespace, settings: Settings) -> int:
     bus = Bus(settings)
     await bus.connect()
     try:
         level = GrantLevel(args.level)
+        caps = _resolve_caps(getattr(args, "caps", None))
         grant = await bus.issue_grant(
-            args.agent_id, level=level, granted_by=args.granted_by, ttl_s=args.ttl_s
+            args.agent_id,
+            level=level,
+            granted_by=args.granted_by,
+            ttl_s=args.ttl_s,
+            caps=caps,
         )
         print(
             f"granted {grant.level.value} to {grant.agent_id} (by {grant.granted_by},"
             f" ttl={args.ttl_s or 'never'} s)"
         )
+        shown = ", ".join(cap.rsplit(".", 1)[-1] for cap in grant.caps)
+        print(f"caps: {shown}" if shown else "caps: (none)")
         return 0
     finally:
         await bus.close()
@@ -2380,6 +2414,14 @@ def build_parser() -> argparse.ArgumentParser:
     grant.add_argument("--level", default="chain", choices=[lv.value for lv in GrantLevel])
     grant.add_argument("--granted-by", default="orchestrator")
     grant.add_argument("--ttl-s", type=float, default=0, help="expiry in seconds (0 = never)")
+    grant.add_argument(
+        "--caps",
+        default="",
+        help=(
+            "comma-separated capability short names to store on the grant "
+            f"(e.g. answer,retry; known: {','.join(sorted(CONTROL_CAPS))})"
+        ),
+    )
     grant.set_defaults(func=cmd_grant)
 
     grants = subparsers.add_parser("grants", help="list issued capability grants")

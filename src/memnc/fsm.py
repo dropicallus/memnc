@@ -10,6 +10,7 @@ from collections.abc import Callable
 from dataclasses import dataclass
 from typing import Any, Literal
 
+from . import failclass
 from .schema import TERMINAL_STATES, Role, TaskState
 
 EventType = Literal[
@@ -81,6 +82,44 @@ class Transition:
     attempt_delta: int = 0
     attempt_reset: bool = False
     revision_delta: int = 0
+    # Error-aware retry (E3): when a failure is worth rotating the lane for,
+    # the transition parks in BLOCKED_LANE and carries the failure kind plus
+    # the backoff wait so downstream code can see why and for how long.
+    failure_class: str = ""
+    backoff_seconds: int = 0
+
+
+# Exponential backoff for a blocked lane: 30 s, 60 s, 120 s, ... capped at
+# 30 min. Pure function of how many times the lane has been blocked.
+BASE_BACKOFF_S = 30
+MAX_BACKOFF_S = 1800
+
+
+def backoff_seconds(block_count: int) -> int:
+    """Seconds to wait before probing the lane again (30 s doubling to 30 min)."""
+    n = max(0, int(block_count))
+    return min(BASE_BACKOFF_S * (2**n), MAX_BACKOFF_S)
+
+
+# Failure kinds worth rotating the lane for: the task's retries must not be
+# spent on a transport/server outage. Everything else keeps the old
+# retry-then-fail behaviour.
+ROTATION_WORTHY_KINDS = frozenset({failclass.SERVER, failclass.RATE_LIMIT})
+
+_RATE_LIMIT_MARKERS = ("429", "too many requests", "rate limit", "ratelimit")
+
+
+def _failure_kind(reason: str) -> str:
+    """Classify a failure/timeout event text. ``classify_failure`` covers the
+    timeout/server/invalid-output shapes; rate-limit-shaped text (429/quota)
+    is recognised on top so it joins the rotation-worthy set."""
+    kind = failclass.classify_failure(reason)
+    if kind in ROTATION_WORTHY_KINDS:
+        return kind
+    text = (reason or "").lower()
+    if any(m in text for m in _RATE_LIMIT_MARKERS):
+        return failclass.RATE_LIMIT
+    return kind
 
 
 def _retry_or_fail(
@@ -89,7 +128,20 @@ def _retry_or_fail(
     attempt: int,
     max_attempts: int,
     reason: str,
+    lane_blocks: int = 0,
 ) -> Transition:
+    kind = _failure_kind(reason)
+    if kind in ROTATION_WORTHY_KINDS:
+        # A transport/server/rate-limit failure spends the lane's patience,
+        # not the task's retries: park in BLOCKED_LANE with an exponential
+        # backoff instead of incrementing the attempt counter.
+        return Transition(
+            TaskState.BLOCKED_LANE,
+            (Action("schedule", reason=f"{kind}: {reason}".strip()[:200]),),
+            attempt_delta=0,
+            failure_class=kind,
+            backoff_seconds=backoff_seconds(lane_blocks),
+        )
     if attempt + 1 < max_attempts:
         return Transition(
             state,
@@ -145,6 +197,17 @@ def _received(event: Event, lim: _Limits) -> Transition | None:
     return Transition(TaskState.PLANNING, (Action("dispatch", Role.PLANNER),))
 
 
+def _blocked_lane(event: Event, lim: _Limits) -> Transition | None:
+    # Non-terminal wait for a healthy lane candidate. The wait itself never
+    # spends an attempt; only an explicit resume (``start``) or a healthy
+    # ``result`` for the resumed role ends it.
+    if event.type in ("start", "result") and event.ok:
+        role = event.role or Role.CODER
+        state = ROLE_STATE.get(role, TaskState.CODING)
+        return Transition(state, (Action("dispatch", role),), attempt_delta=0)
+    return None
+
+
 def _planning(event: Event, lim: _Limits) -> Transition | None:
     if event.type == "noop":
         # The planner found nothing to change (task already done / out of scope).
@@ -167,6 +230,42 @@ def _planning(event: Event, lim: _Limits) -> Transition | None:
             TaskState.PLANNING, Role.PLANNER, lim.attempt, lim.max_attempts, event.reason
         )
     return None
+
+
+def end_blocked_wait(event: Event | None = None) -> Transition | None:
+    """End a ``blocked:lane`` wait (a healthy candidate became available).
+
+    Feeds the event through the BLOCKED_LANE handler: an explicit resume
+    (``Event("start")``) or a healthy result returns the task to the resumed
+    role's state with a dispatch action and ``attempt_delta=0``. Returns
+    ``None`` for any other event, leaving the wait in place."""
+    ev = event or Event("start")
+    return _blocked_lane(ev, _Limits(0, 0, 0, 0, False, "never"))
+
+
+def record_route_rotate(
+    snapshot: Any,
+    *,
+    old_route: str = "",
+    new_route: str = "",
+) -> Event | None:
+    """Record a ``route.rotate`` event when the lane actually changes.
+
+    Pure helper: returns ``None`` unless the task is parked in BLOCKED_LANE
+    and a genuinely different route is offered, so callers cannot double-count
+    a no-op rotation. The returned event carries the route change in
+    ``reason``; it is the caller's job to feed it back through
+    :func:`transition` or the bus."""
+    state = getattr(snapshot, "state", None)
+    if state is not TaskState.BLOCKED_LANE:
+        return None
+    if not new_route or new_route == old_route:
+        return None
+    return Event(
+        "start",
+        ok=True,
+        reason=f"route.rotate: {old_route or '?'} -> {new_route}",
+    )
 
 
 def _coding(event: Event, lim: _Limits) -> Transition | None:
@@ -286,6 +385,7 @@ def _verdict(event: Event, lim: _Limits) -> Transition:
 _HANDLERS: dict[TaskState, Handler] = {
     TaskState.RECEIVED: _received,
     TaskState.WAIT_INPUT: _wait_input,
+    TaskState.BLOCKED_LANE: _blocked_lane,
     TaskState.PLANNING: _planning,
     TaskState.CODING: _coding,
     TaskState.REVISE: _revise,
@@ -304,6 +404,7 @@ def transition(
     self_assign: bool = False,
     gate: str = "never",
     debate_stop: str = "",
+    lane_blocks: int = 0,
 ) -> Transition:
     """Compute the next state and the actions the runtime must perform."""
 
@@ -333,6 +434,18 @@ def transition(
                 debate_stop,
             ),
         )
+        if result is not None and result.state is TaskState.BLOCKED_LANE and lane_blocks:
+            # Recompute the backoff from the number of times this task has
+            # already been blocked on the lane (the runtime tracks it).
+            result = Transition(
+                result.state,
+                result.actions,
+                attempt_delta=result.attempt_delta,
+                attempt_reset=result.attempt_reset,
+                revision_delta=result.revision_delta,
+                failure_class=result.failure_class,
+                backoff_seconds=backoff_seconds(lane_blocks),
+            )
         if result is not None:
             return result
     return Transition(state)
