@@ -31,5 +31,8 @@ data/*.lock
 # Knowledge graph build (rebuildable artifact, ~14 MB)
 graphify-out/
 
+# transient export used by `make audit`
+.audit-requirements.txt
+
 # Machine-local project registry: names paths outside the repo.
 projects.toml

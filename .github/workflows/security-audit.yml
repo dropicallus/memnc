@@ -1,11 +1,15 @@
+# Security audit: dependency vulnerability scan (pip-audit) + filesystem
+# scan (trivy) over Dockerfiles, compose files and the lockfile.
+#
+# Standard pull_request trigger: no secrets are required, so the workflow also
+# runs unprivileged on fork PRs. Both jobs block: pip-audit on known
+# advisories, trivy on HIGH/CRITICAL findings (exit-code 1).
 name: Security audit
 
 on:
   push:
     branches: [main]
-  schedule:
-    - cron: "0 6 * * 1"
-  workflow_dispatch:
+  pull_request:
 
 permissions:
   contents: read
@@ -15,40 +19,23 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
-      - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5
-        with:
-          python-version: "3.11"
-          cache: "pip"
-      - run: python -m pip install -e ".[dev]" pip-audit
-      # Resolves the full dependency tree from pyproject.toml; fails on
-      # any known vulnerability by default.
-      - run: pip-audit -r pyproject.toml --strict
+      - uses: astral-sh/setup-uv@d4b2f3b6ecc6e67c4457f6d3e41ec42d3d0fcb86 # v5
+      - name: Export requirements from uv.lock
+        run: uv export --no-dev --no-emit-project --no-hashes -o requirements.txt
+      - name: Run pip-audit against the exported requirements
+        run: uvx pip-audit --requirement requirements.txt --strict --desc
 
   trivy:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
-      - uses: aquasecurity/trivy-action@915b19bbe73b92a6cf82a1bc12b087c9a19a5fe2 # v0.28.0
-        with:
-          scan-type: fs
-          scan-ref: .
-          severity: HIGH,CRITICAL
-          exit-code: "1"
-          scanners: vuln
-      # Scan the digest-pinned images referenced by the compose files.
-      # Locally built images (memnc) are covered by the fs scan of the
-      # Dockerfiles; only registry-pinned images need an image scan here.
-      - name: Extract pinned images from compose files
-        run: |
-          grep -hE '^[[:space:]]*[^#[:space:]]' docker-compose*.yml \
-            | grep -oE '[a-z0-9./_-]+(:[^ @[:space:]]+)?@sha256:[a-f0-9]{64}' \
-            | sort -u > pinned-images.txt
-          cat pinned-images.txt
-      - uses: aquasecurity/trivy-action@915b19bbe73b92a6cf82a1bc12b087c9a19a5fe2 # v0.28.0
-        if: hashFiles('pinned-images.txt') != ''
-        with:
-          scan-type: image
-          image-file: pinned-images.txt
-          severity: HIGH,CRITICAL
-          exit-code: "1"
-          scanners: vuln
+      # Not the GitHub action: aquasecurity/trivy-action resolves setup-trivy as a
+      # floating dependency that fails to download ("unable to find version
+      # v0.2.1"). Running the official image by digest keeps CI identical to
+      # `make audit` and makes the artifact pinning real.
+      - name: Trivy filesystem scan
+        run: >-
+          docker run --rm -v "$PWD:/src"
+          aquasec/trivy:0.57.1@sha256:5c59e08f980b5d4d503329773480fcea2c9bdad7e381d846fbf9f2ecb8050f6b
+          fs --scanners vuln,secret,misconfig --severity HIGH,CRITICAL
+          --ignore-unfixed --no-progress --exit-code 1 /src

@@ -60,7 +60,7 @@ Generated from the Part I tables by `scripts/board.py`. Edit the rows, not this 
 | T11.25 | Workload identity: short-lived, attestable SPIFFE-compatible identities issued at enrol... | SUBMITTED |
 | T11.27 | Observability follows the OpenTelemetry GenAI semantic conventions (agent spans, token ... | SUBMITTED |
 
-### P2 — later (8)
+### P2 — later (7)
 
 | ID | Task | State |
 |---|---|---|
@@ -70,7 +70,6 @@ Generated from the Part I tables by `scripts/board.py`. Edit the rows, not this 
 | T9.8 | Twin collected by the orchestrator; mesh.resources.view request/reply endpoint (MM2) | WORKING |
 | T9.10 | Serving and control adapters: llauncher, Ollama, docker, llama-server (MM4, memnc.control) | WORKING |
 | T10.2 | Distribution and deployment | SUBMITTED |
-| T11.14 | Image pins by digest (nats, python) and pip-audit / trivy in CI — plan §21.4 item 2 | WORKING |
 | T11.15 | Container hardening profile as an opt-in override — plan §21.4 item 3 | SUBMITTED |
 
 ### Unranked (0)
@@ -101,9 +100,9 @@ None.
 | T11.31 | Research harness (kind = "research"): no worktree, run one command on a named node, rec... | DEFERRED |
 | T11.33 | Workflow executor: one workflow run becomes mesh tasks, one job per task, and the job's... | DEFERRED |
 
-### Completed (63)
+### Completed (64)
 
-T1.1, T1.2, T1.3, T1.5, T1.6, T2.1, T2.2, T2.3, T2.4, T2.5, T2.6, T3.1, T3.2, T3.3, T3.4, T3.5, T3.6, T3.7, T3.13, T3.9, T4.1, T4.3, T4.4, T4.5, T4.6, T4.8, T5.2, T5.7, T6.1, T6.8, T7.1, T7.3, T8.1, T8.2, T8.3, T8.4, T8.5, T8.6, T8.7, T8.8, T8.9, T9.1, T9.2, T9.3, T9.4, T9.5, T9.7, T9.9, T10.1, T10.3, T10.6, T10.7, T11.1, T11.8, T11.9, T11.10, T11.11, T11.22, T11.28, T11.23, T11.29, T11.30, T11.32
+T1.1, T1.2, T1.3, T1.5, T1.6, T2.1, T2.2, T2.3, T2.4, T2.5, T2.6, T3.1, T3.2, T3.3, T3.4, T3.5, T3.6, T3.7, T3.13, T3.9, T4.1, T4.3, T4.4, T4.5, T4.6, T4.8, T5.2, T5.7, T6.1, T6.8, T7.1, T7.3, T8.1, T8.2, T8.3, T8.4, T8.5, T8.6, T8.7, T8.8, T8.9, T9.1, T9.2, T9.3, T9.4, T9.5, T9.7, T9.9, T10.1, T10.3, T10.6, T10.7, T11.1, T11.8, T11.9, T11.10, T11.11, T11.14, T11.22, T11.28, T11.23, T11.29, T11.30, T11.32
 
 ### Canceled (2)
 
@@ -343,7 +342,7 @@ covered by CI, **not yet run on the live two-node mesh**.
 | T11.11 | Harness children get the allow-listed environment (`OPENCODE_ENV_PASS`, `PI_ENV_PASS`) | ✅ | PR #41 merged |
 | T11.12 | Token-mode branch removed from compose (`NATS_CONF:?` only) — plan §21.4 item 1 | ☐ | **P1** · still open: compose keeps the `NATS_TOKEN` branch; needs all nodes on seeds first |
 | T11.13 | NATS bind address: plan §21.2 says loopback by default, compose publishes 4222 and 6222 on all interfaces | 🟡 | **P1** · `NATS_BIND` defaults to 127.0.0.1 (commit d65aebd); a multi-host hub must set it; live check on the owner's hub open |
-| T11.14 | Image pins by digest (`nats`, `python`) and `pip-audit` / `trivy` in CI — plan §21.4 item 2 | 🟡 | **P2** · `.github/workflows/security-audit.yml` (pip-audit + trivy) written but still untracked; `nats:2.10-alpine` is tag-pinned and there is no `make audit` target |
+| T11.14 | Image pins by digest (`nats`, `python`) and `pip-audit` / `trivy` in CI — plan §21.4 item 2 | ✅ | **P2** · done: `nats:2.10-alpine` and `python:3.12-slim` are digest-pinned (compose, `docker/worker.Dockerfile`); `make audit` (pip-audit + trivy, trivy image pinned by digest) mirrors `.github/workflows/security-audit.yml`, now tracked; verified green in PR #56 |
 | T11.15 | Container hardening profile as an opt-in override — plan §21.4 item 3 | ☐ | **P2** · base compose stays simple by design |
 | T11.16 | Per-task subject isolation (NATS accounts) — plan §21.4 item 4 | ⏸ | only if untrusted nodes ever join |
 | T11.17 | SSH broker: workers never hold keys; each use needs human approval (Telegram or CLI). Also drops the `~/.ssh` and opencode-config mounts from worker containers (review F4) | ☐ | **P1** · new component, design agreed in principle, not built; mounts still present in compose |
@@ -378,7 +377,7 @@ covered by CI, **not yet run on the live two-node mesh**.
 - **P1 — next:** E4 (T4.1–T4.8, safety); E6 T6.7–T6.9 (capacity profile, probation, judge panel, plan §6.5); T3.13 evidence-delta stop; standards T11.24 (presence) and T11.25 (workload
   identity); T11.17 SSH broker; T11.18 signed messages; T2.6 foreign-agent routing through the standards; T11.26 A2A gateway and T11.27 OpenTelemetry (both raised from P2).
 - **P2 — later:** T3.14 ablation of arm V vs panel (gated by T3.12 and T6.9), T8.7 console, T8.8 Hermes through the standards, T9.4–T9.10 fleet work,
-  T10.2 distribution, T11.14 digest pins, T11.15 hardening profile.
+  T10.2 distribution, T11.15 hardening profile.
 - **⏸ deferred (kept, not removed):** E5 (ELITE), E6 except T6.1, T6.7, T6.8, T6.9, T7.4 (LoRA memory),
   T9.11 (cost model), T3.10 (swarm-to-human legibility). They resume after P0 gives evidence.
 
