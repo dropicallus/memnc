@@ -35,7 +35,7 @@ Generated from the Part I tables by `scripts/board.py`. Edit the rows, not this 
 | T11.7 | VRAM reservation released when the task is terminal | WORKING |
 | T11.20 | Live verification of #47 on both nodes (T11.1–T11.7) and the history rewrite (owner for... | SUBMITTED |
 
-### P1 — next (20)
+### P1 — next (19)
 
 | ID | Task | State |
 |---|---|---|
@@ -50,7 +50,6 @@ Generated from the Part I tables by `scripts/board.py`. Edit the rows, not this 
 | T4.2 | Mid-turn suspension: AWAITING_HUMAN + continuation cursor | SUBMITTED |
 | T6.7 | Capacity profile per node:model: candidate probation (20 tasks), Wilson-bound promotion... | WORKING |
 | T6.9 | Score panel: independent blind judges, log-odds pooling, ledger weights | SUBMITTED |
-| T11.12 | Token-mode branch removed from compose (NATS_CONF:? only) — plan §21.4 item 1 | SUBMITTED |
 | T11.13 | NATS bind address: plan §21.2 says loopback by default, compose publishes 4222 and 6222... | WORKING |
 | T11.17 | SSH broker: workers never hold keys; each use needs human approval (Telegram or CLI). A... | SUBMITTED |
 | T11.18 | Zero trust: signed messages checked against roster keys; per-node subject scopes; no sh... | SUBMITTED |
@@ -100,9 +99,9 @@ None.
 | T11.31 | Research harness (kind = "research"): no worktree, run one command on a named node, rec... | DEFERRED |
 | T11.33 | Workflow executor: one workflow run becomes mesh tasks, one job per task, and the job's... | DEFERRED |
 
-### Completed (64)
+### Completed (65)
 
-T1.1, T1.2, T1.3, T1.5, T1.6, T2.1, T2.2, T2.3, T2.4, T2.5, T2.6, T3.1, T3.2, T3.3, T3.4, T3.5, T3.6, T3.7, T3.13, T3.9, T4.1, T4.3, T4.4, T4.5, T4.6, T4.8, T5.2, T5.7, T6.1, T6.8, T7.1, T7.3, T8.1, T8.2, T8.3, T8.4, T8.5, T8.6, T8.7, T8.8, T8.9, T9.1, T9.2, T9.3, T9.4, T9.5, T9.7, T9.9, T10.1, T10.3, T10.6, T10.7, T11.1, T11.8, T11.9, T11.10, T11.11, T11.14, T11.22, T11.28, T11.23, T11.29, T11.30, T11.32
+T1.1, T1.2, T1.3, T1.5, T1.6, T2.1, T2.2, T2.3, T2.4, T2.5, T2.6, T3.1, T3.2, T3.3, T3.4, T3.5, T3.6, T3.7, T3.13, T3.9, T4.1, T4.3, T4.4, T4.5, T4.6, T4.8, T5.2, T5.7, T6.1, T6.8, T7.1, T7.3, T8.1, T8.2, T8.3, T8.4, T8.5, T8.6, T8.7, T8.8, T8.9, T9.1, T9.2, T9.3, T9.4, T9.5, T9.7, T9.9, T10.1, T10.3, T10.6, T10.7, T11.1, T11.8, T11.9, T11.10, T11.11, T11.12, T11.14, T11.22, T11.28, T11.23, T11.29, T11.30, T11.32
 
 ### Canceled (2)
 
@@ -340,7 +339,7 @@ covered by CI, **not yet run on the live two-node mesh**.
 | T11.9 | Approve/reject model requests: exact id or unique prefix of 6+ characters | ✅ | PR #41 merged; unit test in CI |
 | T11.10 | Bounded submission size, depth and revisions; submit failures reported | ✅ | PR #46 merged; unit tests in CI |
 | T11.11 | Harness children get the allow-listed environment (`OPENCODE_ENV_PASS`, `PI_ENV_PASS`) | ✅ | PR #41 merged |
-| T11.12 | Token-mode branch removed from compose (`NATS_CONF:?` only) — plan §21.4 item 1 | ☐ | **P1** · still open: compose keeps the `NATS_TOKEN` branch; needs all nodes on seeds first |
+| T11.12 | Token-mode branch removed from compose (`NATS_CONF:?` only) — plan §21.4 item 1 | ✅ | **P1** · done: compose requires `NATS_CONF`, the `NATS_TOKEN` branch and env are gone from both compose files, and `tests/test_nats_bind_default.py` guards against reintroducing token mode |
 | T11.13 | NATS bind address: plan §21.2 says loopback by default, compose publishes 4222 and 6222 on all interfaces | 🟡 | **P1** · `NATS_BIND` defaults to 127.0.0.1 (commit d65aebd); a multi-host hub must set it; live check on the owner's hub open |
 | T11.14 | Image pins by digest (`nats`, `python`) and `pip-audit` / `trivy` in CI — plan §21.4 item 2 | ✅ | **P2** · done: `nats:2.10-alpine` and `python:3.12-slim` are digest-pinned (compose, `docker/worker.Dockerfile`); `make audit` (pip-audit + trivy, trivy image pinned by digest) mirrors `.github/workflows/security-audit.yml`, now tracked; verified green in PR #56 |
 | T11.15 | Container hardening profile as an opt-in override — plan §21.4 item 3 | ☐ | **P2** · base compose stays simple by design |

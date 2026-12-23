@@ -88,11 +88,15 @@ _ORCH_PUB = [
 ]
 
 # meshctl / operator tooling: submit tasks, control commands, ledger reads.
+# mesh.model.decision: the human gate (meshctl decide) publishes its answer on
+# this subject; without it the approval lands in the ledger but never reaches
+# the workers, so the model keeps its old state (see 2026-12-13 retire bug).
 _OP_PUB = [
     "mesh.task.submit",
     "mesh.task.submit.>",
     "mesh.control",
     "mesh.ledger",
+    "mesh.model.decision",
     "$JS.>",  # KV reads go through the JS API
     "$O.>",  # object store chunks: cross-node task artifact transfer
     "_INBOX.>",

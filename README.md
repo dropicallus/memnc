@@ -126,8 +126,8 @@ Everything is environment-driven; see [`.env.example`](.env.example) for the ful
 | Variable | Default | Purpose |
 |---|---|---|
 | `NATS_URL` | `nats://127.0.0.1:4222` | NATS server |
-| `NATS_CONF` | — | NKey mode, recommended: the file `scripts/gen_nkeys.py` writes into `secrets/` |
-| `NATS_TOKEN` | — | token mode; scheduled for removal (roadmap T11.12) |
+| `NATS_CONF` | — | NKey mode (required): the file `scripts/gen_nkeys.py` writes into `secrets/`; shared-token mode was removed (roadmap T11.12) |
+| `NATS_BIND` | `127.0.0.1` | host interface the published NATS ports (4222/6222) bind to; set `0.0.0.0` **only** on a hub that must accept remote nodes |
 | `ALLOW_SHELL` | `true` | shell tool on worker nodes; `false` disables command execution |
 | `MESH_CLAIM` | `false` | claim model: workers claim claimable tasks; off = orchestrator dispatch |
 | `SELF_PIPELINE` | `true` | with `MESH_CLAIM`: the claiming worker runs the whole pipeline |
@@ -167,6 +167,10 @@ python3 -m venv .venv && .venv/bin/pip install -e ".[dev]"
 .venv/bin/python -m pytest            # unit tests, no NATS required
 ./scripts/e2e.sh                      # full end-to-end against a running mesh
 ```
+
+The compose files publish NATS as `${NATS_BIND:-127.0.0.1}`, so the default is loopback-only.
+A multi-host hub must set `NATS_BIND` to its LAN address (`0.0.0.0` or the hub IP); otherwise
+remote nodes lose the bus on the next restart. The bare `docker run` above is local-only.
 
 ## Layout
 
