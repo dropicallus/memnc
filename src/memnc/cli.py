@@ -37,7 +37,7 @@ from .backlog import (
 from .backup import dump_buckets, restore_buckets
 from .board_feed import claim_block
 from .bus import Bus
-from .config import Settings, get_settings, secret_text
+from .config import Settings, get_settings, require_nkeys_seed
 from .consolidate import consolidate_runs
 from .harnesses import get_harness
 from .roadmap import missing as missing_roadmap_rows
@@ -66,25 +66,12 @@ from .wol import WolWaker, send_wol
 
 
 async def _connect(settings: Settings):
-    # H4: NKey mode mirrors bus.py — the seed replaces the token and the
-    # configured seed path must exist (fail closed, no token fallback).
-    if settings.nats_nkeys_seed:
-        seed_path = settings.nats_nkeys_seed
-        if not os.path.isfile(seed_path):
-            raise RuntimeError(
-                f"NATS_NKEYS_SEED set to {seed_path!r} but the file does not "
-                "exist — refusing to fall back to the shared token (fail closed)."
-            )
-        return await nats.connect(
-            settings.nats_servers,
-            nkeys_seed=seed_path,
-            name=f"meshctl-{settings.node_name}",
-            max_reconnect_attempts=2,
-            connect_timeout=5,
-        )
+    # NKey mode mirrors bus.py — the seed replaces the token and the configured
+    # seed path must exist (fail closed, no token fallback).
+    seed_path = require_nkeys_seed(settings)
     return await nats.connect(
         settings.nats_servers,
-        token=secret_text(settings.nats_token),
+        nkeys_seed=seed_path,
         name=f"meshctl-{settings.node_name}",
         max_reconnect_attempts=2,
         connect_timeout=5,

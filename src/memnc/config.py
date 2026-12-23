@@ -32,6 +32,29 @@ def host_reachable_url(url: str, *, in_container: bool) -> str:
 _UNSET = object()
 
 
+def require_nkeys_seed(settings: Settings) -> str:
+    """Return the configured NKey seed path or fail closed with a fixable error.
+
+    The shared NATS token was removed; there is no unauthenticated or
+    token fallback. Every transport client goes through this check so a
+    missing seed is a clear configuration error, not an AttributeError or a
+    retry storm.
+    """
+    seed_path = settings.nats_nkeys_seed
+    if not seed_path:
+        raise RuntimeError(
+            "NATS_NKEYS_SEED is not set — the shared NATS token was removed. "
+            "Set NATS_NKEYS_SEED to this node's NKey seed file "
+            "(e.g. secrets/operator.nk for meshctl) (fail closed)."
+        )
+    if not os.path.isfile(seed_path):
+        raise RuntimeError(
+            f"NATS_NKEYS_SEED set to {seed_path!r} but the file does not "
+            "exist — refusing to fall back to the shared token (fail closed)."
+        )
+    return seed_path
+
+
 class Settings(BaseSettings):
     model_config = SettingsConfigDict(
         env_file=".env",

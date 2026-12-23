@@ -5,7 +5,6 @@ from __future__ import annotations
 import asyncio
 import json
 import logging
-import os
 import time
 from typing import Any
 
@@ -30,7 +29,7 @@ from nats.js.errors import (
 
 from . import acl
 from .capacity import Phase, Profile
-from .config import Settings, secret_text
+from .config import Settings, require_nkeys_seed
 from .observations import OBSERVATIONS_BUCKET, TaskObservation
 from .pheromone import PheromoneStore
 from .revocation import (
@@ -207,35 +206,21 @@ class Bus:
         """
         attempts = attempts or self.settings.nats_connect_attempts
         backoff_max = self.settings.nats_connect_backoff_max_s
+        # H4: an NKey seed replaces the shared token entirely — the seed is the
+        # node's transport identity, proven by a challenge-response signature
+        # handshake at connect time. A missing/invalid seed fails immediately
+        # instead of spending the whole retry budget on a configuration error.
+        seed_path = require_nkeys_seed(self.settings)
         last_error: Exception | None = None
         for attempt in range(1, attempts + 1):
             try:
-                # H4: an NKey seed replaces the shared token entirely —
-                # the seed is the node's transport identity, proven by a
-                # challenge-response signature handshake at connect time.
-                seed_path = self.settings.nats_nkeys_seed
-                if seed_path:
-                    if not os.path.isfile(seed_path):
-                        raise RuntimeError(
-                            f"NATS_NKEYS_SEED set to {seed_path!r} but the file "
-                            "does not exist — refusing to fall back to the "
-                            "shared token (fail closed)."
-                        )
-                    self.nc = await nats.connect(
-                        self.settings.nats_servers,
-                        nkeys_seed=seed_path,
-                        name=self.settings.nats_name or self.settings.node_name,
-                        max_reconnect_attempts=-1,
-                        reconnect_time_wait=1,
-                    )
-                else:
-                    self.nc = await nats.connect(
-                        self.settings.nats_servers,
-                        token=secret_text(self.settings.nats_token),
-                        name=self.settings.nats_name or self.settings.node_name,
-                        max_reconnect_attempts=-1,
-                        reconnect_time_wait=1,
-                    )
+                self.nc = await nats.connect(
+                    self.settings.nats_servers,
+                    nkeys_seed=seed_path,
+                    name=self.settings.nats_name or self.settings.node_name,
+                    max_reconnect_attempts=-1,
+                    reconnect_time_wait=1,
+                )
                 break
             except Exception as exc:  # noqa: BLE001 - retry any connect failure
                 last_error = exc
