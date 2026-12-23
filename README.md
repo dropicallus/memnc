@@ -39,7 +39,7 @@ docker compose up --build -d
 python3 -m venv .venv
 .venv/bin/pip install -e ".[dev]"
 
-export NATS_URL=nats://127.0.0.1:4222 NATS_TOKEN=dev-token
+export NATS_URL=nats://127.0.0.1:4222 NATS_NKEYS_SEED="$PWD/secrets/operator.nk"
 .venv/bin/meshctl doctor
 
 TASK_ID=$(.venv/bin/meshctl submit "Create hello.py that prints hello from the mesh")
