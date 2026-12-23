@@ -30,8 +30,8 @@ def test_parked_deadlock_escalation_parks_the_task(monkeypatch):
     bus = FakeBus()
     worker = Worker(settings, bus=bus)
 
-    async def fake_feedback(coder_model, critic_model, *, verdict_rejected=None):
-        rep = SimpleNamespace(consecutive_rejections=0, retired=False, critic_streak=1)
+    async def fake_feedback(coder_model, critic_model, *, approved=True):
+        rep = SimpleNamespace(consecutive_rejections=1, retired=False, critic_streak=0)
         return rep, rep
 
     bus.record_critic_feedback = fake_feedback

@@ -78,7 +78,6 @@ from .schema import (
     new_id,
     reputation_key,
     should_propose_retirement,
-    should_separate_critic,
 )
 from .sim import SimStore, default_path
 from .synergy import (
@@ -2200,6 +2199,19 @@ class Worker:
     # -- ledger-based self-claiming -------------------------------------
     async def _propose_retirement(self, model: str, rep) -> None:
         """raise a human-gated retirement proposal for a rejected model."""
+        # One open proposal is a question for the human, not a queue entry:
+        # re-proposing the same model on every further rejection produced
+        # duplicate requests that could never be decided individually.
+        try:
+            existing = await self.bus.list_model_requests()
+        except Exception:  # noqa: BLE001 - dedupe is best effort
+            existing = []
+        if any(
+            r.model == model and r.action == "retire" and r.status == "pending"
+            for r in existing
+        ):
+            log.info("retirement proposal already pending", extra={"model": model})
+            return
         request = ModelRequest(
             request_id=new_id(),
             model=model,
@@ -2676,10 +2688,10 @@ class Worker:
                 parked_reason: str | None = None
                 try:
                     rejected = not snapshot.critique.approved
-                    coder_rep, critic_rep = await self.bus.record_critic_feedback(
+                    coder_rep, _critic_rep = await self.bus.record_critic_feedback(
                         coder_model,
                         critic_model,
-                        verdict_rejected=rejected,
+                        approved=snapshot.critique.approved,
                     )
                     # Coder: propose retirement once its rejection streak
                     # reaches the threshold.
@@ -2687,14 +2699,12 @@ class Worker:
                         coder_rep, self.settings.retire_threshold
                     ):
                         await self._propose_retirement(coder_model, coder_rep)
-                    # Critic: a critic whose verdicts keep being
-                    # overturned is itself unreliable; separate it once its
-                    # streak reaches the threshold.
-                    if (
-                        critic_rep.critic_streak >= self.settings.retire_threshold
-                        and should_separate_critic(critic_rep, self.settings.retire_threshold)
-                    ):
-                        await self._propose_retirement(critic_model, critic_rep)
+                    # Critic blame only comes from an actually overturned
+                    # verdict (critic_overturned=True on the call above), not
+                    # from the ordinary reject this branch just recorded.
+                    # Critic separation is therefore not raised here: an
+                    # ordinary criticism says the coder failed, not that the
+                    # critic is unreliable.
                     # A critic-coder deadlock streak
                     # (consecutive rejections up to deadlock_streak_threshold)
                     # escalates through the review ladder instead of a silent
@@ -2703,14 +2713,14 @@ class Worker:
                     if (
                         rejected
                         and self.settings.deadlock_streak_threshold > 0
-                        and critic_rep.critic_streak
+                        and coder_rep.consecutive_rejections
                         >= self.settings.deadlock_streak_threshold
                     ):
                         stepped = await escalation.escalate_stuck(
                             self.bus,
                             snapshot,
                             f"critic-coder deadlock: "
-                            f"{critic_rep.critic_streak} consecutive rejections",
+                            f"{coder_rep.consecutive_rejections} consecutive rejections",
                             settings=self.settings,
                             kind=escalation.DEADLOCK_ESCALATION,
                         )
@@ -2721,7 +2731,7 @@ class Worker:
                             parked_reason = (
                                 f"stuck escalation rung {stepped.rung}: "
                                 f"critic-coder deadlock "
-                                f"({critic_rep.critic_streak} consecutive rejections)"
+                                f"({coder_rep.consecutive_rejections} consecutive rejections)"
                             )
                 except Exception:  # noqa: BLE001 - reputation is best effort
                     log.warning("reputation recording failed", exc_info=True)

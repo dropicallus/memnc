@@ -565,36 +565,45 @@ class Bus:
         coder_model: str,
         critic_model: str,
         *,
-        verdict_rejected: bool | None = None,
+        approved: bool,
+        critic_overturned: bool = False,
     ) -> tuple[ModelReputation, ModelReputation]:
-        """Record a feedback event that touches *both* the coder and critic.
+        """Record a critique outcome for the coder, and critic blame only if the
+        critic's verdict itself was overturned.
 
-        When the critic has rejected a coder output ``k`` times in a row
-        (``verdict_rejected=True`` is passed from the k-th rejection), the
-        coder gets ``-1`` reputation *and* the critic that issued those
-        verdicts also gets ``-1`` (its own outputs are being flagged as
-        wrong). A non-rejection clears both streaks.
+        The previous version treated every rejection by the critic as evidence
+        that the critic was unreliable. That inverted the roles: a critic
+        rejecting an output is doing its job, and a model that serves as both
+        coder and critic got its coder streak overwritten by the critic write.
 
-        Returns the updated (coder_rep, critic_rep) pair. Best effort: a
-        missing critic reputation defaults to a fresh entry.
+        ``approved`` is the critique's verdict on the coder. ``critic_overturned``
+        is only true when a stronger judge / discuss panel found that verdict
+        wrong; an ordinary rejection does not touch the critic's counters.
         """
         coder_rep = await self.get_reputation(coder_model)
-        critic_rep = await self.get_reputation(critic_model)
-        if verdict_rejected:
+        same_model = coder_model == critic_model
+        critic_rep = coder_rep if same_model else await self.get_reputation(critic_model)
+        if approved:
+            coder_rep.approvals += 1
+            coder_rep.consecutive_rejections = 0
+        else:
             coder_rep.rejections += 1
             coder_rep.consecutive_rejections += 1
-            critic_rep.rejections += 1  # critic penalized too
+        if critic_overturned:
+            if not same_model:
+                critic_rep.rejections += 1
             critic_rep.critic_streak += 1
             critic_rep.unreliable += 1
         else:
-            coder_rep.approvals += 1
-            coder_rep.consecutive_rejections = 0
             critic_rep.critic_streak = 0
         coder_rep.updated_at = now_iso()
         critic_rep.updated_at = now_iso()
         assert self.kv is not None
         await self.kv.put(reputation_key(coder_model), coder_rep.model_dump_json().encode())
-        await self.kv.put(reputation_key(critic_model), critic_rep.model_dump_json().encode())
+        if not same_model:
+            await self.kv.put(
+                reputation_key(critic_model), critic_rep.model_dump_json().encode()
+            )
         return coder_rep, critic_rep
 
     async def list_reputation(self) -> list[ModelReputation]:
