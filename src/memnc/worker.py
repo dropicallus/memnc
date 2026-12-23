@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import hashlib
 import json
 import logging
@@ -21,7 +22,7 @@ from .artifacts import ArtifactError, ArtifactStore, base_manifest, deleted_sinc
 from .backends import make_backend
 from .bus import Bus, emit_debate
 from .config import Settings, get_settings, secret_text
-from .fsm import Event, done_block_reason, transition
+from .fsm import STATE_ROLE, Event, done_block_reason, transition
 from .fsutil import (
     PathEscapeError,
     apply_artifacts,
@@ -46,13 +47,13 @@ from .roles import (
 )
 from .safety_guard import REQUIRE_APPROVAL, SafetyGuard
 from .scheduling import fit, placement_for, rest_split
+from .schema import ROLE_OUTPUT as _OUTPUT_SCHEMA
 from .schema import (
-    ROLE_OUTPUT as _OUTPUT_SCHEMA,
-)
-from .schema import (
+    STEP_HEARTBEAT_S,
     SUBJECT_HEARTBEAT,
     SUBJECT_RESULT,
     SUBJECT_SHUTDOWN,
+    SUBJECT_STEP,
     SUBJECT_SUBMIT_NODE,
     TERMINAL_STATES,
     Background,
@@ -64,6 +65,7 @@ from .schema import (
     Envelope,
     FileArtifact,
     InstanceInfo,
+    Kind,
     MessageTuple,
     ModelRequest,
     NodeInfo,
@@ -76,7 +78,6 @@ from .schema import (
     new_id,
     reputation_key,
     should_propose_retirement,
-    should_separate_critic,
 )
 from .sim import SimStore, default_path
 from .synergy import (
@@ -99,6 +100,46 @@ from .worktree import (
 log = logging.getLogger(__name__)
 
 
+# A dead backend announces itself in three shapes: as an httpx exception, as
+# an HTTP status line, and — most often on this mesh — as plain text from a
+# coder harness or a subprocess ("ECONNREFUSED 172.17.0.1:8084"). The last
+# shape used to take the normal FSM path and burn an attempt, so nine of 48
+# tasks on 16.12. died on an environment fault that had nothing to do with
+# their content.
+_TRANSPORT_MARKERS = (
+    "econnrefused",
+    "connection refused",
+    "connect call failed",
+    "all connection attempts failed",
+    "connection error",
+    "connecterror",
+    "connect timeout",
+    "read timeout",
+    "connection reset by peer",
+    "server disconnected",
+    "no route to host",
+    "temporary failure in name resolution",
+    "502 bad gateway",
+    "503 service unavailable",
+    "504 gateway timeout",
+    "http 502",
+    "http 503",
+    "http 504",
+    "no model served",
+    "model not found",
+)
+
+
+def is_transport_error(text: str) -> bool:
+    """True when an error *string* names a dead/absent inference backend."""
+    low = (text or "").lower()
+    if not low:
+        return False
+    if "context" in low or "exceed" in low:
+        return False
+    return any(marker in low for marker in _TRANSPORT_MARKERS)
+
+
 def is_model_fault(exc: BaseException) -> bool:
     """True when a step died on a HARD model/backend fault.
 
@@ -119,7 +160,7 @@ def is_model_fault(exc: BaseException) -> bool:
         if "context" in low or "exceed" in low:
             return False
         return True
-    return False
+    return is_transport_error(text)
 
 
 async def _no_tool(name: str, arguments: dict) -> str:  # pragma: no cover
@@ -172,8 +213,37 @@ async def probe_backend(
 
     Returns ``(ok, error)``; the error string never contains the api key.
     """
+    import json
     import urllib.error
     import urllib.request
+
+    def _model_ids(body: bytes) -> list[str]:
+        """Model ids in an OpenAI ``/v1/models`` or Ollama ``/api/tags`` body.
+
+        An empty answer with status 200 is the interesting case: a server that
+        is still loading its weights (or a proxy in front of nothing) answers
+        the route but serves no model, and a claim there is a guaranteed
+        transport death halfway through the task.
+        """
+        try:
+            data = json.loads(body or b"{}")
+        except (ValueError, TypeError):
+            return []
+        if isinstance(data, dict):
+            items = data.get("data", data.get("models"))
+        else:
+            items = data
+        if not isinstance(items, list):
+            return []
+        ids = []
+        for item in items:
+            if isinstance(item, dict):
+                name = item.get("id") or item.get("name") or item.get("model")
+                if name:
+                    ids.append(str(name))
+            elif isinstance(item, str):
+                ids.append(item)
+        return ids
 
     def _probe() -> tuple[bool, str]:
         last = "unreachable"
@@ -192,8 +262,13 @@ async def probe_backend(
                 with urllib.request.urlopen(  # noqa: S310 - configured internal URL
                     request, timeout=timeout
                 ) as resp:
-                    resp.read()
+                    body = resp.read()
+                if path == "/health":
+                    # last resort only: the route exists, say nothing about it
                     return True, ""
+                if _model_ids(body):
+                    return True, ""
+                return False, f"no model served on {path}"
             except urllib.error.HTTPError as exc:
                 last = f"HTTP {exc.code} on {path}"
                 if exc.code == 404:
@@ -459,6 +534,10 @@ class Worker:
         # and heartbeat can report what is running.
         self._active: set[asyncio.Task] = set()
         self._active_ids: dict[asyncio.Task, str] = {}
+        # Anything claimed before this instant belongs to a previous process:
+        # a restart reuses the instance id, so the ledger cannot tell the dead
+        # process from this one by claimed_by alone.
+        self._boot_epoch = time.time()
         self._slots = asyncio.Semaphore(self.settings.max_concurrency)
         self._subscription = None
         self._written_files: dict[str, str] = {}
@@ -471,6 +550,10 @@ class Worker:
         # hard model fault (avoids immediately re-winning the very
         # task that just died on this instance).
         self._model_fault_until: float = 0.0
+        # Consecutive lane faults without a successful step in between. A
+        # dead backend stays dead: the stand-down doubles per repeat (capped)
+        # instead of retrying the same corpse every two minutes.
+        self._fault_streak: int = 0
         # Cached readiness of this node's inference backend. Starts
         # optimistic; the first heartbeat/claim poll replaces it with a real
         # probe so a dead :8095 keeps the node out of the pool.
@@ -528,6 +611,10 @@ class Worker:
     # -- lifecycle ---------------------------------------------------------
     async def start(self) -> None:
         await self.bus.connect()
+        # A restart inherits its own claims from the dead process. Releasing
+        # them here is the only thing that keeps the task out of an ~80 min
+        # wait for claim_ttl (critic timeout doubled).
+        await self._release_dead_claims()
         Path(self.settings.workspace_root).mkdir(parents=True, exist_ok=True)
         if self.backend is None:
             self.backend = make_backend(self.settings)
@@ -889,6 +976,7 @@ class Worker:
                         disk_models=list(self._disk_models),
                         vram_gb=self.settings.node_vram_gb,
                         gpu=self.settings.node_gpu,
+                        labels=self.settings.label_list,
                         # The harness this node's instances run by default;
                         # a task may override it via TaskSubmission.
                         harness=self.settings.harness_coder,
@@ -1006,10 +1094,16 @@ class Worker:
         if snapshot.state in TERMINAL_STATES:
             # A command that outlived its task (redelivery after a finish or
             # cancel) must not run again: its side effects are already decided.
+            # Acknowledge it with a terminal/not-run reason instead of a silent
+            # ack, so the sender sees the refusal; execution is skipped.
             log.info(
                 "skipping command for a finished task",
                 extra={"task_id": envelope.task_id, "command_id": envelope.id},
             )
+            try:
+                await self.bus.publish_command_ack(envelope, "terminal-not-run")
+            except Exception:  # noqa: BLE001 - the ack is best effort
+                log.debug("command ack publish failed", exc_info=True)
             await message.ack()
             return
         # planner allocation gate — a command with an alloc claim is for
@@ -1152,14 +1246,36 @@ class Worker:
             },
         )
         try:
-            result = await asyncio.wait_for(self._run(envelope, snapshot), timeout=timeout_s + 5)
+            result = await asyncio.wait_for(self._run_with_beats(envelope, snapshot), timeout=timeout_s + 5)
         except TimeoutError:
-            result = ResultPayload(ok=False, error="worker timed out")
+            result = ResultPayload(ok=False, error="worker timed out", fault="model")
         except Exception as exc:  # noqa: BLE001
             log.exception("agent run failed", extra={"task_id": envelope.task_id})
-            result = ResultPayload(ok=False, error=f"{type(exc).__name__}: {exc}")
+            result = ResultPayload(
+                ok=False,
+                error=f"{type(exc).__name__}: {exc}",
+                fault="model" if is_model_fault(exc) else "",
+            )
 
         self._record_budget_outcome(envelope, result)
+        if result.ok:
+            self._fault_streak = 0
+
+        # P1.1/T3.19: a lane fault is not a content failure. In the command
+        # path the orchestrator would only see ok=False and burn an attempt,
+        # so the worker releases the claim itself — same contract as the
+        # self-pipeline recycle.
+        if (
+            not result.ok
+            and result.fault == "model"
+            and self.settings.model_fault_recycle
+        ):
+            fresh = await self.bus.get_snapshot(snapshot.task_id) or snapshot
+            await self._model_fault_recycle(
+                fresh, envelope.role or self.role, result
+            )
+            await message.ack()
+            return
 
         result_envelope = Envelope(
             task_id=envelope.task_id,
@@ -1345,6 +1461,7 @@ class Worker:
                 model,
                 harness_name,
                 acceptance=str((envelope.payload or {}).get("acceptance") or ""),
+                declared_changes=(envelope.payload or {}).get("changes"),
             )
         self._written_files = {}
         tools = self._role_tools(role)
@@ -1446,6 +1563,10 @@ class Worker:
                         tool_steps=run.tool_steps,
                         artifact_sizes=verify_artifacts(root, checked_files(output)),
                         artifact_lines=artifact_line_counts(root, checked_files(output)),
+                        # Same marker as the harness path: a declared read-only
+                        # step has no artifact by design, so the ship gate must
+                        # not read the empty delivery as a failed one.
+                        no_change="read-only-step",
                     )
                 files_ = getattr(output, "files", None) or []
                 return ResultPayload(
@@ -1628,6 +1749,7 @@ class Worker:
         model: str,
         harness_name: str = "",
         acceptance: str = "",
+        declared_changes: bool | None = None,
     ) -> ResultPayload:
         """Run the coder role through an external harness (workspace state).
 
@@ -1706,7 +1828,11 @@ class Worker:
         except Exception as exc:  # noqa: BLE001
             if task is not None:
                 await task.close(discard=True)
-            return ResultPayload(ok=False, error=f"harness error: {exc}")
+            return ResultPayload(
+                ok=False,
+                error=f"harness error: {exc}",
+                fault="model" if is_model_fault(exc) else "",
+            )
         log.info(
             "harness result",
             extra={
@@ -1723,9 +1849,13 @@ class Worker:
         if not result.ok:
             if task is not None:
                 await task.close(discard=True)
+            error_text = result.error or f"harness {harness_name} failed"
             return ResultPayload(
                 ok=False,
-                error=result.error or f"harness {harness_name} failed",
+                error=error_text,
+                # A harness that cannot reach its backend reports the
+                # transport error as text, not as an exception.
+                fault="model" if is_transport_error(error_text) else "",
                 tool_steps=result.tool_events,
             )
         changed = (
@@ -1755,6 +1885,34 @@ class Worker:
                 ok=False,
                 error="python syntax error: " + "; ".join(errors),
                 tool_steps=result.tool_events,
+            )
+        if declared_changes is False:
+            # The planner declared this step read-only ("changes": false =
+            # analysis, review, running a check; roles.py). There is no
+            # artifact to commit by design, so an empty diff is the expected
+            # outcome and the summary *is* the deliverable. Before this branch
+            # every orientation step run through a harness died with "harness
+            # produced no file changes" and took its parent fanout with it.
+            if changed:
+                if task is not None:
+                    await task.close(discard=True)
+                return ResultPayload(
+                    ok=False,
+                    error=(
+                        "plan declared changes=false (read-only step) but the "
+                        f"harness edited {len(changed)} file(s): "
+                        + ", ".join(sorted(changed)[:5])
+                    ),
+                    tool_steps=result.tool_events,
+                )
+            if task is not None:
+                await task.close(discard=True)
+            return ResultPayload(
+                ok=True,
+                output={"summary": result.summary or "", "files": [], "read_only": True},
+                prompt_version=PROMPT_VERSION,
+                tool_steps=result.tool_events,
+                no_change="read-only-step",
             )
         if not changed:
             # A harness can exit 0 having only *announced* the edit ("Now I'll
@@ -2041,6 +2199,19 @@ class Worker:
     # -- ledger-based self-claiming -------------------------------------
     async def _propose_retirement(self, model: str, rep) -> None:
         """raise a human-gated retirement proposal for a rejected model."""
+        # One open proposal is a question for the human, not a queue entry:
+        # re-proposing the same model on every further rejection produced
+        # duplicate requests that could never be decided individually.
+        try:
+            existing = await self.bus.list_model_requests()
+        except Exception:  # noqa: BLE001 - dedupe is best effort
+            existing = []
+        if any(
+            r.model == model and r.action == "retire" and r.status == "pending"
+            for r in existing
+        ):
+            log.info("retirement proposal already pending", extra={"model": model})
+            return
         request = ModelRequest(
             request_id=new_id(),
             model=model,
@@ -2089,6 +2260,64 @@ class Worker:
             f"{self.settings.node_name}~{self.role.value}~"
             f"{self.settings.model_for(self.role)}~{self.settings.harness_coder}"
         )
+
+    async def _release_dead_claims(self) -> None:
+        """Hand back claims this instance held in a previous process.
+
+        ``claimed_by`` names the instance, not the process, so after a crash
+        the ledger still shows the dead process as owner. The stale reaper only
+        fires after ``claim_ttl`` (critic timeout + grace, doubled — ~80 min
+        with the current .env), and until then nobody else may take the task.
+        A claim older than this process therefore cannot be in flight here and
+        is released (compare-and-set, counted as a reap by the ledger).
+
+        Best effort: a broken sweep must never keep a worker from starting.
+        """
+        try:
+            me = self._instance_id()
+        except Exception:  # noqa: BLE001 - settings may be partial in tests
+            return
+        try:
+            snapshots = await self.bus.list_tasks()
+        except Exception:  # noqa: BLE001 - startup probe, not a gate
+            log.warning("dead-claim sweep skipped: ledger unreadable", exc_info=True)
+            return
+        released = 0
+        for snapshot in snapshots:
+            if snapshot.claimed_by != me:
+                continue
+            if snapshot.state in TERMINAL_STATES or snapshot.needs_human:
+                continue
+            if snapshot.claimed_at_epoch >= self._boot_epoch:
+                continue  # claimed by this process, i.e. genuinely in flight
+            role = STATE_ROLE.get(snapshot.state)
+            try:
+                reaped = await self.bus.release_claim(
+                    snapshot.task_id,
+                    "worker restarted: claim left by a previous process",
+                    role=role,
+                )
+            except Exception:  # noqa: BLE001 - one bad task must not stop the rest
+                log.warning(
+                    "dead-claim release failed",
+                    extra={"task_id": snapshot.task_id},
+                    exc_info=True,
+                )
+                continue
+            if reaped is None:
+                continue  # ownership moved in the meantime
+            released += 1
+            try:
+                await self.bus.emit_event(
+                    reaped, "claim.reaped", "worker restarted: dead claim"
+                )
+            except Exception:  # noqa: BLE001 - notification only
+                log.debug("claim.released emit failed", exc_info=True)
+        if released:
+            log.warning(
+                "released claims of the previous process",
+                extra={"count": released, "instance": me},
+            )
 
     async def _claim_loop(self) -> None:
         """Poll the ledger and CAS-claim tasks matching our next role.
@@ -2174,6 +2403,12 @@ class Worker:
                         rep = await self.bus.get_reputation(needs.model)
                         if rep.retired:
                             continue
+                    # P0.1: the probe at the top of the poll can be a TTL old,
+                    # and the claim is the only place where a dead lane costs
+                    # real work (post-claim dispatch dies against 8084). Ask
+                    # once more, uncached, right before taking the task.
+                    if not await self._backend_ready(force=True):
+                        break
                     claimed = await self.bus.try_claim(
                         snapshot.task_id,
                         worker_id,
@@ -2254,7 +2489,7 @@ class Worker:
             try:
                 timeout_s = float(self.settings.timeout_for(role))
                 result = await asyncio.wait_for(
-                    self._run(envelope, snapshot), timeout=timeout_s + 5
+                    self._run_with_beats(envelope, snapshot), timeout=timeout_s + 5
                 )
             except TimeoutError:
                 result = ResultPayload(ok=False, error="worker timed out", fault="model")
@@ -2265,6 +2500,12 @@ class Worker:
                     error=f"{type(exc).__name__}: {exc}",
                     fault="model" if is_model_fault(exc) else "",
                 )
+
+            # A step that completed proves the lane works again: a later fault
+            # is a new event, not a continuation, and starts at the base
+            # cooldown again.
+            if result.ok:
+                self._fault_streak = 0
 
             # Slice A (fallback-by-rotation): a HARD model fault (backend
             # unreachable, HTTP 404/5xx, timeout) must not fail the task
@@ -2297,6 +2538,66 @@ class Worker:
             # Busy bookkeeping lives in _start()/_active now; nothing to reset.
             pass
 
+    async def _run_with_beats(
+        self, envelope: Envelope, snapshot: TaskSnapshot
+    ) -> ResultPayload:
+        """Run one step while telling the orchestrator it is still alive.
+
+        The node heartbeat only proves the *process* lives; a step that hangs
+        on a dead backend looks identical to one that is thinking. The beat
+        carries the task id and role so the orchestrator can mark exactly this
+        claim as stalled instead of guessing from claim age.
+        """
+        beat = asyncio.create_task(self._beat_while_running(envelope, snapshot))
+        try:
+            return await self._run(envelope, snapshot)
+        finally:
+            beat.cancel()
+            with contextlib.suppress(asyncio.CancelledError):
+                await beat
+
+    async def _beat_while_running(
+        self, envelope: Envelope, snapshot: TaskSnapshot
+    ) -> None:
+        started = time.time()
+        while True:
+            await asyncio.sleep(STEP_HEARTBEAT_S)
+            try:
+                await self.bus.publish_envelope(
+                    SUBJECT_STEP.format(task_id=snapshot.task_id),
+                    Envelope(
+                        task_id=snapshot.task_id,
+                        trace_id=snapshot.trace_id,
+                        kind=Kind.EVENT,
+                        role=envelope.role,
+                        node=self.settings.node_name,
+                        state=snapshot.state,
+                        attempt=snapshot.attempt,
+                        payload={
+                            # the orchestrator keys beats by the claim identity
+                            # (host~role~model~harness), not by node:role.
+                            "claimed_by": self._instance_id(),
+                            "role": (envelope.role.value if envelope.role else ""),
+                            "elapsed_s": int(time.time() - started),
+                        },
+                    ),
+                )
+            except Exception:  # noqa: BLE001 - a beat is never worth a crash
+                log.debug("step beat failed", exc_info=True)
+
+    def _fault_cooldown_s(self) -> float:
+        """Stand-down for the next claim: base, doubling per repeat, capped.
+
+        ``model_fault_cooldown_s`` (120 s) is the right pause for a hiccup
+        that a rotation can paper over. It is too short for a backend that is
+        gone: the node would keep re-winning and re-losing tasks. Cap at 15 min
+        so a recovered backend is picked up again within one task cycle.
+        """
+        base = float(self.settings.model_fault_cooldown_s)
+        if base <= 0:
+            return 0.0
+        return min(base * (2 ** min(self._fault_streak, 4)), 900.0)
+
     async def _model_fault_recycle(
         self, snapshot: TaskSnapshot, role: Role, result: ResultPayload
     ) -> None:
@@ -2308,7 +2609,8 @@ class Worker:
         ``attempt`` is untouched (an infra death is not a model failure and
         must not consume the weak->strong budget, see bus.release_claim).
         """
-        self._model_fault_until = time.time() + self.settings.model_fault_cooldown_s
+        self._model_fault_until = time.time() + self._fault_cooldown_s()
+        self._fault_streak += 1
         reason = f"model fault: {result.error or 'unknown'}"
         released = await self.bus.release_claim(snapshot.task_id, reason, role=role)
         log.warning(
@@ -2386,10 +2688,10 @@ class Worker:
                 parked_reason: str | None = None
                 try:
                     rejected = not snapshot.critique.approved
-                    coder_rep, critic_rep = await self.bus.record_critic_feedback(
+                    coder_rep, _critic_rep = await self.bus.record_critic_feedback(
                         coder_model,
                         critic_model,
-                        verdict_rejected=rejected,
+                        approved=snapshot.critique.approved,
                     )
                     # Coder: propose retirement once its rejection streak
                     # reaches the threshold.
@@ -2397,14 +2699,12 @@ class Worker:
                         coder_rep, self.settings.retire_threshold
                     ):
                         await self._propose_retirement(coder_model, coder_rep)
-                    # Critic: a critic whose verdicts keep being
-                    # overturned is itself unreliable; separate it once its
-                    # streak reaches the threshold.
-                    if (
-                        critic_rep.critic_streak >= self.settings.retire_threshold
-                        and should_separate_critic(critic_rep, self.settings.retire_threshold)
-                    ):
-                        await self._propose_retirement(critic_model, critic_rep)
+                    # Critic blame only comes from an actually overturned
+                    # verdict (critic_overturned=True on the call above), not
+                    # from the ordinary reject this branch just recorded.
+                    # Critic separation is therefore not raised here: an
+                    # ordinary criticism says the coder failed, not that the
+                    # critic is unreliable.
                     # A critic-coder deadlock streak
                     # (consecutive rejections up to deadlock_streak_threshold)
                     # escalates through the review ladder instead of a silent
@@ -2413,14 +2713,14 @@ class Worker:
                     if (
                         rejected
                         and self.settings.deadlock_streak_threshold > 0
-                        and critic_rep.critic_streak
+                        and coder_rep.consecutive_rejections
                         >= self.settings.deadlock_streak_threshold
                     ):
                         stepped = await escalation.escalate_stuck(
                             self.bus,
                             snapshot,
                             f"critic-coder deadlock: "
-                            f"{critic_rep.critic_streak} consecutive rejections",
+                            f"{coder_rep.consecutive_rejections} consecutive rejections",
                             settings=self.settings,
                             kind=escalation.DEADLOCK_ESCALATION,
                         )
@@ -2431,7 +2731,7 @@ class Worker:
                             parked_reason = (
                                 f"stuck escalation rung {stepped.rung}: "
                                 f"critic-coder deadlock "
-                                f"({critic_rep.critic_streak} consecutive rejections)"
+                                f"({coder_rep.consecutive_rejections} consecutive rejections)"
                             )
                 except Exception:  # noqa: BLE001 - reputation is best effort
                     log.warning("reputation recording failed", exc_info=True)
@@ -2497,7 +2797,7 @@ class Worker:
         )
         try:
             timeout_s = float(self.settings.timeout_for(Role.CRITIC))
-            result = await asyncio.wait_for(self._run(envelope, snapshot), timeout=timeout_s + 5)
+            result = await asyncio.wait_for(self._run_with_beats(envelope, snapshot), timeout=timeout_s + 5)
         except TimeoutError:
             return Event("result", ok=False, reason="self-critique timed out")
         except Exception as exc:  # noqa: BLE001 - behave like a failed claim step

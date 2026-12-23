@@ -8,7 +8,9 @@ deterministic, and require no network access.
 
 from __future__ import annotations
 
+import json
 from dataclasses import dataclass, field
+from pathlib import Path
 from typing import Literal
 
 Tier = Literal["easy", "medium", "hard", "sync"]
@@ -333,3 +335,71 @@ def get_task(task_id: str) -> BenchTask:
         if task.id == task_id:
             return task
     raise KeyError(f"unknown bench task: {task_id}")
+
+
+# ---------------------------------------------------------------------------
+# T3.11 non-ceiling task set: ceiling-exclusion validation + fixture loader
+# ---------------------------------------------------------------------------
+
+# Tasks dropped from the T3.11 rerun comparison set. Per the ceiling-
+# exclusion rule in docs/bench/t3.11-rerun.md (section 3): a task is
+# excluded if the strongest arm already passes every rep on it, because it
+# carries no signal for the arm comparison. The easy and medium tiers are
+# ceilings (24/24 pass in every arm) and are excluded in full; on the hard
+# tier, five tasks passed every repetition in the saved T3.8 data and are
+# excluded. The kept tasks are the ones where at least one arm can
+# plausibly fail (GEPA seed failures / weak arm-D cells).
+CEILING_EXCLUDED_IDS: frozenset[str] = frozenset(
+    (*_PROMPTS["easy"], *_PROMPTS["medium"],
+     "hard_topo_sort", "hard_bst", "hard_longest_substr",
+     "hard_matrix_rotate", "hard_tokenizer")
+)
+
+
+def validate_task_set(tasks: list[BenchTask]) -> list[BenchTask]:
+    """Return *tasks*, rejecting a set that is entirely at ceiling.
+
+    A task set in which every task is ceiling-excluded carries no signal
+    for the arm comparison (the strongest arm passes everything on it), so
+    it is refused instead of run. Raises ``ValueError`` on an empty set or
+    an all-ceiling set.
+    """
+    if not tasks:
+        raise ValueError("task set is empty; refusing to run a no-signal suite")
+    if all(task.id in CEILING_EXCLUDED_IDS for task in tasks):
+        raise ValueError(
+            "task set is entirely at ceiling (every task is excluded by the "
+            "T3.11 ceiling-exclusion rule) and carries no signal for the arm "
+            "comparison — see docs/bench/t3.11-rerun.md section 3"
+        )
+    return tasks
+
+
+def load_task_set(path: str | Path) -> list[BenchTask]:
+    """Load a versioned task-set fixture JSON and return its tasks.
+
+    Fixture schema (see docs/bench/tasks-t311.json): an object with a
+    ``schema_version`` and a ``tasks`` list of ``{id, tier, description}``
+    entries. Ids are resolved against the canonical task set via
+    :func:`get_task`, so a fixture can only reference real bench tasks, and
+    each entry's ``tier`` must match the canonical tier. The resolved set
+    passes :func:`validate_task_set` before it is returned, so an entirely
+    ceiling task set is rejected here too.
+    """
+    data = json.loads(Path(path).read_text(encoding="utf-8"))
+    if not isinstance(data, dict):
+        raise ValueError(f"{path}: fixture must be a JSON object")
+    entries = data.get("tasks")
+    if not isinstance(entries, list) or not entries:
+        raise ValueError(f"{path}: fixture must carry a non-empty 'tasks' list")
+    tasks: list[BenchTask] = []
+    for entry in entries:
+        task_id = entry["id"]
+        task = get_task(task_id)  # KeyError for unknown ids
+        if entry.get("tier") != task.tier:
+            raise ValueError(
+                f"{path}: {task_id} tier {entry.get('tier')!r} does not match "
+                f"the canonical tier {task.tier!r}"
+            )
+        tasks.append(task)
+    return validate_task_set(tasks)

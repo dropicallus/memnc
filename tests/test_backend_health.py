@@ -12,6 +12,7 @@ import json
 import threading
 from http.server import BaseHTTPRequestHandler, HTTPServer
 from pathlib import Path
+from types import SimpleNamespace
 
 from memnc.config import Settings
 from memnc.schema import NodeInfo
@@ -53,7 +54,7 @@ def test_probe_reports_ready_on_openai_models():
 
 
 def test_probe_falls_back_to_ollama_when_openai_path_is_missing():
-    base, server = _serve({"/api/tags": (200, {"models": []})})
+    base, server = _serve({"/api/tags": (200, {"models": [{"name": "qwen"}]})})
     try:
         ok, error = asyncio.run(probe_backend(base, timeout=2))
         assert ok is True, error
@@ -67,6 +68,35 @@ def test_probe_tolerates_a_base_url_that_already_has_v1() -> None:
     base, server = _serve({"/v1/models": (200, {"data": [{"id": "m"}]})})
     try:
         assert asyncio.run(probe_backend(base + "/v1", timeout=2)) == (True, "")
+    finally:
+        server.shutdown()
+
+
+def test_probe_reports_unready_when_the_route_answers_but_serves_nothing():
+    """P0.1: an empty 200 is a loading server, not a lane worth claiming."""
+    base, server = _serve({"/v1/models": (200, {"object": "list", "data": []})})
+    try:
+        ok, error = asyncio.run(probe_backend(base, timeout=2))
+        assert ok is False
+        assert "no model served" in error
+    finally:
+        server.shutdown()
+
+
+def test_probe_reports_unready_when_the_ollama_list_is_empty():
+    base, server = _serve({"/api/tags": (200, {"models": []})})
+    try:
+        ok, error = asyncio.run(probe_backend(base, timeout=2))
+        assert ok is False
+        assert "no model served" in error
+    finally:
+        server.shutdown()
+
+
+def test_probe_accepts_health_only_as_a_last_resort():
+    base, server = _serve({"/health": (200, {"status": "ok"})})
+    try:
+        assert asyncio.run(probe_backend(base, timeout=2)) == (True, "")
     finally:
         server.shutdown()
 
@@ -182,15 +212,101 @@ def test_claim_loop_claims_again_once_the_backend_recovers(tmp_path: Path, monke
     asyncio.run(run_once())
 
 
+class _OneTaskBus(_ClaimBus):
+    """One claimable task, so the loop actually reaches the claim point."""
+
+    def __init__(self) -> None:
+        super().__init__()
+        self.tasks = [
+            SimpleNamespace(
+                task_id="t1",
+                state="SUBMITTED",
+                claimable=True,
+                claimed_by=None,
+                next_role=None,
+                prefer_node=None,
+                needs=None,
+            )
+        ]
+
+    async def list_tasks(self):
+        return self.tasks
+
+    async def try_claim(self, task_id, worker_id, **kw):
+        self.claimed.append(task_id)
+        self.tasks[0].claimed_by = worker_id
+        return None
+
+
+def _run_loop_briefly(worker: Worker) -> None:
+    async def run_once() -> None:
+        task = asyncio.create_task(worker._claim_loop())
+        await asyncio.sleep(0.05)
+        worker._stop.set()
+        await asyncio.wait_for(task, timeout=2)
+
+    asyncio.run(run_once())
+
+
+def test_claim_rechecks_the_backend_right_before_taking_the_task(tmp_path: Path, monkeypatch):
+    """The cached probe is a TTL old; the claim asks again, uncached."""
+    calls: list[int] = []
+
+    async def fake_probe(base_url, *, api_key=None, timeout=4.0):
+        calls.append(1)
+        return True, ""
+
+    monkeypatch.setattr("memnc.worker.probe_backend", fake_probe)
+    bus = _OneTaskBus()
+    worker = _worker(tmp_path, bus, claim_poll_s=0.01, backend_probe_ttl_s=600.0)
+
+    _run_loop_briefly(worker)
+    assert bus.claimed == ["t1"]
+    assert len(calls) >= 2  # cached top-of-poll probe + forced probe before claim
+
+
+def test_backend_that_dies_between_poll_and_claim_loses_the_task(
+    tmp_path: Path, monkeypatch
+):
+    """P0.1 acceptance: 0 claims while the lane serves no model."""
+    calls: list[int] = []
+
+    async def fake_probe(base_url, *, api_key=None, timeout=4.0):
+        calls.append(1)
+        if len(calls) == 1:
+            return True, ""
+        return False, "no model served on /v1/models"
+
+    monkeypatch.setattr("memnc.worker.probe_backend", fake_probe)
+    bus = _OneTaskBus()
+    worker = _worker(tmp_path, bus, claim_poll_s=0.01, backend_probe_ttl_s=600.0)
+
+    _run_loop_briefly(worker)
+    assert bus.claimed == []
+    assert worker._backend_ok is False
+    assert "no model served" in worker._backend_error
+
+
 # -- roster / dispatch -----------------------------------------------------
 
 
-def test_roster_merge_keeps_a_dead_instance_visible_as_unhealthy():
-    alive = NodeInfo(node_id="n1", roles=["planner"], healthy=True)
+def test_roster_merge_lets_a_fresh_healthy_heartbeat_clear_unready():
     dead = NodeInfo(node_id="n1", roles=["planner"], healthy=False, health_error="refused")
-    merged = dead.merge(alive)
-    assert merged.healthy is False
-    assert merged.health_error == "refused"
+    alive = NodeInfo(node_id="n1", roles=["planner"], healthy=True)
+    merged = alive.merge(dead)
+    assert merged.healthy is True
+    assert merged.health_error == ""
+
+
+def test_roster_merge_does_not_latch_unready_from_an_old_entry():
+    for _ in range(3):
+        fresh = NodeInfo(node_id="n1", roles=["coder"], healthy=True)
+        old = NodeInfo(
+            node_id="n1", roles=["coder"], healthy=False, health_error="connection refused"
+        )
+        merged = fresh.merge(old)
+        assert merged.healthy is True
+        assert merged.health_error == ""
 
 
 def test_healthy_default_keeps_old_nodes_dispatchable():

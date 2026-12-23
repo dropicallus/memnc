@@ -301,6 +301,7 @@ class SimStore:
         verdict: str = "unknown",
         provenance: dict[str, Any] | None = None,
         symptom: str = "",
+        behavior: str = "",
         at: str | None = None,
     ) -> dict[str, Any]:
         if verdict not in VERDICTS:
@@ -316,6 +317,8 @@ class SimStore:
             "verdict": verdict,
             "provenance": provenance or {},
         }
+        if behavior:
+            attempt["behavior"] = behavior
         entry["attempts"].append(attempt)
         return attempt
 
@@ -409,6 +412,14 @@ class SimStore:
                 f"- {r['root_cause']} | {r['edits']}e | {r['observed']}o | "
                 f"{r['last_verdict']} | {r['last_edit'][:80]}"
             )
+        for r in rows:
+            entry = self.entries.get(r["root_cause"]) or {}
+            for a in reversed(entry.get("attempts") or []):
+                if a.get("kind") == "edit" and a.get("behavior"):
+                    lines.append("")
+                    lines.append("Behavior digest (comparable across harness/prompt versions when pass rates are equal):")
+                    lines.append(a["behavior"])
+                    break
         return "\n".join(lines)
 
     def _seen_on_model(self, root_cause: str, model: str) -> bool:

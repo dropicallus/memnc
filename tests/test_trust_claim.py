@@ -11,11 +11,10 @@ consults are wired (KV, revocation, grants, trust ledger).
 """
 
 import asyncio
-from types import SimpleNamespace
 
 from memnc.bus import Bus
 from memnc.revocation import RevocationRecord
-from memnc.schema import TaskSnapshot, TaskState
+from memnc.schema import GrantLevel, GrantRecord, TaskSnapshot, TaskState
 
 
 class _Entry:
@@ -41,7 +40,7 @@ def _claimable() -> TaskSnapshot:
     )
 
 
-def _bus(credits: list, *, granted: bool, revoked: bool = False) -> Bus:
+def _bus(credits: list, *, granted: bool, revoked: bool = False, grant: GrantRecord | None = None) -> Bus:
     """Fake bus wiring only the surfaces ``try_claim`` consults."""
     bus = Bus.__new__(Bus)
     bus.kv = _KV(_claimable())
@@ -53,7 +52,11 @@ def _bus(credits: list, *, granted: bool, revoked: bool = False) -> Bus:
         return RevocationRecord(node_id=node_id, reason="regression test") if revoked else None
 
     async def _grant_read(agent_id):
-        return SimpleNamespace() if granted else None
+        if not granted:
+            return None
+        if grant is not None:
+            return grant
+        return GrantRecord(agent_id=agent_id, level=GrantLevel.CHAIN)
 
     async def _trust_credit(subject, rating, attribution=None):
         credits.append(subject)

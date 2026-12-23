@@ -1,0 +1,17 @@
+# Copy to projects.toml and point at the roadmaps on this machine.
+# The real file is machine-local and git-ignored: it names paths outside the repo.
+#
+# kind = "code"     -> git repository, executed in a worktree by a code harness
+# kind = "research" -> no repository, executed as runs that leave artifacts
+# workflow          -> one or more files under workflows/ that define the steps
+
+[projects.memnc]
+roadmap = "docs/roadmap.md"
+repo_root = "."
+kind = "code"
+workflow = ["workflows/coding.yml"]
+
+[projects.theta]
+roadmap = "${THETA_HOME}/ROADMAP.md"
+kind = "research"
+workflow = ["workflows/research.yml"]

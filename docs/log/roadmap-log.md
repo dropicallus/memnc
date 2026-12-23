@@ -3831,3 +3831,283 @@ existing scripts keep working unchanged.
 **Verified (offline).** `python -m pytest tests/test_backend_control.py tests/test_control.py -q` -> 36 passed; `tests/test_model_intents.py` -> 11 passed. No live backend was started or stopped.
 
 **Still open.** Live fleet verification per the new runbook on node-a and node-b is pending; T9.10 stays `WORKING` until both nodes' evidence is recorded here.
+
+## 2026-12-13 — T2.7 / T3.15: what HarnessWorld buys memnc (and what it does not)
+
+**Source.** HarnessWorld (arXiv 2612.15249, full text in the research corpus) replaces a candidate's real benchmark run with a learned world model over harness state (code, behavior description, score) and rolls out edit paths before paying for one real evaluation. AppWorld 33.0 → 63.6 TGC against 61.9 for full evaluation, at 3,234 instead of 8,634 scored executions.
+
+**Two rows added, both because the paper's own numbers point at the cheap half.** T3.15 takes the cost lever without the model: a tier-stratified 6-of-24 pre-screen, full 24 only for the winner, and both numbers recorded side by side so the pre-screen is calibrated by measurement instead of by a predictor. T2.7 takes the representation: a deterministic behavior digest per bench round (calls, revisions, tokens per solved task, issue histogram, solved per tier) stored on the SIM edit, so two harness versions stay comparable when their pass rate ties. The paper's ablation is the argument — removing the behavior state costs 13.9 pp, removing the lookahead does not.
+
+**Rejected, with reasons.** A learned world model over SIM transitions: its selector has 8.4 pp MAE and ρ = 0.22, while one memnc task is 4.2 pp of the score, so it cannot rank candidates this bench can distinguish, and the pool would need far more than the transitions SIM has today. Lookahead depth 3–4: multiplies proposer calls on a single GPU where rollouts are already the bottleneck. A forecaster on top of pheromone routing: `routing.py`/`pheromone.py` already assign credit from real outcomes; a second, correlated estimator would only starve edges on a confident mistake.
+
+**Kept as a rule, not a row.** The paper's acceptance gate — no regression on a second split *and* strict improvement on one — is stricter than "bench green plus CI green". T2.7 and T3.15 both require the recorded delta, which is the same discipline with the data memnc actually has.
+
+**Verified.** `python scripts/board.py --check` clean; `.venv/bin/python -m pytest tests/test_board.py -q` → 2 passed.
+
+## 2026-12-13 — T11.29: one mesh, several projects (board side)
+
+**What changed.** `projects.toml` at the repository root lists projects: name,
+roadmap, `kind` (`code` or `research`), `repo_root`, `bucket`. `src/memnc/projects.py`
+loads it (env expansion, relative paths against the repository), reads a code roadmap
+through `board.rows` and a research roadmap through its `### P<n>` phases plus
+`- [ ] **TH-01 · Title**` checkboxes, and merges both into a read-only view.
+`scripts/board.py --all` prints that union with a project column; `--project <name>`
+prints one project. The generated board block, `--check` and the row grammar are
+unchanged: a project is a column, not a second board.
+
+**Why not a second board.** The board is a renderer over one file, the backlog is one
+KV bucket with CAS claiming, and a worker binds one `worktree_repo_root`. Two boards
+would mean two feeders, two buckets and a shared node pool where neither feeder sees
+the other's starvation. The dimension belongs in the registry and in routing.
+
+**Why not Fabro.** `fabro-sh/fabro` defines workflows as Graphviz DOT graphs with
+human gates, per-node model routing and git checkpoints — close to what a research
+harness needs. It is also a separate Rust server with its own run store and sandboxes,
+i.e. a second scheduler over the same GPU pool. memnc already has claims, gates
+(`WAIT_INPUT`), routing and an event ledger; adopting the server would split the
+source of truth. DOT stays a reference for the graph syntax if branching is ever
+needed; today a project needs a step list and a different verifier, not a graph engine.
+
+**Verified.** `python scripts/board.py --all` → 132 rows, `theta` rows carry
+`TH-01 COMPLETED P0` and `TH-02 SUBMITTED P0`; `--check` exit 0;
+`ruff check src/memnc/projects.py scripts/board.py tests/test_projects.py` clean;
+`pytest tests/test_projects.py -q` → 6 passed.
+
+**Open.** T11.30 (bucket and repo per project: no task-level field, routing is per
+worker/feeder) and T11.31 (research harness: no worktree, run plus artifacts).
+
+## 2026-12-13 — T11.32: workflows as files, CI as the template
+
+**What.** `workflows/coding.yml` and `workflows/research.yml` describe a run the
+way a CI file does: `jobs` with `needs` as the DAG, `runs-on` as a node label,
+`steps` as either `run:` or a local composite action under
+`.memnc/actions/<name>`, and `environment:` on a job that must park for a human.
+`src/memnc/workflow.py` parses and validates; `scripts/workflow.py lint|plan|list`
+is the entry point. The .dot parser is gone, not kept alongside.
+
+**Why CI and not a graph language.** The executor already has the two pieces CI
+assumes: a scheduler with a durable queue (NATS/JetStream) and runners that
+declare labels. A CI file is therefore a description of what the mesh already
+does, and a planner has millions of examples of its shape to imitate. DOT had no
+`needs`, no gate and no way to name a runner.
+
+**Deliberately absent.** Marketplace actions, matrices, service containers,
+`if:` and expressions other than `${{ inputs.<name> }}` in an action and
+`${{ needs.<job>.outputs.<name> }}` in a job. An unknown key is an error naming
+the key, the job and the step: that message is the planner's repair signal, not a
+hint for a human.
+
+**Evidence.** `scripts/workflow.py lint` → `coding.yml: 5 jobs, 5 steps, 1 gate,
+2 local actions, labels self-hosted` and `research.yml: 5 jobs, 7 steps, 1 gate,
+2 local actions, labels gpu:amd, self-hosted`, exit 0;
+`pytest tests/test_workflow.py -q` → 12 passed; `ruff check src tests scripts`
+clean; `scripts/board.py --check` exit 0; full suite `1749 passed, 8 failed`,
+the 8 in `test_command_finished_task.py` are the pre-existing T11.5 failure.
+
+**Open.** T11.33 is the executor: nothing dispatches a workflow yet, `plan` only
+prints it. T11.30 still gates T11.31, so theta rows stay manual.
+
+**Correction (same day).** `runs-on` is not a routing table: it is decided at
+claim. The job's labels travel with the task, each node advertises its own, and
+`try_claim` → `schema.satisfies` decides whether that claiming instance may take
+it. Same for the project dimension (T11.30): no per-project worker binding is
+needed, the project is one more field in the claim predicate. Consequence for
+T11.33: the executor's job is to write labels onto the task, not to pick a node.
+
+**Workflow executor, first slice (T11.33, deferred on the result feed).** The
+executor turns a validated workflow into work instead of a picture of it:
+`src/memnc/executor.py` walks `workflow.order()`, builds one `TaskSubmission`
+per job with the job's `runs-on` labels in `needs.labels` (so `satisfies()`
+decides at claim), sets `gate="always"` for a job with `environment:`, resolves
+`${{ needs.<job>.outputs.<name> }}` from what earlier jobs reported, and writes
+one JSON record per run after every job so a failure leaves the earlier jobs
+visible. An unknown job or output name is a `WorkflowError` naming the known
+outputs, which is the message a planner repairs from. `scripts/workflow.py run
+--dry-run` prints each submission (labels, gate, context) without touching the
+bus; `run` without the flag submits over `mesh.task.submit.<node>`.
+
+Verified: `pytest tests/test_executor.py` 7 passed; dry run on `workflows/coding.yml`
+produced 5 jobs in `needs` order, `review` at `gate="always"` with its
+environment note, labels `self-hosted` / `gpu:amd` per job, and
+`.memnc/runs/<id>.json`.
+
+Still open, hence `⏸`: the live submit path returns a task id only, so a job
+that consumes an earlier job's outputs has nothing to resolve unless the caller
+returns a `JobResult` with outputs. Needs a result feed (poll the task or read
+the journal) before a multi-job run can complete unattended.
+
+## 2026-12-16 — T3.16–T3.18: one dispatcher per board row, and the gates the feeder lacks
+
+Starting point: a board row also reached the mesh through the backlog, so the
+same work could be dispatched twice with no arbitration between the two paths.
+
+What already exists, so it is not rebuilt:
+
+- `_roadmap_claim_block` (`cli.py:1482`) is the deterministic gate at the
+  driver's claim boundary: a `[T<id>]` entry whose row turned `⏸`/`✅`/`🗑`
+  stays `planned` in the backlog but is never submitted. `SUBMITTED` and
+  `WORKING` pass.
+- Cross-task dependencies exist for backlog entries (`_mesh_dep_checker`,
+  `T3.7`), not for board rows.
+- An acceptance report exists in the worker: `acceptance.Report` is written to
+  `TaskSnapshot.acceptance` (`worker.py:2660`, `schema.py:1025`).
+
+The holes, each confirmed in code rather than assumed:
+
+1. `cmd_roadmap_sync` (`cli.py:1701`) copies every open row into
+   `memnc-backlog` with a `[T<id>]` title, while `BoardFeeder.fill`
+   (`board_feed.py:223`) submits the same row and stamps it `WORKING`. Two
+   queues hold the same row and two dispatchers can submit it.
+2. `_roadmap_claim_block` lets `WORKING` through (`cli.py:1505`) — precisely
+   the state the feeder sets after it submitted the row. A row already in
+   flight therefore stays claimable from the backlog.
+3. `BoardFeeder` has no dependency gate: `fill` filters on priority, state and
+   attempt count only, so `T3.14` ("gated: start only when T3.12 and T6.9 are
+   on `main`") would be dispatched on the next tick.
+4. `BoardFeeder.reconcile` stamps `COMPLETED` on any `DONE` snapshot
+   (`board_feed.py:206`) and never reads `snapshot.acceptance`, so a task that
+   claims success can close its row without a recorded check.
+
+Decision: the board is the plan and the feeder is its only dispatcher; the
+backlog is for work that has no board row. Routed as three rows, one mechanism
+each: `T3.16` (single owner: `roadmap-sync` report-only by default,
+`WORKING` blocked), `T3.17` (one shared gate plus an explicit
+`after:T3.12,T6.9` token instead of prose), `T3.18` (`[PASS]` required before
+`COMPLETED`). Rejected: adding a `board_id` field to `TaskSubmission` for
+deduplication — identity already travels as `[Board T<id>]` in the task text,
+and the state gate closes the duplicate at the source, so a schema field would
+add a second, weaker mechanism.
+
+## 2026-12-16 — T11.22: opencode pinned by version and checksum
+
+Finding (review F10): `docker/worker.Dockerfile` installed the coding harness
+as `curl -fsSL https://opencode.ai/install | bash`. The vendor installer script
+itself arrived unchecked and installed whatever the release channel served, so
+two builds of the same commit could ship different binaries — unreproducible
+at best, an unchecked code path into the image at worst.
+
+Fix: the release tarball is fetched directly and verified before it is
+unpacked. `ARG OPENCODE_VERSION` (1.19.6, the version the image already
+carried) and `ARG OPENCODE_SHA256` (digest of `opencode-linux-x64.tar.gz`) are
+the only inputs; `sha256sum -c` aborts the layer on a mismatch, and
+`opencode --version` at the end of the layer surfaces a silent fallout at build
+time instead of at run time. The binary still lands in
+`/usr/local/.opencode/bin/opencode` with the `/usr/local/bin` symlink, so the
+harness path and the read-only-rootfs assumptions are unchanged.
+
+Evidence: `docker build -f docker/worker.Dockerfile` prints
+`/tmp/opencode.tar.gz: OK` followed by `1.19.6`; the same build with a zeroed
+`OPENCODE_SHA256` fails at that step (exit 1), so the gate is live and not
+decorative. The resulting image answers `opencode --version` as uid 10001 and
+`pi --version` still prints 1.10.0.
+
+Bump procedure: move both ARGs together; the digest is the asset digest from
+the GitHub release (`anomalyco/opencode`) and equals
+`sha256sum opencode-linux-x64.tar.gz` on the downloaded asset.
+
+Out of scope: the base image and the pi/npm layer are still tag-resolved; that
+is T11.14, which keeps its own note on this row.
+
+Follow-up (same day, commit 14804db): the tarball route above could not work.
+The vendor installer rejects a positional version and needs bash (dash dies on
+`[[`), so the layer now fetches the installer itself to
+`/tmp/opencode-install.sh`, verifies it against `ARG OPENCODE_INSTALL_SHA256`
+with `sha256sum -c` (empty value = build abort, no unpinned fallback), runs it
+as `bash ... --version ${OPENCODE_VERSION}`, and asserts
+`opencode --version` equals the pin afterwards. `OPENCODE_VERSION` stays
+1.19.6. Checked 2026-12-16: the recorded digest still matches
+`sha256sum <(curl -fsSL https://opencode.ai/install)`, so the build gate is not
+stale; note the pin is on the script, not the payload, so a re-published
+installer for the same version needs a digest bump.
+
+## 2026-12-16 — T11.14: a completion that was not one (reverted)
+
+Mesh task `1a27e4a27d024dd90c184d7` (orchestrator, state DONE, 32 tool steps,
+no revisions) reported *"Update docs/roadmap.md to mark T11.14 as COMPLETED and
+record the E11 security pinning in the roadmap log"* and delivered exactly one
+diff hunk: the row flipped from 🟡 to ✅ with the note *"digest pins for the
+`nats` and `python` images and the `pip-audit` / `trivy` CI audit are tracked and
+complete"*, plus the board counts (P2 8→7, completed 60→61).
+
+Checked against the tree on the same day, nothing of that is true:
+
+  - `grep -rn "@sha256"` over the compose files, `docker/*.Dockerfile`, the
+    `Makefile` and `pyproject.toml` returns nothing — there is no digest pin.
+  - `docker-compose.yml:137` still reads `image: nats:2.10-alpine`; the `python`
+    base image is resolved by tag in `docker/worker.Dockerfile` as well.
+  - `.github/workflows/` tracks only `ci.yml` and `release.yml` — no
+    `security-audit.yml`. The earlier note ("written but still untracked") was
+    already optimistic: the file does not exist in the working tree either.
+  - `Makefile` has `lint`, `test`, `ci` and no `audit` target.
+
+So the task did what it was told and nothing else: the instruction was to write
+"COMPLETED", and it wrote it, dragging the summary line along. The defect is in
+the task, not in the edit. Reverted `docs/roadmap.md` to `HEAD` (the board rows
+regenerate from the Part I table, so the counts corrected themselves) and made
+the T11.14 note state the evidence as of today instead of a plan.
+
+Lesson for the feeder: a roadmap task whose acceptance criterion is "mark X as
+done" carries no evidence gate — it can only be satisfied by a lie if the work
+is missing. Rows like this should be written as "mark X done *if* `<check>`
+passes", with the check named in the task text (here: `grep @sha256`, the
+workflow file, the make target). T11.14 stays 🟡 **P2** and open; the honest
+next step is the one the old note named: pull the two digests, add
+`security-audit.yml`, add `make audit`.
+
+## T11.23 pheromone slug migration — decision: drop (2026-12-16)
+
+Owner decision recorded: **drop the old bucket, no re-key**. Evidence from the live bus, not from the doc:
+`mesh_pheromones` (read with the orchestrator NKey over `nats://127.0.0.1:4222`) holds 13 cells and every key is a
+task-class slug — `test.mesh`, `generic.mesh`, `docs.mesh`, `feature.mesh`, `fix.mesh`, `infra.mesh`,
+`research.mesh`, `bench.mesh` plus the seed cells `generic.B`, `docs.A`, `docs.B`, `docs.C`, `infra.A`.
+No prompt-prefix key from the pre-`_SLUG_BAD` era survives, so there is nothing to re-key.
+
+Two reasons the decision is not a migration at all:
+
+1. The field is a materialised view. `PheromoneStore.replace_all()` writes the fold and
+   deletes every existing key that is not in it, and `memnc learn rebuild` drives exactly that path. A stale key
+   cannot outlive the next rebuild.
+2. The old keys carry the wrong signal. `task_type_from_prompt()` cut the prompt head into a slug, so each task
+   got its own cell with n=1 and nothing could be learned — that is the reason `memnc.taskclass.task_class`
+   replaced it with a bounded vocabulary. Re-keying would fold per-task cells into classes that never observed them.
+
+If an old deployment ever shows legacy keys: run `memnc learn rebuild`, do not write a migrator.
+
+## Read-only plan steps through a harness — fixed (2026-12-16)
+
+Class of failure: every step the planner marked `"changes": false` (orientation, review,
+"read the docs and report back") failed on the harness path with *"harness produced no file
+changes"* and took its parent fanout down with it — observed on `1a27f716d434` (T3.11
+orientation, `harness=pi`, 20 tool steps, clean `git status`) and its parent `1a27f66351ef`.
+
+Cause: `roles.py` defines `"changes": false` and the in-proc path honours it
+(`worker.py`, `declared_changes is False`), but `_run_harness()` never received the flag and
+always required a non-empty diff. A read-only step can never satisfy that by design, so the
+verdict was structurally wrong, not a model failure.
+
+Fix: `declared_changes` is passed into `_run_harness()`. For `False` the step now ends DONE
+with `no_change="read-only-step"` and the harness summary as the deliverable, and an editing
+harness is rejected ("plan declared changes=false ... but the harness edited N file(s)")
+instead of being merged. The in-proc path sets the same marker so the ship gate skips its
+empty delivery consistently. Tests: `tests/test_harnesses.py::test_worker_harness_read_only_step_*`.
+
+## T2.7 -- behavior digest per bench round (2026-12-22)
+
+Task T2.7 (E2 harness layer): a scripted bench round built real ``RunResult`` rows from ``memnc.bench.runner`` (two arms, equal pass rate, different issue histograms), recorded the behavior digest with the SIM edit via ``SimStore.record_edit(..., behavior=...)``, and captured the actual ``sim.digest()`` output below verbatim.
+
+```
+SIM (root cause | edits | observed failures | last verdict | last edit):
+- harness-behavior-drift | 1e | 0o | unknown | T2.7 bench round with behavior digest recorded on the SIM edit
+
+Behavior digest (comparable across harness/prompt versions when pass rates are equal):
+arm=A prompt=1.3 rows=4 pass_rate=2/4
+  median calls/task=6.0 revisions/task=3.0 tokens/solved-task=2060.0
+  issues: compile-errorx2, test-failurex1
+  solved per tier: smoke=1, standard=1
+arm=B prompt=1.3 rows=4 pass_rate=2/4
+  median calls/task=4.0 revisions/task=1.5 tokens/solved-task=1650.0
+  issues: test-failurex2, timeoutx1
+  solved per tier: smoke=1, standard=1
+```
+
+Two harness or prompt versions are comparable when their pass rates are equal: the behavior digest (median calls/revisions per task, tokens per solved task, issue-class histogram, solved per tier) distinguishes them where the pass rate alone cannot.

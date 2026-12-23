@@ -1,0 +1,39 @@
+{
+  "schema_version": 1,
+  "name": "t3.11-non-ceiling",
+  "note": "Versioned task-set fixture for the T3.11 benchmark rerun (one judge model for arms B and C). Ceiling tasks were dropped: per the ceiling-exclusion rule in docs/bench/t3.11-rerun.md, any task the strongest arm passes on every rep of the saved T3.8 data carries no signal for the arm comparison. The easy and medium tiers are ceilings (24/24 pass in every arm) and are therefore excluded in full; on the hard tier, five of the seven tasks with complete data passed every repetition and are excluded too. Only tasks where at least one arm can plausibly fail are kept, so arm differences stay visible. Task ids resolve against the canonical set in src/memnc/bench/tasks.py.",
+  "ceiling_tasks_dropped": {
+    "rule": "a task is excluded if the strongest arm already passes every rep on it (docs/bench/t3.11-rerun.md, section 3)",
+    "easy_tier": "dropped in full — ceiling (24/24 pass in every arm)",
+    "medium_tier": "dropped in full — ceiling (24/24 pass in every arm)",
+    "hard_tier_dropped_ids": [
+      "hard_topo_sort",
+      "hard_bst",
+      "hard_longest_substr",
+      "hard_matrix_rotate",
+      "hard_tokenizer"
+    ],
+    "kept_hard_ids": [
+      "hard_rate_limiter",
+      "hard_word_ladder",
+      "hard_dijkstra"
+    ]
+  },
+  "tasks": [
+    {
+      "id": "hard_rate_limiter",
+      "tier": "hard",
+      "description": "Rate-limiter state machine; weak cell in the saved data (arm D 2/5), GEPA seed failure."
+    },
+    {
+      "id": "hard_word_ladder",
+      "tier": "hard",
+      "description": "Word-ladder BFS over a dictionary; GEPA seed failure, rescued-pass evidence in the saved data."
+    },
+    {
+      "id": "hard_dijkstra",
+      "tier": "hard",
+      "description": "Dijkstra shortest paths with reconstruction; weak cell in the saved data (arm D 2/5), GEPA seed failure."
+    }
+  ]
+}

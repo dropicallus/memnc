@@ -3,14 +3,17 @@
 from __future__ import annotations
 
 import fnmatch
+import json
 import re
 import time
 import uuid
-from dataclasses import dataclass
+from dataclasses import asdict, dataclass, field
 from enum import StrEnum
 from typing import Any, Literal
 
 from pydantic import BaseModel, Field, field_validator, model_validator
+
+from .acceptance import AcceptanceCriterion
 
 
 def new_id() -> str:
@@ -66,6 +69,12 @@ SUBJECT_ASSIGN = "mesh.agent.{worker}.cmd"
 SUBJECT_AUCTION = "mesh.auction.{task_id}.{step_id}"
 SUBJECT_BID = "mesh.bid.{task_id}.{step_id}"
 SUBJECT_HEARTBEAT = "mesh.node.{node}.heartbeat"
+# per-step heartbeat: a live node can still hold a claim without making
+# progress. The worker beats while ``_run`` is in flight so the orchestrator
+# can tell "alive and working" from "alive and stuck".
+SUBJECT_STEP = "mesh.step.{task_id}"
+STEP_HEARTBEAT_S = 60.0  # worker beat interval while a step runs
+STEP_STALL_S = 300.0  # five missed beats: the step is stalled, not the node
 SUBJECT_DLQ = "mesh.dlq"
 # per-node health announce; twin aggregates these into MODEL_MATRIX.
 SUBJECT_HEALTH = "mesh.node.health.{node}"
@@ -197,6 +206,9 @@ class TaskNeeds(BaseModel):
     vram_gb: float = 0.0  # 0 = no VRAM requirement
     model: str = ""  # exact model name ("" = any)
     roles: list[str] = Field(default_factory=list)  # empty = any role
+    # Runner labels the task requires (`runs-on:` in a workflow file). Claimed
+    # only by a node that advertises every one of them; empty = no requirement.
+    labels: list[str] = Field(default_factory=list)
 
 
 class NodeInfo(BaseModel):
@@ -215,6 +227,9 @@ class NodeInfo(BaseModel):
     vram_total_mb: float = 0.0
     loaded_models: list[str] = Field(default_factory=list)
     gpu: str = ""
+    # Labels this node advertises for claim-time matching (`runs-on:`). The
+    # node decides; nothing routes to it.
+    labels: list[str] = Field(default_factory=list)
     # Default harness this node's instances run; a task may override it via
     # TaskSubmission.harness.
     harness: str = ""
@@ -249,13 +264,18 @@ class NodeInfo(BaseModel):
             vram_total_mb=max(self.vram_total_mb, other.vram_total_mb),
             loaded_models=sorted(set(self.loaded_models) | set(other.loaded_models)),
             gpu=self.gpu or other.gpu,
+            labels=sorted(set(self.labels) | set(other.labels)),
             load=max(self.load, other.load),
             # a pause must survive heartbeat refreshes; only resume_node
             # (or the node's own restart) clears it again.
             paused=self.paused or other.paused,
-            # 14.14: one dead instance makes the host unready for dispatch.
-            healthy=self.healthy and other.healthy,
-            health_error=self.health_error or other.health_error,
+            # 14.14: readiness comes from the freshest probe (self is the
+            # incoming heartbeat). Never latch an old healthy=False: a backend
+            # that came back would stay "unready" forever after one blip.
+            # A dead process stops beating, so liveness is the entry's age,
+            # not a stale health flag carried forward by the merge.
+            healthy=self.healthy,
+            health_error=self.health_error,
             updated_at=now_iso(),
         )
 
@@ -291,6 +311,10 @@ def satisfies(needs: TaskNeeds | None, node: NodeInfo | None, role: str) -> bool
     if needs is None:
         return True
     if node is None:
+        return False
+    # Runner labels describe the host, not the acting role: a GPU-only job must
+    # not be claimed for planning on a node that has no GPU either.
+    if needs.labels and not set(needs.labels) <= set(node.labels):
         return False
     if role != "coder":
         # VRAM/model/role constraints target the executing claim;
@@ -602,7 +626,7 @@ class PlanStep(BaseModel):
     id: str = ""
     skills: list[str] = Field(default_factory=list)
     depends_on: list[str] = Field(default_factory=list)
-    acceptance: str = ""
+    acceptance: list[AcceptanceCriterion] = Field(default_factory=list)
     # Declared at plan time: does this step write files at all? A read-only
     # step (analysis, verification, a gate run) must not go through the
     # worktree round-trip, because an empty commit is rejected and a merge
@@ -622,6 +646,11 @@ class PlanStep(BaseModel):
             self.skills = ["code"]
         if self.changes is None:
             self.changes = bool(self.files)
+        if self.changes and not self.acceptance:
+            raise ValueError(
+                "acceptance is required when changes=true: give a JSON list of "
+                '{"kind": "...", "args": [...]} criteria (never prose)'
+            )
         return self
 
 
@@ -695,7 +724,7 @@ class AuctionRequest(BaseModel):
     step_id: str
     skill: str = "code"
     description: str = ""
-    acceptance: str = ""
+    acceptance: list[AcceptanceCriterion] = Field(default_factory=list)
     attempt: int = 1
     preferences: dict[str, float] = Field(default_factory=dict)
     window_ms: int = 1200
@@ -904,7 +933,21 @@ class TaskSubmission(BaseModel):
     # round-trip, no merge); None = unknown, behave like today.
     # acceptance — machine-checkable criteria the merged tree must satisfy.
     changes: bool | None = None
-    acceptance: str = Field(default="", max_length=MAX_CONTEXT_CHARS)
+    acceptance: list[AcceptanceCriterion] = Field(default_factory=list)
+    # Cross-task ordering: task ids that must reach DONE before this task may
+    # be claimed. The task is created immediately but stays parked in
+    # RECEIVED with ``waiting_on`` set, so a sibling can never start against a
+    # base commit that lacks its prerequisite's output.
+    depends_on: list[str] = Field(default_factory=list)
+
+    @model_validator(mode="after")
+    def _acceptance(self) -> TaskSubmission:
+        if self.changes and not self.acceptance:
+            raise ValueError(
+                "acceptance is required when changes=true: give a JSON list of "
+                '{"kind": "...", "args": [...]} criteria (never prose)'
+            )
+        return self
 
     @field_validator("task")
     @classmethod
@@ -932,6 +975,10 @@ class TaskSnapshot(BaseModel):
     attempt: int = 0
     revisions: int = 0
     max_revisions: int = 3
+    # Monotonic CAS revision for snapshot compare-and-swap (bus.put_snapshot).
+    # Distinct from the task-level `revisions` counter above; bumped on every
+    # write. Defaults to 0 so stored snapshots without the field stay valid.
+    revision: int = 0
     self_assign: bool = False
     # fan-out: parent task that spawned subtasks and aggregates them.
     fanout: bool = False
@@ -966,7 +1013,9 @@ class TaskSnapshot(BaseModel):
     # keeps the legacy behaviour (worktree round-trip whenever the coder
     # returned files).
     changes: bool | None = None
-    acceptance: str = ""
+    # Carried plan/submission contract (structured JSON criteria); the coder
+    # dispatch derives its prompt lines from this list, never from evidence.
+    acceptance_criteria: list[AcceptanceCriterion] = Field(default_factory=list)
     # Retry-with-intent: model set by a human retry command; workers use it
     # instead of their role default for every re-dispatch of this snapshot.
     model_override: str = ""
@@ -996,6 +1045,14 @@ class TaskSnapshot(BaseModel):
     # WAIT_INPUT: the agent's clarifying question and the role that asked it.
     question: str = ""
     question_role: Role | None = None
+    # Cross-task ordering: ids this task waits for. While non-empty the task
+    # stays in RECEIVED and is neither claimable nor dispatched; the
+    # dependency sweep releases it once every id reached DONE and fails it
+    # when one of them failed or was cancelled.
+    waiting_on: list[str] = Field(default_factory=list)
+    # claimable flag the submission asked for, restored on release (the task
+    # is created non-claimable while it waits).
+    release_claimable: bool = False
     # mesh-clarify: peer consult bookkeeping for the parked question.
     clarify_started: bool = False
     # Epoch seconds when the open round started (0 = not recorded).
@@ -1175,6 +1232,36 @@ class ModelIntent(BaseModel):
     op: ModelIntentOp
     model: str = ""
     node: str = ""
+
+
+@dataclass(frozen=True)
+class ResourceViewRequest:
+    """mesh.resources.view request: asks the orchestrator for the twin.
+
+    Carries the requester's role — the MM2 'view' gate is applied by the
+    orchestrator — and an optional task_id for correlation.
+    """
+
+    role: str = ""
+    task_id: str = ""
+
+
+@dataclass(frozen=True)
+class ResourceViewReply:
+    """mesh.resources.view reply: the MODEL_MATRIX twin snapshot.
+
+    ``nodes`` holds one dict per node: the NodeHealth fields plus a
+    ``stale`` flag and ``age_s`` (seconds since the orchestrator last saw
+    the node's health announce). On failure ``ok`` is False and ``error``
+    carries the reason.
+    """
+
+    ok: bool = True
+    nodes: list[dict] = field(default_factory=list)
+    error: str = ""
+
+    def to_json(self) -> str:
+        return json.dumps(asdict(self))
 
 
 MIN_REQUEST_PREFIX = 6

@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import argparse
 import asyncio
+import getpass
 import inspect
 import json
 import os
@@ -34,8 +35,9 @@ from .backlog import (
     WATCH_TIMEOUT_S as BACKLOG_WATCH_TIMEOUT_S,
 )
 from .backup import dump_buckets, restore_buckets
+from .board_feed import claim_block
 from .bus import Bus
-from .config import Settings, get_settings, secret_text
+from .config import Settings, get_settings, require_nkeys_seed
 from .consolidate import consolidate_runs
 from .harnesses import get_harness
 from .roadmap import missing as missing_roadmap_rows
@@ -53,30 +55,23 @@ from .schema import (
     model_pull_allowed,
     resolve_request_id,
 )
+from .ssh_broker import (
+    BrokerError,
+    RequestNotExecutable,
+    RequestNotFound,
+    SSHBroker,
+)
 from .version import code_version, is_stale
 from .wol import WolWaker, send_wol
 
 
 async def _connect(settings: Settings):
-    # H4: NKey mode mirrors bus.py — the seed replaces the token and the
-    # configured seed path must exist (fail closed, no token fallback).
-    if settings.nats_nkeys_seed:
-        seed_path = settings.nats_nkeys_seed
-        if not os.path.isfile(seed_path):
-            raise RuntimeError(
-                f"NATS_NKEYS_SEED set to {seed_path!r} but the file does not "
-                "exist — refusing to fall back to the shared token (fail closed)."
-            )
-        return await nats.connect(
-            settings.nats_servers,
-            nkeys_seed=seed_path,
-            name=f"meshctl-{settings.node_name}",
-            max_reconnect_attempts=2,
-            connect_timeout=5,
-        )
+    # NKey mode mirrors bus.py — the seed replaces the token and the configured
+    # seed path must exist (fail closed, no token fallback).
+    seed_path = require_nkeys_seed(settings)
     return await nats.connect(
         settings.nats_servers,
-        token=secret_text(settings.nats_token),
+        nkeys_seed=seed_path,
         name=f"meshctl-{settings.node_name}",
         max_reconnect_attempts=2,
         connect_timeout=5,
@@ -96,6 +91,7 @@ async def cmd_submit(args: argparse.Namespace, settings: Settings) -> int:
             gate=args.gate,  # type: ignore[arg-type]
             harness=getattr(args, "harness", "") or "",
             prefer_node=getattr(args, "prefer", "") or "",
+            depends_on=list(getattr(args, "after", None) or []),
         )
         response = await client.request(
             # owner-routed submission — default to this machine's node
@@ -1480,31 +1476,12 @@ _TASK_MARKER = re.compile(r"\[(T[\d.]+)\]")
 
 
 def _roadmap_claim_block(title: str, roadmap_text: str) -> str | None:
-    """Return a reason when title's roadmap row is no longer actionable.
+    """Thin delegation to the single driver gate implementation.
 
-    Backlog entries copied from the roadmap carry a ``[T<id>]`` marker in their
-    title (``RoadmapTask.marker``). The roadmap-sync importer is add-only: a row
-    that flips from ``☐`` to ``⏸`` (DEFERRED) or ``✅``/``🗑`` stays in the
-    backlog as ``planned`` forever, and the driver would keep submitting it.
-    This is the deterministic gate at the claim boundary — the host still has
-    the ROADMAP document and the backlog store here, so no spawn of subtasks
-    against work the roadmap no longer wants. Returns None to let the claim
-    through; a reason string blocks it.
+    See :func:`memnc.board_feed.claim_block` for the gate semantics: None
+    means the claim is allowed, a string is the block reason.
     """
-    match = _TASK_MARKER.search(title)
-    if not match:
-        return None
-    from .board import get_task
-
-    try:
-        task = get_task(roadmap_text, match.group(1))
-    except KeyError:
-        # Not in Part I anymore: treat as gone, do not block on it.
-        return None
-    state = task["state"]
-    if state in ("SUBMITTED", "WORKING"):
-        return None
-    return f"roadmap {state}"
+    return claim_block(title, roadmap_text)
 
 
 async def _resolve_backlog_task_text(
@@ -1699,16 +1676,32 @@ async def _backlog_plan(args: argparse.Namespace, settings: Settings) -> int:
 
 
 async def cmd_roadmap_sync(args: argparse.Namespace, settings: Settings) -> int:
-    """Import the roadmap's open rows into the backlog.
+    """Report the roadmap's open rows; optionally mirror them into the backlog.
 
-    The roadmap is the map, the backlog is the queue; this is the one-way
-    sync that stops every open row from being retyped as a task prompt.
-    Idempotent via the ``[T<id>]`` marker in the backlog title.
+    Report-only by default: ``board_feed.BoardFeeder`` owns the open rows
+    (☐/🟡) and dispatches them itself, so a row the feeder owns never enters
+    the backlog — one owner per board row. ``--mirror-board-rows`` restores
+    the old import behaviour (copy open rows into memnc-backlog with
+    ``[T<id>]`` titles, idempotent via that marker), but it creates a second
+    dispatcher for those rows.
     """
     from pathlib import Path
 
     path = Path(args.file).expanduser()
     rows = open_tasks(path.read_text(encoding="utf-8"))
+    for row in rows:
+        print(f"{row.status} {row.task_id}  {row.epic}: {row.title}")
+    if not args.mirror_board_rows:
+        print(
+            f"roadmap-sync: {len(rows)} open row(s); "
+            "board_feed.BoardFeeder dispatches them (nothing added to the backlog)"
+        )
+        return 0
+    print(
+        "warning: --mirror-board-rows copies the open rows into memnc-backlog; "
+        "board_feed.BoardFeeder already dispatches them, so this creates a "
+        "second dispatcher for those rows"
+    )
     client = await _connect(settings)
     try:
         store = await _backlog_store(client)
@@ -1885,17 +1878,23 @@ async def cmd_board_feed(args: argparse.Namespace, settings: Settings) -> int:
 
 
 async def _feed_loop(args, settings: Settings, board, store) -> int:
-    from .board_feed import BoardFeeder
+    from . import projects as project_registry
+    from .board_feed import BoardFeeder, Submission
+
+    registry = project_registry.load()
 
     # --dry-run previews the board only; it must not need a reachable mesh.
     bus = None if args.dry_run else Bus(settings)
     if bus is not None:
         await bus.connect()
 
-    async def submit(text: str) -> str:
+    async def submit(item: Submission) -> str:
         if bus is None:
             raise RuntimeError("dry run: no submit")
-        submission = TaskSubmission(task=text, claimable=args.mode == "pull")
+        needs = TaskNeeds(labels=list(item.labels)) if item.labels else None
+        submission = TaskSubmission(
+            task=item.text, claimable=args.mode == "pull", needs=needs
+        )
         response = await bus.nc.request(  # type: ignore[union-attr]
             SUBJECT_SUBMIT_NODE.format(node=settings.node_name),
             submission.model_dump_json().encode(),
@@ -1920,6 +1919,7 @@ async def _feed_loop(args, settings: Settings, board, store) -> int:
         mode=args.mode,
         max_attempts=args.max_attempts,
         dry_run=args.dry_run,
+        projects=registry,
     )
     try:
         while True:
@@ -2026,6 +2026,73 @@ def _make_smoke_harness(name: str, model: str, settings: Settings):
         return get_harness(name)
 
 
+def _ssh_broker(args: argparse.Namespace) -> SSHBroker:
+    """Build the SSH broker over the CLI state dir (default ~/.memnc).
+    The broker holds no key material; it only parks requests and records
+    human decisions."""
+    return SSHBroker(state_dir=Path(args.state_dir).expanduser())
+
+
+def _approver_name(args: argparse.Namespace) -> str:
+    return args.approver or getpass.getuser()
+
+
+async def cmd_ssh_request(args: argparse.Namespace, _settings: Settings) -> int:
+    """Submit an SSH-use request; it stays PENDING until a human decides."""
+    broker = _ssh_broker(args)
+    requester = args.requester or getpass.getuser()
+    try:
+        req = broker.submit(
+            target_host=args.host,
+            command=args.command,
+            requester=requester,
+            task_id=args.task_id,
+        )
+    except BrokerError as exc:
+        print(f"error: {exc}", file=sys.stderr)
+        return 2
+    print(req.request_id)
+    return 0
+
+
+async def cmd_ssh_approve(args: argparse.Namespace, _settings: Settings) -> int:
+    broker = _ssh_broker(args)
+    approver = _approver_name(args)
+    try:
+        req = broker.approve_request(args.request_id, approver=approver)
+    except (RequestNotFound, RequestNotExecutable) as exc:
+        print(f"error: {exc}", file=sys.stderr)
+        return 2
+    print(f"approved {req.request_id} ({req.target_host}) as {approver}")
+    return 0
+
+
+async def cmd_ssh_deny(args: argparse.Namespace, _settings: Settings) -> int:
+    broker = _ssh_broker(args)
+    approver = _approver_name(args)
+    try:
+        req = broker.deny_request(args.request_id, approver=approver, note=args.reason)
+    except (RequestNotFound, RequestNotExecutable) as exc:
+        print(f"error: {exc}", file=sys.stderr)
+        return 2
+    print(f"denied {req.request_id} as {approver}")
+    return 0
+
+
+async def cmd_ssh_pending(args: argparse.Namespace, _settings: Settings) -> int:
+    broker = _ssh_broker(args)
+    pending = broker.pending()
+    if not pending:
+        print("no pending SSH requests")
+        return 0
+    for req in pending:
+        print(
+            f"{req.request_id}\t{req.target_host}\t{req.command}\t"
+            f"{req.requester}\t{req.task_id}"
+        )
+    return 0
+
+
 def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(prog="meshctl")
     subparsers = parser.add_subparsers(dest="command", required=True)
@@ -2033,6 +2100,17 @@ def build_parser() -> argparse.ArgumentParser:
     submit = subparsers.add_parser("submit", help="submit a task")
     submit.add_argument("task")
     submit.add_argument("--context", default="")
+    submit.add_argument(
+        "--after",
+        action="append",
+        default=None,
+        metavar="TASK_ID",
+        help=(
+            "hold this task until TASK_ID is DONE (repeatable); it stays in "
+            "RECEIVED and becomes claimable automatically — never start a "
+            "sibling before its prerequisite's output exists"
+        ),
+    )
     submit.add_argument(
         "--watch", action="store_true", help="follow the task's events until it finishes"
     )
@@ -2438,13 +2516,19 @@ def build_parser() -> argparse.ArgumentParser:
 
     roadmap_sync = subparsers.add_parser(
         "roadmap-sync",
-        help="import the roadmap's open rows (\u2610/\U0001f7e1) into the backlog",
+        help="report the roadmap's open rows (\u2610/\U0001f7e1); --mirror-board-rows imports them",
     )
     roadmap_sync.add_argument(
         "--file", default="docs/roadmap.md", help="roadmap document (default: docs/roadmap.md)"
     )
     roadmap_sync.add_argument("--plan-id", default="roadmap", help="plan id for new entries")
     roadmap_sync.add_argument("--dry-run", action="store_true", help="print without adding")
+    roadmap_sync.add_argument(
+        "--mirror-board-rows",
+        action="store_true",
+        help="copy open rows into the backlog (creates a second dispatcher "
+        "alongside board_feed.BoardFeeder)",
+    )
     roadmap_sync.set_defaults(func=cmd_roadmap_sync)
 
     board_feed = subparsers.add_parser(
@@ -2483,6 +2567,46 @@ def build_parser() -> argparse.ArgumentParser:
         "--timeout", type=float, default=300.0, help="seconds before the run is killed"
     )
     harness_smoke.set_defaults(func=cmd_harness_smoke)
+
+    ssh_request = subparsers.add_parser(
+        "ssh-request",
+        help="submit an SSH-use request for human approval (worker never holds keys)",
+    )
+    ssh_request.add_argument("--host", required=True, help="target host")
+    ssh_request.add_argument("--command", required=True, help="command summary")
+    ssh_request.add_argument(
+        "--requester", default="", help="requester name (default: current user)"
+    )
+    ssh_request.add_argument("--task-id", default="", help="related task id")
+    ssh_request.add_argument("--state-dir", default="~/.memnc", help="broker state dir")
+    ssh_request.set_defaults(func=cmd_ssh_request)
+
+    ssh_approve = subparsers.add_parser(
+        "ssh-approve", help="approve a pending SSH-use request"
+    )
+    ssh_approve.add_argument("request_id")
+    ssh_approve.add_argument(
+        "--approver", default="", help="approver identity (default: current user)"
+    )
+    ssh_approve.add_argument("--state-dir", default="~/.memnc", help="broker state dir")
+    ssh_approve.set_defaults(func=cmd_ssh_approve)
+
+    ssh_deny = subparsers.add_parser(
+        "ssh-deny", help="deny a pending SSH-use request (terminal)"
+    )
+    ssh_deny.add_argument("request_id")
+    ssh_deny.add_argument("--reason", default="", help="why the request is denied")
+    ssh_deny.add_argument(
+        "--approver", default="", help="approver identity (default: current user)"
+    )
+    ssh_deny.add_argument("--state-dir", default="~/.memnc", help="broker state dir")
+    ssh_deny.set_defaults(func=cmd_ssh_deny)
+
+    ssh_pending = subparsers.add_parser(
+        "ssh-pending", help="list pending SSH-use requests"
+    )
+    ssh_pending.add_argument("--state-dir", default="~/.memnc", help="broker state dir")
+    ssh_pending.set_defaults(func=cmd_ssh_pending)
 
     return parser
 

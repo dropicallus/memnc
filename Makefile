@@ -1,4 +1,4 @@
-.PHONY: lint test audit ci
+.PHONY: lint test audit language ci
 
 lint:
 	.venv/bin/ruff check src tests
@@ -25,4 +25,10 @@ audit:
 		echo "make audit: docker not found, trivy skipped (CI runs it)"; \
 	fi
 
-ci: lint test audit
+# Guard against German text entering the repository (AGENTS.md: repo content is
+# English). Same command as the CI language job; CI passes the PR base SHA and
+# checks pull-request title/body as well.
+language:
+	.venv/bin/python scripts/check_language.py --base origin/main --head HEAD
+
+ci: lint test audit language

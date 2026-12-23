@@ -30,6 +30,16 @@ def test_claim_poll_must_be_positive():
         Settings(claim_poll_s=0)
 
 
+def test_node_labels_split_on_commas_and_spaces():
+    assert Settings(node_labels="gpu:amd,self-hosted").label_list == [
+        "gpu:amd",
+        "self-hosted",
+    ]
+    assert Settings(node_labels="").label_list == []
+    # duplicates collapse, order stays as written
+    assert Settings(node_labels="a, a  b,a").label_list == ["a", "b"]
+
+
 def test_claim_synergy_min_ratio_is_a_fraction():
     assert Settings(claim_synergy_min_ratio=0.5).claim_synergy_min_ratio == 0.5
     with pytest.raises(ValidationError):
@@ -95,9 +105,15 @@ def test_env_file_may_carry_keys_the_model_does_not_own(tmp_path) -> None:
 
 
 def test_secrets_are_masked_in_repr_and_unwrapped_on_purpose() -> None:
-    settings = Settings(nats_token="nats-secret-value", telegram_bot_token="bot-secret-value")
-    assert "nats-secret-value" not in repr(settings)
+    settings = Settings(telegram_bot_token="bot-secret-value")
     assert "bot-secret-value" not in repr(settings)
-    assert secret_text(settings.nats_token) == "nats-secret-value"
-    assert secret_text(Settings(nats_token="").nats_token) is None
+    assert secret_text(settings.telegram_bot_token) == "bot-secret-value"
     assert secret_text(None) is None
+
+
+def test_removed_shared_nats_token_is_rejected_loudly(monkeypatch) -> None:
+    with pytest.raises(RuntimeError, match="shared NATS token"):
+        Settings(nats_token="nats-secret-value")
+    monkeypatch.setenv("NATS_TOKEN", "from-env")
+    with pytest.raises(RuntimeError, match="NATS_TOKEN is set"):
+        Settings()

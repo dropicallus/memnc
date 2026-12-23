@@ -144,17 +144,18 @@ class BacklogTask(BaseModel):
 class BacklogStore:
     """KV-backed backlog with CAS claiming (the per-task lock)."""
 
-    def __init__(self, js: JetStreamContext) -> None:
+    def __init__(self, js: JetStreamContext, bucket: str = BACKLOG_BUCKET) -> None:
         self.js = js
+        self.bucket = bucket or BACKLOG_BUCKET
         self._kv: Any = None
 
     async def _ensure_kv(self) -> Any:
         if self._kv is None:
             try:
-                self._kv = await self.js.key_value(BACKLOG_BUCKET)
+                self._kv = await self.js.key_value(self.bucket)
             except Exception:  # noqa: BLE001 - bucket absent on first use
                 self._kv = await self.js.create_key_value(
-                    bucket=BACKLOG_BUCKET, history=10
+                    bucket=self.bucket, history=10
                 )
         return self._kv
 

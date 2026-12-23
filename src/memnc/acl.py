@@ -21,8 +21,18 @@ reason) — never bare booleans, so denials are loggable/auditable.
 
 from __future__ import annotations
 
+# Allow `python src/memnc/acl.py` smoke runs: make the package importable and
+# enable relative imports when the module is executed as a script.
+if __package__ in (None, ""):
+    import sys
+    from pathlib import Path
+
+    sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+    __package__ = "memnc"
+
 import fnmatch
 import time
+from collections.abc import Sequence
 from dataclasses import dataclass
 
 from .schema import GrantLevel, GrantRecord
@@ -153,3 +163,103 @@ def pinned_inbox(agent_id: str) -> str:
     if "." in agent_id:
         raise ValueError(f"agent_id must not contain '.': {agent_id!r}")
     return PINNED_INBOX.format(agent_id=agent_id)
+
+
+# -- per-node subject scopes (zero-trust publish gate) ---------------------
+#
+# Every roster node gets an *explicit* subject scope instead of wide stream
+# grants (``$JS.>`` / ``$KV.*.>``). A message from node X may only touch
+# subjects inside X's declared scope; out-of-scope publishes are denied and
+# logged. Patterns are fnmatch-style (``*`` wildcards), with the NATS
+# ``>``/``*`` token wildcards accepted and translated.
+
+
+def _scope_glob(pattern: str) -> str:
+    """Translate a NATS-style pattern to an fnmatch glob.
+
+    ``node.a.>`` (NATS: everything below ``node.a``) becomes ``node.a.*``;
+    a bare ``>`` becomes ``*``. ``*`` tokens pass through (fnmatch ``*``
+    spans dots, which is the lenient direction for a scope check).
+    """
+    p = pattern.strip()
+    if p == ">":
+        return "*"
+    if p.endswith(">.*"):
+        p = p[:-2] + ".*"
+    if p.endswith(">"):
+        p = p[:-1] + "*"
+    return p
+
+
+def default_node_scopes(node_id: str) -> list[str]:
+    """The explicit subject scope derived for ``node_id`` when it declares none.
+
+    A node owns its own namespace (``node.<id>.*``), its node-level
+    subjects (heartbeat/health), the command/result subjects addressed to
+    it, plus the mesh-operational subjects any node legitimately publishes
+    (task event fan-out, dead letter). This replaces wide stream grants
+    with a concrete, auditable list.
+    """
+    return [
+        f"node.{node_id}.>",        # the node's own namespace
+        f"mesh.node.{node_id}.>",   # heartbeat / health for this node
+        f"mesh.cmd.{node_id}.>",    # command subjects addressed to it
+        f"mesh.res.{node_id}.>",    # result subjects originating from it
+        f"mesh.task.submit.{node_id}",  # direct submission to this node
+        "mesh.task.*.events",       # task event fan-out (bus emit_event)
+        "mesh.dlq",                 # dead-letter queue
+        "mesh.agent.*.cmd",         # role command dispatch
+        "mesh.agent.*.result",      # role result delivery
+    ]
+
+
+@dataclass(frozen=True)
+class SubjectScope:
+    """One node's declared subject scope: its id plus allowed patterns."""
+
+    node_id: str
+    patterns: tuple[str, ...]
+
+    def allows(self, subject: str) -> bool:
+        return subject_in_scope(subject, list(self.patterns))
+
+
+def subject_in_scope(subject: str, patterns: list[str]) -> bool:
+    """True if ``subject`` matches any of the scope ``patterns``."""
+    if not subject:
+        return False
+    return any(
+        fnmatch.fnmatchcase(subject, _scope_glob(p)) for p in patterns if p.strip()
+    )
+
+
+def check_node_scope(
+    node_id: str,
+    subject: str,
+    scopes: Sequence[str] | SubjectScope | None,
+) -> GateDecision:
+    """May ``node_id`` publish to ``subject``? Deny-by-default.
+
+    ``scopes`` is the node's declared scope (pattern list or
+    :class:`SubjectScope`). A node with no identity or no declared scope is
+    denied — there is no implicit wide grant. Pass
+    ``default_node_scopes(node_id)`` for nodes that declare nothing.
+    """
+    if not node_id:
+        return GateDecision(False, "no node identity (deny-by-default)")
+    if scopes is None:
+        patterns: list[str] = []
+    elif isinstance(scopes, SubjectScope):
+        patterns = list(scopes.patterns)
+    else:
+        patterns = list(scopes)
+    if not patterns:
+        return GateDecision(
+            False, f"node {node_id!r} has no declared subject scope (deny-by-default)"
+        )
+    if subject_in_scope(subject, patterns):
+        return ALLOW
+    return GateDecision(
+        False,
+        f"out-of-scope publish: node {node_id!r} may not touch subject {subject!r}",
+    )

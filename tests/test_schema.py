@@ -30,9 +30,19 @@ def test_planner_output_requires_steps():
     with pytest.raises(ValidationError):
         PlannerOutput(plan=[])
     output = PlannerOutput.model_validate(
-        {"plan": [{"step": 1, "description": "do it", "files": ["a.py"]}]}
+        {
+            "plan": [
+                {
+                    "step": 1,
+                    "description": "do it",
+                    "files": ["a.py"],
+                    "acceptance": [{"kind": "file_exists", "args": ["a.py"]}],
+                }
+            ]
+        }
     )
     assert output.plan[0].files == ["a.py"]
+    assert output.plan[0].acceptance[0].kind == "file_exists"
 
 
 def test_coder_output_roundtrip():

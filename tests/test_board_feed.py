@@ -71,17 +71,17 @@ class FakeMesh:
     """submit + snapshot hooks; snapshot returns whatever was scripted."""
 
     def __init__(self):
-        self.submitted: list[str] = []
+        self.submitted: list = []
         self.snapshots: dict[str, TaskSnapshot] = {}
         self.fail_submit = False
         self.counter = 0
 
-    async def submit(self, text: str) -> str:
+    async def submit(self, item) -> str:
         if self.fail_submit:
             raise RuntimeError("nats down")
         self.counter += 1
         task_id = f"task-{self.counter}"
-        self.submitted.append(text)
+        self.submitted.append(item)
         return task_id
 
     async def snapshot(self, task_id: str) -> TaskSnapshot | None:
@@ -92,7 +92,7 @@ def rows(*specs):
     return [{"id": i, "title": t, "state": s, "priority": p} for i, t, s, p in specs]
 
 
-def feeder(tmp_path, board, mesh, capacity=1, max_attempts=3):
+def feeder(tmp_path, board, mesh, capacity=1, max_attempts=3, projects=None):
     return BoardFeeder(
         board=board,
         submit=mesh.submit,
@@ -100,6 +100,7 @@ def feeder(tmp_path, board, mesh, capacity=1, max_attempts=3):
         store=FeedStore(tmp_path / "feed.json"),
         capacity=capacity,
         max_attempts=max_attempts,
+        projects=projects,
     )
 
 
@@ -141,7 +142,7 @@ def test_tick_starts_one_task_and_marks_it_working(tmp_path):
 
     assert result.started == ["T1"]
     assert board.writes == [("T1", "WORKING")]
-    assert mesh.submitted and "[Board T1]" in mesh.submitted[0]
+    assert mesh.submitted and "[Board T1]" in mesh.submitted[0].text
 
 
 def test_capacity_blocks_second_task_until_the_first_finishes(tmp_path):
@@ -157,7 +158,7 @@ def test_capacity_blocks_second_task_until_the_first_finishes(tmp_path):
     assert second.started == []
     assert [entry["board"] for entry in second.running] == ["T1"]
 
-    mesh.snapshots["task-1"] = snap("task-1", TaskState.DONE)
+    mesh.snapshots["task-1"] = snap("task-1", TaskState.DONE, acceptance="[PASS] tests green")
     third = asyncio.run(feed.tick())
     assert third.completed == ["T1"]
     assert third.started == ["T2"]
@@ -314,3 +315,241 @@ def test_in_process_board_carries_evidence_into_the_prompt(tmp_path):
 
     assert task.evidence == "**P0** · first"
     assert "Board evidence: **P0** · first" in task_text(task)
+
+
+def test_theta_row_carries_its_projects_bucket_labels_and_kind(tmp_path):
+    from memnc.projects import Project
+    from memnc.schema import NodeInfo, TaskNeeds, satisfies
+
+    registry = {
+        "theta": Project(
+            name="theta",
+            roadmap=tmp_path / "ROADMAP.md",
+            kind="research",
+            labels=("theta",),
+        )
+    }
+    board = FakeBoard(
+        [
+            {
+                "id": "TH-07",
+                "title": "LAPE path",
+                "state": "SUBMITTED",
+                "priority": "P1",
+                "project": "theta",
+                "kind": "research",
+            }
+        ]
+    )
+    mesh = FakeMesh()
+    feed = feeder(tmp_path, board, mesh, projects=registry)
+
+    assert asyncio.run(feed.tick()).started == ["TH-07"]
+    item = mesh.submitted[0]
+    assert item.project == "theta"
+    assert item.kind == "research"
+    assert item.bucket == "memnc-backlog-theta"
+    assert item.labels == ("theta",)
+    assert "project 'theta'" in item.text
+    assert "docs/roadmap.md" not in item.text
+
+    # The routing is only real if the claim gate honours it: a code worker
+    # must not pick up research work, a theta runner must.
+    needs = TaskNeeds(labels=list(item.labels))
+    code_node = NodeInfo(node_id="node-a", roles=["coder"], labels=["code", "memnc"])
+    theta_node = NodeInfo(node_id="node-a", roles=["coder"], labels=["theta"])
+    assert satisfies(needs, code_node, "coder") is False
+    assert satisfies(needs, theta_node, "coder") is True
+
+
+def test_memnc_rows_stay_unconstrained(tmp_path):
+    from memnc.projects import Project
+
+    registry = {"memnc": Project(name="memnc", roadmap=tmp_path / "roadmap.md", repo_root=tmp_path)}
+    board = FakeBoard(
+        [{"id": "T1", "title": "a", "state": "SUBMITTED", "priority": "P0", "project": "memnc"}]
+    )
+    mesh = FakeMesh()
+    feed = feeder(tmp_path, board, mesh, projects=registry)
+
+    asyncio.run(feed.tick())
+
+    from memnc.backlog import BACKLOG_BUCKET
+
+    item = mesh.submitted[0]
+    assert item.bucket == BACKLOG_BUCKET  # memnc keeps the shared bucket
+    assert item.labels == ()  # every coder may claim it, as before
+    assert item.kind == "code"
+
+
+def test_backlog_store_takes_a_project_bucket():
+    from memnc.backlog import BACKLOG_BUCKET, BacklogStore
+
+    assert BacklogStore(None).bucket == BACKLOG_BUCKET
+    assert BacklogStore(None, "memnc-backlog-theta").bucket == "memnc-backlog-theta"
+    assert BacklogStore(None, "").bucket == BACKLOG_BUCKET
+
+
+def ATTEMPTS(tmp_path):
+    return FeedStore(tmp_path / "feed.json").load()["attempts"]
+
+
+def _start_one(tmp_path):
+    """Run one fill tick: T1 goes SUBMITTED -> WORKING as mesh task-1."""
+    board = FakeBoard(rows(("T1", "a", "SUBMITTED", "P0")))
+    mesh = FakeMesh()
+    feed = feeder(tmp_path, board, mesh)
+    result = asyncio.run(feed.tick())
+    assert result.started == ["T1"]
+    return board, mesh, feed
+
+
+def test_done_with_pass_acceptance_completes_the_row(tmp_path):
+    # Case 1: DONE whose acceptance records '[PASS]' -> row becomes COMPLETED.
+    board, mesh, feed = _start_one(tmp_path)
+    mesh.snapshots["task-1"] = snap("task-1", TaskState.DONE, acceptance="[PASS] pytest -q")
+
+    result = asyncio.run(feed.tick())
+
+    assert result.completed == ["T1"]
+    assert result.requeued == []
+    assert result.deferred == []
+    assert board.rows[0]["state"] == "COMPLETED"
+    assert ("T1", "COMPLETED") in board.writes
+    assert ATTEMPTS(tmp_path).get("T1") is None
+
+
+def test_done_without_acceptance_returns_row_to_submitted_and_bumps_attempt(tmp_path):
+    # Case 2: DONE with empty acceptance -> row back to SUBMITTED, attempt +1.
+    board, mesh, feed = _start_one(tmp_path)
+    assert ATTEMPTS(tmp_path).get("T1", 0) == 0
+    mesh.snapshots["task-1"] = snap("task-1", TaskState.DONE, acceptance="")
+
+    result = asyncio.run(feed.tick())
+
+    assert result.requeued == ["T1"]
+    assert result.completed == []
+    assert board.rows[0]["state"] == "SUBMITTED"
+    assert ("T1", "SUBMITTED") in board.writes
+    assert ATTEMPTS(tmp_path)["T1"] == 1  # incremented by exactly one
+    assert "T1" not in FLIGHT(tmp_path)
+
+
+def test_done_with_fail_acceptance_requeues_the_row(tmp_path):
+    # Case 3: DONE whose acceptance contains '[FAIL]' -> requeued.
+    board, mesh, feed = _start_one(tmp_path)
+    mesh.snapshots["task-1"] = snap(
+        "task-1", TaskState.DONE, acceptance="[FAIL] criteria not met"
+    )
+
+    result = asyncio.run(feed.tick())
+
+    assert result.requeued == ["T1"]
+    assert result.completed == []
+    assert board.rows[0]["state"] == "SUBMITTED"
+    assert ("T1", "SUBMITTED") in board.writes
+    assert ATTEMPTS(tmp_path)["T1"] == 1
+
+
+def test_third_failure_with_default_max_attempts_defers_the_row(tmp_path):
+    # Case 4: max_attempts stays at the default 3; after the third failure
+    # the row is DEFERRED and no longer picked up.
+    board = FakeBoard(rows(("T1", "a", "SUBMITTED", "P0")))
+    mesh = FakeMesh()
+    feed = feeder(tmp_path, board, mesh)  # default max_attempts == 3
+    assert feed.max_attempts == 3
+
+    result = None
+    for _ in range(1, 4):
+        result = asyncio.run(feed.tick())  # starts/restarts T1, filling the lane
+        task_id = f"task-{mesh.counter}"
+        mesh.snapshots[task_id] = snap(task_id, TaskState.FAILED)
+        result = asyncio.run(feed.tick())  # reconcile: the failure counts up
+
+    assert result is not None
+    assert result.deferred == ["T1"]
+    assert board.rows[0]["state"] == "DEFERRED"
+    assert ("T1", "DEFERRED") in board.writes
+    assert ATTEMPTS(tmp_path)["T1"] == 3
+
+    # Deferred rows are not open: a later tick starts nothing.
+    again = asyncio.run(feed.tick())
+    assert again.started == []
+    assert len(mesh.submitted) == 3
+
+
+def gated_rows(evidence, refs):
+    """A target row plus the rows its ``after:`` token references."""
+    out = [{"id": "T9.9", "title": "gated", "state": "SUBMITTED", "priority": "P0",
+            "evidence": evidence}]
+    for ref_id, state in refs:
+        out.append({"id": ref_id, "title": ref_id, "state": state, "priority": "P0"})
+    return out
+
+
+def test_dependency_gate_blocks_until_every_reference_is_completed(tmp_path):
+    # Case 1: evidence `after:T3.12,T6.9`, T3.12 not COMPLETED -> no submit.
+    board = FakeBoard(
+        gated_rows("**P0** · after:T3.12,T6.9", [("T3.12", "WORKING"), ("T6.9", "WORKING")])
+    )
+    mesh = FakeMesh()
+    feed = feeder(tmp_path, board, mesh)
+
+    result = asyncio.run(feed.tick())
+
+    assert mesh.submitted == []  # no submit call
+    assert board.writes == []  # no set_state(WORKING)
+    assert result.blocked == ["blocked:T3.12"]  # first open reference in token order
+    assert result.started == []
+
+    # Case 2: once both references are COMPLETED the row dispatches.
+    board.rows[1]["state"] = "COMPLETED"
+    board.rows[2]["state"] = "COMPLETED"
+    released = asyncio.run(feeder(tmp_path, board, mesh).tick())
+
+    assert released.blocked == []
+    assert released.started == ["T9.9"]
+    assert mesh.submitted and "[Board T9.9]" in mesh.submitted[0].text
+    assert board.writes == [("T9.9", "WORKING")]
+
+
+def test_dependency_gate_blocks_the_summary(tmp_path):
+    board = FakeBoard(gated_rows("**P0** · after:T3.12,T6.9", [("T3.12", "WORKING")]))
+    mesh = FakeMesh()
+
+    result = asyncio.run(feeder(tmp_path, board, mesh).tick())
+
+    summary = result.summary()
+    assert summary["blocked"] == ["blocked:T3.12"]
+    assert "blocked" in summary
+
+
+def test_dependency_gate_fails_closed_on_malformed_after_tokens(tmp_path):
+    # Case 3: malformed tokens -> blocked:parse, no submit, no state write.
+    for evidence in ["**P1** · after:T3.12,", "**P1** · after: T3.12"]:
+        board = FakeBoard(gated_rows(evidence, []))
+        mesh = FakeMesh()
+
+        result = asyncio.run(feeder(tmp_path, board, mesh).tick())
+
+        assert result.blocked == ["blocked:parse"], evidence
+        assert result.started == []
+        assert mesh.submitted == []
+        assert board.writes == []
+
+
+def test_dependency_gate_never_submits_a_deferred_row(tmp_path):
+    # Case 4: a DEFERRED row stays out of dispatch regardless of evidence.
+    board = FakeBoard(
+        [
+            {"id": "T9.9", "title": "gated", "state": "DEFERRED", "priority": "P0",
+             "evidence": "**P0** · after:T3.12,T6.9"},
+        ]
+    )
+    mesh = FakeMesh()
+
+    result = asyncio.run(feeder(tmp_path, board, mesh).tick())
+
+    assert result.started == []
+    assert mesh.submitted == []
+    assert board.writes == []

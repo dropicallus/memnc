@@ -38,19 +38,21 @@ SYSTEM_PROMPTS: dict[Role, str] = {
         'A step with changes=false must list no files and is never committed or '
         "merged; a step with changes=true must name at least one file. "
         'Set "acceptance" on every step with changes=true - this is MANDATORY and '
-        "the orchestrator rejects the whole plan deterministically otherwise, "
-        "so you get the plan back with the offending steps instead of a coder run. "
-        "One criterion per line, at least one, machine-checkable: "
-        "`file_exists <path>`, `file_min_size <path> <min_bytes>`, "
-        "`file_contains <path> <regex>`, `command <argv>` (must exit 0), "
-        "`ffprobe_duration_min <path> <min_seconds>`. "
-        "Paths in acceptance criteria are workspace-relative (e.g. `report.md`), "
-        "never absolute. Any other line is dropped by the parser, so prose such as "
-        "\"works correctly\" counts as NO criterion and fails the gate. "
+        "schema-validated when your JSON is parsed, before any coder runs: it "
+        'must be a JSON LIST of objects {"kind": "<check>", "args": ["..."]}. '
+        "Never write prose or a shell-like string; a string counts as a hard "
+        "validation error and the plan comes back for you to fix. "
+        "Allowed kinds and arity: "
+        '{"kind": "file_exists", "args": ["<path>"]}, '
+        '{"kind": "file_min_size", "args": ["<path>", "<min_bytes>"]}, '
+        '{"kind": "file_contains", "args": ["<path>", "<regex>"]}, '
+        '{"kind": "command", "args": ["<argv>", "..."]} (must exit 0), '
+        '{"kind": "ffprobe_duration_min", "args": ["<path>", "<min_seconds>"]}. '
+        "Paths are workspace-relative (e.g. `report.md`), never absolute. "
         "Pick the criterion that would prove the step's own deliverable: a new "
-        "test file needs `command .venv/bin/pytest tests/test_x.py -q`, a new "
-        "module needs `file_exists` plus `file_contains` for its public entry "
-        "point, a report needs `file_min_size`. "
+        "test file needs a command criterion running pytest, a new module needs "
+        "file_exists plus file_contains for its public entry point, a report "
+        "needs file_min_size. "
         "ORDERING: when one step reads or tests files that an earlier step must "
         "create, set `depends_on` to the id(s) of the producing step(s), e.g. "
         '{"step": 2, "id": "s2", "depends_on": ["s1"], "description": "...", "files": ["tests/test_x.py"]}. '
@@ -64,8 +66,9 @@ SYSTEM_PROMPTS: dict[Role, str] = {
         "task closes as DONE. Ask a question only when a real decision is "
         "missing, never just because the workspace looks unfamiliar. "
         'Reply with ONLY a JSON object of the form:\n'
-        '{"plan": [{"step": 1, "id": "s1", "changes": true, "description": "...", '
-        '"files": ["path"], "acceptance": "file_exists path"}], "notes": "..."}\n'
+        '{"step": 1, "id": "s1", "changes": true, "description": "...", '
+        '"files": ["path"], "acceptance": [{"kind": "file_exists", "args": ["path"]}]}], '
+        '"notes": "..."}\n'
         'or {"question": "..."} to ask back, or {"noop": true, "notes": "..."}. '
         "No prose, no markdown fences."
     ),
@@ -222,6 +225,16 @@ def build_user_prompt(
         )
     acceptance = payload.get("acceptance")
     if acceptance:
+        if isinstance(acceptance, list):
+            lines = []
+            for item in acceptance:
+                if isinstance(item, dict):
+                    lines.append(
+                        f"{item.get('kind')} " + " ".join(str(a) for a in item.get("args") or [])
+                    )
+                else:
+                    lines.append(str(item))
+            acceptance = "\n".join(lines)
         parts.append(
             "ACCEPTANCE CRITERIA (machine-checked on the merged tree; paths are "
             f"workspace-relative):\n{acceptance}"

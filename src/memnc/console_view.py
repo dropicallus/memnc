@@ -323,7 +323,15 @@ def build_timeline(snapshot: dict[str, Any]) -> dict[str, Any]:
                 "skills": step.get("skills") or [],
                 "files": step.get("files") or [],
                 "depends_on": step.get("depends_on") or [],
-                "acceptance": _brief(step.get("acceptance"), 200),
+                "acceptance": _brief(
+                    ", ".join(
+                        f"{c.get('kind')}: {' '.join(c.get('args') or [])}"
+                        if isinstance(c, dict)
+                        else str(c)
+                        for c in (step.get("acceptance") or [])
+                    ),
+                    200,
+                ),
                 "status": status,
                 "worker": step.get("worker") or "",
                 "attempts": step.get("attempts") or 0,

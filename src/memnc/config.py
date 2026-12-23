@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import os
 import shlex
 import socket
 from functools import lru_cache
@@ -29,6 +30,29 @@ def host_reachable_url(url: str, *, in_container: bool) -> str:
 
 
 _UNSET = object()
+
+
+def require_nkeys_seed(settings: Settings) -> str:
+    """Return the configured NKey seed path or fail closed with a fixable error.
+
+    The shared NATS token was removed; there is no unauthenticated or
+    token fallback. Every transport client goes through this check so a
+    missing seed is a clear configuration error, not an AttributeError or a
+    retry storm.
+    """
+    seed_path = settings.nats_nkeys_seed
+    if not seed_path:
+        raise RuntimeError(
+            "NATS_NKEYS_SEED is not set — the shared NATS token was removed. "
+            "Set NATS_NKEYS_SEED to this node's NKey seed file "
+            "(e.g. secrets/operator.nk for meshctl) (fail closed)."
+        )
+    if not os.path.isfile(seed_path):
+        raise RuntimeError(
+            f"NATS_NKEYS_SEED set to {seed_path!r} but the file does not "
+            "exist — refusing to fall back to the shared token (fail closed)."
+        )
+    return seed_path
 
 
 class Settings(BaseSettings):
@@ -80,8 +104,14 @@ class Settings(BaseSettings):
     # node_gpu = free-form label (e.g. "test-gpu-a").
     node_vram_gb: float = 0.0
     node_gpu: str = ""
+    # Runner labels this host advertises, comma-separated
+    # (``MEMNC_NODE_LABELS=gpu:amd,self-hosted``). A workflow job's ``runs-on``
+    # is compared against them at claim time; nothing routes to this node.
+    node_labels: str = ""
     nats_url: str = "nats://127.0.0.1:4222"
-    nats_token: SecretStr | None = None
+    # The shared NATS_TOKEN is gone. Transport identity is the
+    # per-node NKey seed (nats_nkeys_seed); a legacy NATS_TOKEN env var is
+    # rejected loudly by _reject_legacy_shared_token below, never ignored.
     # Topology (framework, not any specific host setup): nats_url accepts a
     # comma-separated seed list ("nats://a:4222,nats://b:4222") — the
     # client round-robins/reconnects across it. kv_replicas follows the
@@ -124,6 +154,15 @@ class Settings(BaseSettings):
     def nats_servers(self) -> list[str]:
         """Split NATS_URL into a server pool (comma-separated seed list)."""
         return [u.strip() for u in self.nats_url.split(",") if u.strip()]
+
+    @property
+    def label_list(self) -> list[str]:
+        """Runner labels this host offers, in claim order (no duplicates)."""
+        seen: list[str] = []
+        for part in self.node_labels.replace(",", " ").split():
+            if part not in seen:
+                seen.append(part)
+        return seen
 
     # 14.13 step 5: experience-driven claim gate. A server whose own track
     # record (from deposited observations) is below claim_synergy_min_ratio
@@ -181,11 +220,37 @@ class Settings(BaseSettings):
     # "node-b-*"). Empty = no auto-grant; manual `meshctl grant` only.
     grant_nodes: str = ""
 
+    @model_validator(mode="before")
+    @classmethod
+    def _reject_legacy_shared_token(cls, data):
+        """Fail loudly on the removed shared NATS_TOKEN.
+
+        An existing deployment that still exports NATS_TOKEN (or leaves it in
+        .env) must not silently start without transport auth: raise with
+        migration instructions instead of falling back to anything.
+        """
+        if os.environ.get("NATS_TOKEN"):
+            raise RuntimeError(
+                "NATS_TOKEN is set but the shared NATS token was removed. "
+                "Migrate to NKey mode: set NATS_CONF "
+                "(server config, e.g. secrets/nats.conf from "
+                "scripts/gen_nkeys.py) and per-node NATS_NKEYS_SEED, then "
+                "unset NATS_TOKEN."
+            )
+        if isinstance(data, dict):
+            for key in data:
+                if str(key).lower() == "nats_token":
+                    raise RuntimeError(
+                        "Settings(nats_token=...) was removed with the shared "
+                        "NATS token; use NATS_CONF + "
+                        "NATS_NKEYS_SEED (NKey mode) instead."
+                    )
+        return data
+
     @field_validator(
         "inference_fallback_provider",
         "inference_fallback_api_key",
         "inference_api_key",
-        "nats_token",
         "nats_name",
         mode="before",
     )

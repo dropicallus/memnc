@@ -485,12 +485,12 @@ Scale out with `docker compose up --scale worker-coder=3`; queue groups guarante
 NATS server (compose `nats` service). The server starts from a shell entrypoint in
 `docker-compose.yml`; it does not read a checked-in config file:
 
-- **NKey mode** (`NATS_CONF` set): `nats-server -js -sd /data --http_port 8222 --config /cfg/nats.conf`,
-  where `/cfg/nats.conf` is the file `scripts/gen_nkeys.py` writes into `secrets/`.
-- **Token mode** (`NATS_TOKEN` set, no `NATS_CONF`): the same command with `--auth $NATS_TOKEN`.
-  This branch is the pending removal in roadmap T11.12.
+- **NKey mode** (`NATS_CONF` required): `nats-server -js -sd /data --http_port 8222 --config /cfg/nats.conf`,
+  where `/cfg/nats.conf` is the file `scripts/gen_nkeys.py` writes into `secrets/`. The
+  shared-token fallback was removed (roadmap T11.12); the entrypoint fails closed when
+  `NATS_CONF` is missing.
 - **Cluster mode** (`NATS_CLUSTER_ROUTES` set): the entrypoint appends a cluster block to a copy of
-  the base config. It refuses to start when neither `NATS_CONF` nor `NATS_TOKEN` is set.
+  the base config and starts from that copy.
 
 ### 10.2 Worker container
 
@@ -498,7 +498,7 @@ NATS server (compose `nats` service). The server starts from a shell entrypoint 
 
 ### 10.3 Environment
 
-`.env.example` documents every variable: `NATS_URL`, `NATS_TOKEN`, `ROLE`, `NODE_NAME`, `WORKSPACE_ROOT`, `MAX_CONCURRENCY`, `MAX_REVISIONS`, `MAX_ATTEMPTS`, `MAX_TOOL_STEPS`, `ALLOW_SHELL` (default `1` per decision), inference vars, `LOG_LEVEL`.
+`.env.example` documents every variable: `NATS_URL`, `NATS_CONF`, `NATS_BIND`, `NATS_NKEYS_SEED`, `ROLE`, `NODE_NAME`, `WORKSPACE_ROOT`, `MAX_CONCURRENCY`, `MAX_REVISIONS`, `MAX_ATTEMPTS`, `MAX_TOOL_STEPS`, `ALLOW_SHELL` (default `1` per decision), inference vars, `LOG_LEVEL`.
 
 ## 11. Repo layout
 
@@ -650,8 +650,10 @@ Hardening must not cross this line:
    but may never *require* a sandbox for the mesh to function.
 3. **Joinability stays cheap.** Enrolling a node is one command: it creates the node's NATS
    credential (`gen_nkeys.py`) and requests a short-lived workload identity from the mesh's
-   identity authority (D7, roadmap T11.25). No hand-managed certificates and no control-plane
-   sign-off workflow. If a hardening step makes joining harder than one command, it fails this line.
+   identity authority (D7, roadmap T11.25). Enrollment issues a short-lived Mesh-CA-signed
+   JWT-SVID; the CA is the mesh's own and signs automatically, so there are no hand-managed
+   certificates and no control-plane sign-off workflow. If a hardening step makes joining
+   harder than one command, it fails this line.
 4. **App-level gates stay where they are.** MESH_GATE, grant KV,
    MESH-empty pull whitelist are *policy* layers an operator configures;
    the transport layer (NKeys) is *identity*. The concept never merges

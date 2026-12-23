@@ -1,3 +1,5 @@
+import json
+
 import pytest
 
 from memnc.agent import AgentLimitError, extract_json, parse_role_output, run_agent
@@ -312,3 +314,20 @@ async def test_agent_withdraws_tools_on_repeated_empty_arguments():
     assert "is_prime.py" in run.content
     # The third request must not advertise tools any more.
     assert backend.calls[-1]["tools"] is None
+
+
+def test_truncation_mark_names_exact_next_call():
+    """T2.8: the transcript cap must point at the concrete resume call for a
+    pageable tool result, not generic "narrow the call" advice."""
+    from memnc.agent import _truncate
+
+    payload = json.dumps(
+        {"ok": True, "path": "docs/plan.md", "content": "x" * 500,
+         "offset": 0, "truncated": True, "next_offset": 400}
+    )
+    mark = _truncate(payload, 200)
+    assert "read_file(docs/plan.md, offset=400)" in mark
+    assert "truncated" in mark
+
+    generic = _truncate("plain text " * 200, 200)
+    assert "narrow the call" in generic

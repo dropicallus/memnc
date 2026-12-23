@@ -88,11 +88,15 @@ _ORCH_PUB = [
 ]
 
 # meshctl / operator tooling: submit tasks, control commands, ledger reads.
+# mesh.model.decision: the human gate (meshctl decide) publishes its answer on
+# this subject; without it the approval lands in the ledger but never reaches
+# the workers, so the model keeps its old state (see 2026-12-13 retire bug).
 _OP_PUB = [
     "mesh.task.submit",
     "mesh.task.submit.>",
     "mesh.control",
     "mesh.ledger",
+    "mesh.model.decision",
     "$JS.>",  # KV reads go through the JS API
     "$O.>",  # object store chunks: cross-node task artifact transfer
     "_INBOX.>",
@@ -140,6 +144,7 @@ def _node_pubs(node: str) -> list[str]:
         f"mesh.node.{node}.>",  # own heartbeat + node telemetry
         f"mesh.node.health.{node}",  # HealthPublisher (SUBJECT_HEALTH)
         "mesh.task.*.events",  # append to task event streams
+        "mesh.step.*",  # P1.2 step heartbeat: mesh.step.{task_id}
         # a worker that plans locally fans its sub-steps out through the
         # submit subject. Without this the worker's fanout dies on an ACL
         # violation and the step silently retries forever.

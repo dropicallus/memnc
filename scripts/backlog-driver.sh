@@ -17,11 +17,11 @@ set -euo pipefail
 REPO="$(cd "$(dirname "$0")/.." && pwd)"
 MESHCTL="$REPO/.venv/bin/meshctl"
 
-nats_token="$(awk -F= -v k=NATS_TOKEN '$1 == k {sub(/^[^=]*=/,""); gsub(/^"|"$/,""); print; exit}' "$REPO/.env")"
 export NATS_URL="${NATS_URL:-nats://127.0.0.1:4222}"
-if [ -n "$nats_token" ]; then
-  export NATS_TOKEN="$nats_token"
-fi
+# T11.12/T11.13: the shared NATS token is gone. Transport identity is the
+# per-node NKey seed; Settings aborts on a leftover NATS_TOKEN, and .env still
+# carries the retired key for compose, so drop it from the driver environment.
+unset NATS_TOKEN
 
 # H4: NKey mode — the server rejects the legacy shared token
 # ('Authorization Violation'), which is what caused the intermittent

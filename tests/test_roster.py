@@ -62,6 +62,31 @@ def test_empty_needs_object_is_unconstrained():
     assert not satisfies(TaskNeeds(), None, "planner")
 
 
+def test_label_requirement_is_matched_at_claim():
+    needs = TaskNeeds(labels=["gpu:amd"])
+    assert satisfies(needs, _node(labels=["gpu:amd", "self-hosted"]), "coder")
+    assert not satisfies(needs, _node(labels=["self-hosted"]), "coder")
+    assert not satisfies(needs, _node(labels=[]), "coder")
+
+
+def test_all_required_labels_must_be_advertised():
+    needs = TaskNeeds(labels=["gpu:amd", "self-hosted"])
+    assert satisfies(needs, _node(labels=["gpu:amd", "self-hosted"]), "coder")
+    assert not satisfies(needs, _node(labels=["gpu:amd"]), "coder")
+
+
+def test_labels_block_infrastructure_roles_too():
+    """`runs-on` describes the host: planning a GPU job still needs the host."""
+    needs = TaskNeeds(labels=["gpu:amd"])
+    assert not satisfies(needs, _node(labels=["self-hosted"]), "planner")
+    assert satisfies(needs, _node(labels=["gpu:amd"]), "planner")
+
+
+def test_merge_unions_labels():
+    merged = _node(labels=["gpu:amd"]).merge(_node(labels=["self-hosted"]))
+    assert merged.labels == ["gpu:amd", "self-hosted"]
+
+
 def test_merge_unions_roles_and_models():
     a = _node(roles=["coder"], models=["apex-35b"], load=0.4)
     b = _node(roles=["critic"], models=["gemma-4-31b"], load=0.9)

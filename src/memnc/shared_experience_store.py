@@ -164,7 +164,7 @@ class NatsKvMirror:
     Usage::
 
         settings = Settings()
-        nc = await nats.connect(settings.nats_servers, token=settings.nats_token)
+        nc = await nats.connect(settings.nats_servers, nkeys_seed=settings.nats_nkeys_seed)
         mirror = NatsKvMirror.from_connection(nc, bucket="experience", object_nc=...)
         store = SharedExperienceStore(nc=mirror)
     """

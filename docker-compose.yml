@@ -3,7 +3,6 @@ name: memnc
 # Shared by every service. Inference endpoints are external to this stack.
 x-mesh-env: &mesh-env
   NATS_URL: ${NATS_URL:-nats://nats:4222}
-  NATS_TOKEN: ${NATS_TOKEN:?NATS_TOKEN must be set (e.g. in .env) — a shared token IS the mesh auth, never ship a default}
   # H4: per-node NKey seed (path to file on the mounted ./secrets volume).
   # When set it REPLACES the token as transport identity; the bus fails
   # closed if the file is missing. Example: /secrets/node-b.nk
@@ -110,21 +109,12 @@ x-mesh-service: &mesh-service
     - ALL
   volumes:
     - ${MEMNC_REPO_ROOT:-/home/frank/memnc}:/workspace
+    - memnc-venv-mask:/workspace/.venv:ro
     # T0 quick-win: experience store lives under /app/data (relative
     # EXPERIENCE_STORE_PATH) — bind rw, containers are read_only otherwise.
     - ./data:/app/data
     # H4: per-node NKey seeds (secrets/<node>.nk, mode 0600, never committed).
     # Each service mounts only its own seed, see the service blocks below.
-    # 15.4.1: per-node opencode provider config. Read-only on purpose, and
-    # NOT mounted at the path opencode uses: 1.19 writes a .gitignore next to
-    # its config on startup, so a read-only config dir aborts every run. The
-    # harness copies opencode.json into the tmpfs and points the child there
-    # (OPENCODE_CONFIG_SOURCE). Nodes without the dir get an empty one —
-    # harmless, the harness only runs when a task asks for it.
-    - ${HOME:-/root}/.config/opencode:/opt/opencode-config:ro
-    # Cross-node ops (node-c/180) need an ssh client + the host's keys;
-    # HOME=/tmp inside the worker, so ~/.ssh is /tmp/.ssh.
-    - ${HOME:-/root}/.ssh:/tmp/.ssh:ro
     # The model index lives on the host. Read-only on purpose: a 7B coder
     # rewrote the whole file with a stub when this was writable. Tasks propose
     # their section in /workspace; the human applies it.
@@ -138,26 +128,25 @@ services:
     # together when the server version changes.
     image: nats:2.10-alpine@sha256:b83efabe3e7def1e0a4a31ec6e078999bb17c80363f881df35edc70fcb6bb927
     restart: unless-stopped
-    # H4: NKey mode (NATS_CONF set) uses per-node identities from
-    # secrets/nats.conf; token mode keeps the H3 shared-token guard.
+    # H4: NKey mode only; the shared-token fallback was removed (T11.12).
     entrypoint: /bin/sh
     command:
       - "-c"
       - |
-        # Fail closed before any branch: every start needs NKey or token auth,
-        # including cluster members (their route block adds no client auth).
-        if [ -z "$$NATS_CONF" ] && [ -z "$$NATS_TOKEN" ]; then
-          echo "FATAL: neither NATS_CONF (NKey mode) nor NATS_TOKEN (token mode) is set" >&2
+        # Fail closed: every start needs the NKey config, including cluster
+        # members (their route block adds no client auth).
+        if [ -z "$$NATS_CONF" ]; then
+          echo "FATAL: NATS_CONF (NKey mode) is not set" >&2
           exit 1
         fi
         # Topology template: NATS_CLUSTER_ROUTES (comma-separated list of
         # "nats://host:6222" route URLs, own address included) turns this
         # server into a Raft cluster member. Solo deployments leave it
-        # unset. The generated config keeps the base file (NKey mode uses
-        # /cfg/nats.conf) and appends the cluster block.
+        # unset. The generated config keeps the base file and appends the
+        # cluster block.
         if [ -n "$$NATS_CLUSTER_ROUTES" ]; then
           BASE=/tmp/nats-base.conf
-          if [ -n "$$NATS_CONF" ]; then cp /cfg/nats.conf "$$BASE"; else : > "$$BASE"; fi
+          cp /cfg/nats.conf "$$BASE"
           {
             echo ""
             echo "cluster {"
@@ -166,18 +155,11 @@ services:
             echo "  routes [ $${NATS_CLUSTER_ROUTES} ]"
             echo "}"
           } >> "$$BASE"
-          if [ -n "$$NATS_TOKEN" ]; then
-            exec nats-server -js -sd /data --http_port 8222 --config "$$BASE" --auth "$$NATS_TOKEN"
-          fi
           exec nats-server -js -sd /data --http_port 8222 --config "$$BASE"
         fi
-        if [ -n "$$NATS_CONF" ]; then
-          exec nats-server -js -sd /data --http_port 8222 --config /cfg/nats.conf
-        fi
-        exec nats-server -js -sd /data --http_port 8222 --auth "$$NATS_TOKEN"
+        exec nats-server -js -sd /data --http_port 8222 --config /cfg/nats.conf
     environment:
-      NATS_CONF: ${NATS_CONF:-}
-      NATS_TOKEN: ${NATS_TOKEN:-}
+      NATS_CONF: ${NATS_CONF:?NATS_CONF must point at the generated nats.conf}
       NATS_CLUSTER_ROUTES: ${NATS_CLUSTER_ROUTES:-}
       NATS_CLUSTER_NAME: ${NATS_CLUSTER_NAME:-memnc}
     ports:
@@ -209,9 +191,8 @@ services:
       NATS_NKEYS_SEED: /secrets/orchestrator.nk
     volumes:
       - ${MEMNC_REPO_ROOT:-/home/frank/memnc}:/workspace
+      - memnc-venv-mask:/workspace/.venv:ro
       - ./data:/app/data
-      - ${HOME:-/root}/.config/opencode:/opt/opencode-config:ro
-      - ${HOME:-/root}/.ssh:/tmp/.ssh:ro
       - ${HOME:-/root}/ai_models:/workspace/ai_models:ro
       - ./secrets/orchestrator.nk:/secrets/orchestrator.nk:ro
     depends_on:
@@ -245,10 +226,9 @@ services:
       PI_ENV_PASS: PI_MODELS_FILE,PI_BASE_URL
     volumes:
       - ${MEMNC_REPO_ROOT:-/home/frank/memnc}:/workspace
+      - memnc-venv-mask:/workspace/.venv:ro
       - ./data:/app/data
-      - ${HOME:-/root}/.config/opencode:/opt/opencode-config:ro
       - ${HOME:-/root}/.pi/agent/models.json:/opt/pi/models.json:ro
-      - ${HOME:-/root}/.ssh:/tmp/.ssh:ro
       - ${HOME:-/root}/ai_models:/workspace/ai_models:ro
       - ./secrets/${NODE_NAME:-node-a}-planner.nk:/secrets/${NODE_NAME:-node-a}-planner.nk:ro
     depends_on:
@@ -275,10 +255,9 @@ services:
       PI_ENV_PASS: PI_MODELS_FILE,PI_BASE_URL
     volumes:
       - ${MEMNC_REPO_ROOT:-/home/frank/memnc}:/workspace
+      - memnc-venv-mask:/workspace/.venv:ro
       - ./data:/app/data
-      - ${HOME:-/root}/.config/opencode:/opt/opencode-config:ro
       - ${HOME:-/root}/.pi/agent/models.json:/opt/pi/models.json:ro
-      - ${HOME:-/root}/.ssh:/tmp/.ssh:ro
       - ${HOME:-/root}/ai_models:/workspace/ai_models:ro
       - ./secrets/${NODE_NAME:-node-a}-coder.nk:/secrets/${NODE_NAME:-node-a}-coder.nk:ro
     depends_on:
@@ -306,10 +285,9 @@ services:
       PI_ENV_PASS: PI_MODELS_FILE,PI_BASE_URL
     volumes:
       - ${MEMNC_REPO_ROOT:-/home/frank/memnc}:/workspace
+      - memnc-venv-mask:/workspace/.venv:ro
       - ./data:/app/data
-      - ${HOME:-/root}/.config/opencode:/opt/opencode-config:ro
       - ${HOME:-/root}/.pi/agent/models.json:/opt/pi/models.json:ro
-      - ${HOME:-/root}/.ssh:/tmp/.ssh:ro
       - ${HOME:-/root}/ai_models:/workspace/ai_models:ro
       - ./secrets/node-b-planner.nk:/secrets/node-b-planner.nk:ro
     depends_on:
@@ -339,10 +317,9 @@ services:
       PI_ENV_PASS: PI_MODELS_FILE,PI_BASE_URL
     volumes:
       - ${MEMNC_REPO_ROOT:-/home/frank/memnc}:/workspace
+      - memnc-venv-mask:/workspace/.venv:ro
       - ./data:/app/data
-      - ${HOME:-/root}/.config/opencode:/opt/opencode-config:ro
       - ${HOME:-/root}/.pi/agent/models.json:/opt/pi/models.json:ro
-      - ${HOME:-/root}/.ssh:/tmp/.ssh:ro
       - ${HOME:-/root}/ai_models:/workspace/ai_models:ro
       - ./secrets/node-b-coder.nk:/secrets/node-b-coder.nk:ro
     depends_on:
@@ -368,10 +345,9 @@ services:
       PI_ENV_PASS: PI_MODELS_FILE,PI_BASE_URL
     volumes:
       - ${MEMNC_REPO_ROOT:-/home/frank/memnc}:/workspace
+      - memnc-venv-mask:/workspace/.venv:ro
       - ./data:/app/data
-      - ${HOME:-/root}/.config/opencode:/opt/opencode-config:ro
       - ${HOME:-/root}/.pi/agent/models.json:/opt/pi/models.json:ro
-      - ${HOME:-/root}/.ssh:/tmp/.ssh:ro
       - ${HOME:-/root}/ai_models:/workspace/ai_models:ro
       - ./secrets/node-b-critic.nk:/secrets/node-b-critic.nk:ro
     depends_on:
@@ -399,10 +375,9 @@ services:
       PI_ENV_PASS: PI_MODELS_FILE,PI_BASE_URL
     volumes:
       - ${MEMNC_REPO_ROOT:-/home/frank/memnc}:/workspace
+      - memnc-venv-mask:/workspace/.venv:ro
       - ./data:/app/data
-      - ${HOME:-/root}/.config/opencode:/opt/opencode-config:ro
       - ${HOME:-/root}/.pi/agent/models.json:/opt/pi/models.json:ro
-      - ${HOME:-/root}/.ssh:/tmp/.ssh:ro
       - ${HOME:-/root}/ai_models:/workspace/ai_models:ro
       - ./secrets/${NODE_NAME:-node-a}-coder-2.nk:/secrets/${NODE_NAME:-node-a}-coder-2.nk:ro
     depends_on:
@@ -432,10 +407,9 @@ services:
       PI_ENV_PASS: PI_MODELS_FILE,PI_BASE_URL
     volumes:
       - ${MEMNC_REPO_ROOT:-/home/frank/memnc}:/workspace
+      - memnc-venv-mask:/workspace/.venv:ro
       - ./data:/app/data
-      - ${HOME:-/root}/.config/opencode:/opt/opencode-config:ro
       - ${HOME:-/root}/.pi/agent/models.json:/opt/pi/models.json:ro
-      - ${HOME:-/root}/.ssh:/tmp/.ssh:ro
       - ${HOME:-/root}/ai_models:/workspace/ai_models:ro
       - ./secrets/${NODE_NAME:-node-a}-critic.nk:/secrets/${NODE_NAME:-node-a}-critic.nk:ro
     depends_on:
@@ -471,3 +445,4 @@ services:
 
 volumes:
   nats-data:
+  memnc-venv-mask:

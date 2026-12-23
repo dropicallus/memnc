@@ -8,9 +8,23 @@ from __future__ import annotations
 
 from pathlib import Path
 
-from memnc.bench.tasks import BenchTask, get_task, load_tasks
+from memnc.bench.tasks import (
+    BenchTask,
+    get_task,
+    load_task_set,
+    load_tasks,
+    validate_task_set,
+)
 
-__all__ = ["BenchTask", "get_task", "load_tasks", "verify_task", "write_reference"]
+__all__ = [
+    "BenchTask",
+    "get_task",
+    "load_task_set",
+    "load_tasks",
+    "validate_task_set",
+    "verify_task",
+    "write_reference",
+]
 
 
 def verify_task(task: BenchTask, workdir: str | Path) -> list[str]:

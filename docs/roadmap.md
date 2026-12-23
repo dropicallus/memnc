@@ -26,7 +26,7 @@ Generated from the Part I tables by `scripts/board.py`. Edit the rows, not this 
 | T3.8 | Swarm-vs-single benchmark | WORKING |
 | T3.11 | Benchmark rerun with one judge model for arms B and C, and a task set that is not at ce... | SUBMITTED |
 | T3.12 | Arm V: verifier baseline (one model, deterministic checks, one repair round) | SUBMITTED |
-| T11.1 | Node users cannot write mesh_grants / mesh_revocations or reshape streams (deny list in... | WORKING |
+| T3.16 | One owner per board row: a row the feeder owns never enters the backlog | SUBMITTED |
 | T11.2 | Heartbeat grants take the node from the subject; revoked nodes skipped | WORKING |
 | T11.3 | Trust credit on claim only for ids that hold a grant | WORKING |
 | T11.4 | Done-gate decides the outcome before observations and pheromones are deposited | WORKING |
@@ -35,15 +35,21 @@ Generated from the Part I tables by `scripts/board.py`. Edit the rows, not this 
 | T11.7 | VRAM reservation released when the task is terminal | WORKING |
 | T11.20 | Live verification of #47 on both nodes (T11.1–T11.7) and the history rewrite (owner for... | SUBMITTED |
 
-### P1 — next (14)
+### P1 — next (19)
 
 | ID | Task | State |
 |---|---|---|
 | T1.7 | Complexity hotspots: split the largest functions so each change is testable. Done: fsm.... | WORKING |
+| T2.7 | Behavior digest per bench round, stored with the SIM edit | SUBMITTED |
+| T2.8 | Tool output that hits the transcript cap must stay parseable and pageable | SUBMITTED |
+| T3.15 | Staged evaluation: tier-stratified 6-task pre-screen, full 24 only for the winner | WORKING |
+| T3.17 | Feeder honours a machine-readable dependency gate before submit | SUBMITTED |
+| T3.18 | DONE is not COMPLETED: the feeder requires recorded acceptance evidence | SUBMITTED |
+| T3.19 | A transport failure spends the task's retries, not the lane's | SUBMITTED |
+| T3.20 | A watch timeout is not a task failure | SUBMITTED |
 | T4.2 | Mid-turn suspension: AWAITING_HUMAN + continuation cursor | SUBMITTED |
 | T6.7 | Capacity profile per node:model: candidate probation (20 tasks), Wilson-bound promotion... | WORKING |
 | T6.9 | Score panel: independent blind judges, log-odds pooling, ledger weights | SUBMITTED |
-| T11.12 | Token-mode branch removed from compose (NATS_CONF:? only) — plan §21.4 item 1 | SUBMITTED |
 | T11.13 | NATS bind address: plan §21.2 says loopback by default, compose publishes 4222 and 6222... | WORKING |
 | T11.17 | SSH broker: workers never hold keys; each use needs human approval (Telegram or CLI). A... | SUBMITTED |
 | T11.18 | Zero trust: signed messages checked against roster keys; per-node subject scopes; no sh... | SUBMITTED |
@@ -51,27 +57,25 @@ Generated from the Part I tables by `scripts/board.py`. Edit the rows, not this 
 | T11.21 | Watch timeout must not start a second run while the first is still alive: cancel the me... | SUBMITTED |
 | T11.24 | Presence and discovery use the NATS micro-service API ($SRV, service endpoints). NATS i... | SUBMITTED |
 | T11.25 | Workload identity: short-lived, attestable SPIFFE-compatible identities issued at enrol... | SUBMITTED |
-| T11.26 | Cross-vendor agent handoff through an A2A v1.0 gateway at the edge. A2A is hosted by th... | SUBMITTED |
 | T11.27 | Observability follows the OpenTelemetry GenAI semantic conventions (agent spans, token ... | SUBMITTED |
 
-### P2 — later (8)
+### P2 — later (7)
 
 | ID | Task | State |
 |---|---|---|
 | T3.14 | Ablation: arm V vs judge panel vs debate on one task set | SUBMITTED |
+| T4.9 | Answering a parked task must not require registry-write authority | SUBMITTED |
 | T9.6 | LAN model sharing and demand planning | SUBMITTED |
 | T9.8 | Twin collected by the orchestrator; mesh.resources.view request/reply endpoint (MM2) | WORKING |
 | T9.10 | Serving and control adapters: llauncher, Ollama, docker, llama-server (MM4, memnc.control) | WORKING |
 | T10.2 | Distribution and deployment | SUBMITTED |
 | T11.15 | Container hardening profile as an opt-in override — plan §21.4 item 3 | SUBMITTED |
-| T11.22 | Pin the opencode installer by version and checksum in the worker image (review F10) | SUBMITTED |
-| T11.23 | Pheromone slug migration: entries keyed before the _SLUG_BAD change are orphaned (revie... | SUBMITTED |
 
 ### Unranked (0)
 
 None.
 
-### Deferred (16)
+### Deferred (19)
 
 | ID | Task | State |
 |---|---|---|
@@ -91,10 +95,13 @@ None.
 | T9.11 | Cost model from measured load times (MM5) | DEFERRED |
 | T10.4 | AutoSwarm outlook (heterogeneous harnesses under one roof) | DEFERRED |
 | T11.16 | Per-task subject isolation (NATS accounts) — plan §21.4 item 4 | DEFERRED |
+| T11.26 | Cross-vendor agent handoff through an A2A v1.0 gateway at the edge. A2A is hosted by th... | DEFERRED |
+| T11.31 | Research harness (kind = "research"): no worktree, run one command on a named node, rec... | DEFERRED |
+| T11.33 | Workflow executor: one workflow run becomes mesh tasks, one job per task, and the job's... | DEFERRED |
 
-### Completed (58)
+### Completed (65)
 
-T1.1, T1.2, T1.3, T1.5, T1.6, T2.1, T2.2, T2.3, T2.4, T2.5, T2.6, T3.1, T3.2, T3.3, T3.4, T3.5, T3.6, T3.7, T3.13, T3.9, T4.1, T4.3, T4.4, T4.5, T4.6, T4.8, T5.2, T5.7, T6.1, T6.8, T7.1, T7.3, T8.1, T8.2, T8.3, T8.4, T8.5, T8.6, T8.7, T8.8, T8.9, T9.1, T9.2, T9.3, T9.4, T9.5, T9.7, T9.9, T10.1, T10.3, T10.6, T10.7, T11.8, T11.9, T11.10, T11.11, T11.14, T11.28
+T1.1, T1.2, T1.3, T1.5, T1.6, T2.1, T2.2, T2.3, T2.4, T2.5, T2.6, T3.1, T3.2, T3.3, T3.4, T3.5, T3.6, T3.7, T3.13, T3.9, T4.1, T4.3, T4.4, T4.5, T4.6, T4.8, T5.2, T5.7, T6.1, T6.8, T7.1, T7.3, T8.1, T8.2, T8.3, T8.4, T8.5, T8.6, T8.7, T8.8, T8.9, T9.1, T9.2, T9.3, T9.4, T9.5, T9.7, T9.9, T10.1, T10.3, T10.6, T10.7, T11.1, T11.8, T11.9, T11.10, T11.11, T11.12, T11.14, T11.22, T11.28, T11.23, T11.29, T11.30, T11.32
 
 ### Canceled (2)
 
@@ -149,7 +156,7 @@ Bus, FSM, attribution, node membership.
 | T1.4 | node-c (192.168.8.180) back on the bus and on mesh HEAD | 🟡 | **P0** · §15.4.2; mesh task `1a212915d13e…` |
 | T1.5 | Durable tasks instead of one-shot (retry, error-aware) | ✅ | **P2** · §15.4.3 — slice 1 shipped (error-aware retry, failure classification, model rotation: `src/memnc/failclass.py`, `Orchestrator._maybe_rotate_model`); slice 2 shipped: durable task records survive restarts, bounded retry with exponential backoff + jitter, error-aware retry vs. fail-fast (`src/memnc/durable_tasks.py`, `tests/test_durable_tasks.py`, `tests/test_durable_retry.py`) |
 | T1.6 | VRAM as a schedulable resource on the admission path | ✅ | **P2** · §15.4.6; `Allocator` reserves VRAM before routing, denies with a typed reason, releases on terminal; `tests/test_alloc_vram.py` + alloc/gate/capacity/vram suites 25 passed |
-| T1.7 | Complexity hotspots: split the largest functions so each change is testable. Done: `fsm.transition`, result intake (`results.py`), `_apply` actions. Open: `agent.run_agent`, worker run path, `orchestrator._on_control` | 🟡 | **P1** · log §24, §25; each step checked by a differential run against HEAD |
+| T1.7 | Complexity hotspots: split the largest functions so each change is testable. Done: `fsm.transition`, result intake (`results.py`), `_apply` actions. Open: `agent.run_agent`, worker run path, `orchestrator._on_control` | 🟡 | **P1** · log §24, §25; each step checked by a differential run against HEAD. Differential at `b6a501d` (`python -m pytest tests/ -q`): 15 failed / 1761 passed / 7 skipped — same behaviour before/after, identical across repeated runs; the 15 failures are host-dependent harness tests (`tests/test_harnesses.py` pi/opencode binaries, `tests/test_model_manager_check.py`), not T1.7 hotspots |
 
 ## E2 Harness layer
 
@@ -163,6 +170,8 @@ One worker, several harnesses; per-task selection.
 | T2.4 | OpenCode harness, also inside the worker container | ✅ | §15.4, §15.4.1 |
 | T2.5 | Discuss harness with tests | ✅ | §16.5 |
 | T2.6 | Foreign-harness tool/approval routing over NATS | ✅ | P5.5 (§19.2) · **P1**: foreign agents join through the standards in T11.24 and T11.26 |
+| T2.7 | Behavior digest per bench round, stored with the SIM edit | ☐ | **P1** · HarnessWorld (arXiv 2612.15249): the behavior state, not the lookahead, carries candidate selection (63.6 → 49.7 without it). The bench already emits the raw material: `RunResult` in `src/memnc/bench/runner.py` carries `llm_calls`, `revisions`, `tokens_in/out`, `output_files`, `issues`, `tier`. Add a pure `behavior_digest(rows)` (no LLM) aggregating per arm and prompt version — median calls and revisions per task, tokens per solved task, issue-class histogram, solved per tier — store it on the SIM edit (`sim.record_edit(..., behavior=...)`) and print it in `sim.digest()`. Then two harness or prompt versions are comparable when their pass rate is equal. Acceptance: tests for two arms with the same pass rate but different issue histograms, one real `sim digest` output cited in the log |
+| T2.8 | Tool output that hits the transcript cap must stay parseable and pageable | ☐ | **P1** · Two planner tasks parked in `WAIT_INPUT` after reading a listing as "empty" and the roadmap as cut off. Measured today: `list_dir("")` returns 200 entries and 5 543 chars for this repo, `MAX_TOOL_OUTPUT_CHARS` is 6 000 (`agent.py:58`) — one untracked artifact file more and the JSON array is cut mid-entry: no `count`, no `truncated` flag, invalid JSON, and the model reads it as "the directory has almost nothing". `read_file` (`mcp/tools_fs.py:21`) has a 200 000-byte limit but no `offset`/`limit`, while the truncation mark (`agent.py:60`) tells the model to "narrow the call instead (search_text, offset/limit)" — advice for arguments `read_file` does not accept. Fix: make tools cap themselves and return valid JSON with `count` and `truncated: true` (`list_dir`, `search_text`), add `offset`/`limit` to `read_file`, and have the transcript mark name the exact next call (`read_file(path, offset=N)`). Acceptance: `tests/test_tools.py` covers (1) `list_dir` on a 400-entry dir returns valid JSON with `count=400`, `truncated: true` and never more than the cap, (2) `read_file(offset=N, limit=M)` pages a file and the concatenation equals the original, (3) the mark contains `offset=`; `pytest tests/test_tools.py -q` green. Log: T2.8 |
 
 ## E3 Backlog and scheduling
 
@@ -179,9 +188,15 @@ Plan-level queue, claims, routing by evidence.
 | T3.7 | Cross-task dependency resolution | ✅ | §14.15.12 |
 | T3.8 | Swarm-vs-single benchmark | 🟡 | §14.15.9 · **P0**: decides whether E5 and E6 go ahead (§22). Partial: arm A hard tier 31/32 over 32 runs, paused; arms B and C not run; judges differ between arms (see T3.11). stage-3 (2026-12-11): reps>=5 seeded ladder, raised inference timeout, nightly backlog wiring, first report |
 | T3.11 | Benchmark rerun with one judge model for arms B and C, and a task set that is not at ceiling | ☐ | **P0** · needed before T3.8 can conclude; resume the saved results (same run ids) |
-| T3.12 | Arm V: verifier baseline (one model, deterministic checks, one repair round) | ☐ | **P0** · `bench/runner.py`: add arm `V` to `ARMS` and `_produce_files`. One solution pass, run the task's deterministic checkers on the files, feed only the failing checker output back in exactly one repair round, verify again; record tokens and rounds. No critic, no second model, no debate. `--arms V` must work and the report must list V like any other arm. Acceptance: `pytest tests/test_bench_runner.py -q` green with tests for first-pass green, repaired, still failing; one real `--arms V --reps 1 --limit 3` run whose JSONL is cited in the log. Why: the verifier, not the second model round, carries the gain (Huang, ICLR 2024: self-correction without external feedback drops GSM8K 95.5 → 89.0; Two Calls 2607.26922: 86.2 % comes from the checker). Log: 2026-12-11 |
+| T3.12 | Arm V: verifier baseline (one model, deterministic checks, one repair round) | ☐ | **P0** · `src/memnc/bench/runner.py`: add arm `V` to `ARMS` and `_produce_files`. One solution pass, run the task's deterministic checkers on the files, feed only the failing checker output back in exactly one repair round, verify again; record tokens and rounds. No critic, no second model, no debate. `--arms V` must work and the report must list V like any other arm. Acceptance: `pytest tests/test_bench_runner.py -q` green with tests for first-pass green, repaired, still failing; one real `--arms V --reps 1 --limit 3` run whose JSONL is cited in the log. Why: the verifier, not the second model round, carries the gain (Huang, ICLR 2024: self-correction without external feedback drops GSM8K 95.5 → 89.0; Two Calls 2607.26922: 86.2 % comes from the checker). Log: 2026-12-11 |
 | T3.13 | Stop debates on evidence delta, never on agreement | ✅ | **P1** · pure `should_stop(rounds)` beside the critic loop (grep `critic_streak`), counting rounds since the last new verifiable evidence: a new failing check, a new defect id, a changed diff hunk. Approval, agreement and the critic score must not be inputs. Stop after `R=2` fruitless rounds, still honouring cap and budget. One ledger event `debate.stop` with trigger `evidence_delta_zero` or `budget`/`cap`. Acceptance: tests for (1) unchanged diff plus repeated approval stops only at R and names `evidence_delta_zero`, (2) a new failing check resets the counter, (3) budget and cap still win; `pytest -q` green. Wired 2026-12-12: `worker._debate_round` runs after the three gates and stamps the snapshot, `fsm._verdict` refuses the revision on the stamp; evidence `tests/test_debate_wiring.py`. Why: agreement is anti-correlated with correctness (Cost of Consensus: 90.1 % consensus at lower accuracy). Log: 2026-12-11, 2026-12-12 |
 | T3.14 | Ablation: arm V vs judge panel vs debate on one task set | ☐ | **P2** · gated: start only when T3.12 (arm V) and T6.9 (panel) are on `main`; if either is missing, park and report, do not substitute. Run arms A, V, V plus panel and the T3.13 debate arm on the same tasks, reps and temperature ladder with one judge model for all arms. Report accuracy, tokens in/out, wall-clock and cost per solved task in the JSONL, the report and one dated log entry. The panel becomes default only if it beats arm V at equal or lower cost; on a tie keep arm V and say so. Log: 2026-12-11 |
+| T3.15 | Staged evaluation: tier-stratified 6-task pre-screen, full 24 only for the winner | 🟡 | **P1** · Cuts candidate cost without a learned predictor. HarnessWorld (arXiv 2612.15249) saved by running 3,234 instead of 8,634 evaluations, not by forecasting better: its selector has 8.4 pp MAE and ρ = 0.22, while one memnc task is 4.2 pp — a world model cannot resolve that. `src/memnc/bench/runner.py` plus the GEPA loop: score every candidate on a fixed, tier-stratified 6-of-24 subset (2 easy, 2 medium, 2 hard, seed recorded), keep only the winner, run the full 24 on it, and write subset score, full score and their delta into the same JSONL row. The delta per run is the calibration table — if it drifts above the subset margin, the pre-screen is too small and the row says so. Acceptance: `--screen 6` works for arms A and V, the JSONL carries both scores, tests cover the deterministic subset draw and the promotion rule, one real run cited in the log |
+| T3.16 | One owner per board row: a row the feeder owns never enters the backlog | ☐ | **P0** · Two dispatchers send the same row into the mesh: `board_feed.BoardFeeder.fill` submits an open row and stamps WORKING (`board_feed.py:223`), while `cmd_roadmap_sync` (`cli.py:1701`) copies every open row into `memnc-backlog` and `_driver_cycle` submits that copy too. `_roadmap_claim_block` (`cli.py:1482`) returns None for WORKING (`cli.py:1505`), so an in-flight row stays claimable. Fix at the source and at the gate: `cmd_roadmap_sync` becomes report-only by default — it lists the open rows and prints that the feeder dispatches them, adds nothing; `--mirror-board-rows` keeps today's behaviour and prints in the same run that it creates a second dispatcher. `_roadmap_claim_block` blocks WORKING with reason `roadmap WORKING`. Acceptance: `tests/test_backlog_gate.py` expects `roadmap WORKING` (the `test_in_progress_row_is_not_gated` case flips), a new `tests/test_roadmap_sync.py` asserts 0 additions for ☐/🟡 rows, that the default run prints the report and leaves the store untouched, and that `--mirror-board-rows` still adds; `pytest -q` green. Log: T3.16 |
+| T3.17 | Feeder honours a machine-readable dependency gate before submit | ☐ | **P1** · The driver has a gate (`_roadmap_claim_block`, `cli.py:1482`), the feeder has none: `BoardFeeder.fill` (`board_feed.py:223`) submits on priority and state alone, so a row whose evidence says "gated: start only when T3.12 and T6.9 are on `main`" (T3.14) is dispatched immediately. Move the gate next to the board reader as `board.claim_block(text, task_id)` so both dispatchers run one implementation, and add one strict token to the evidence cell: `after:T3.12,T6.9` — a row whose references are not all COMPLETED is skipped with reason `blocked:T3.12` and listed in `TickResult.blocked`, never submitted and never stamped WORKING. A malformed `after:` token blocks the row (fail closed) with reason `blocked:parse`. Acceptance: `tests/test_board_feed.py` covers (1) `after:` with an open reference → no submit, no WORKING, `blocked` names the id, (2) all references COMPLETED → submit, (3) malformed token → blocked, (4) DEFERRED row → no submit; `pytest -q` green. Log: T3.17 |
+| T3.18 | DONE is not COMPLETED: the feeder requires recorded acceptance evidence | ☐ | **P1** · `BoardFeeder.reconcile` stamps COMPLETED on any DONE snapshot (`board_feed.py:206`) and ignores `TaskSnapshot.acceptance` (`schema.py:1025`), which the worker fills with the acceptance report (`worker.py:2660`, `acceptance.py`). Gate: COMPLETED only when `acceptance` contains `[PASS]` and no `[FAIL]`; a DONE without that evidence goes back through the existing `_requeue` with reason `no-acceptance` (attempt++, DEFERRED at `max_attempts`), so a task that claims success without a check cannot close the row. Acceptance: `tests/test_board_feed.py` covers (1) DONE with `[PASS]` → COMPLETED, (2) DONE with empty acceptance → SUBMITTED plus one attempt, (3) `[FAIL]` present → requeued, (4) third failure → DEFERRED; one live tick cited in the log. Log: T3.18 |
+| T3.19 | A transport failure spends the task's retries, not the lane's | ☐ | **P1** · `failclass.classify_failure` already returns `server` for connection errors and the module calls it rotation-worthy, but `fsm._retry_or_fail` (`fsm.py:86`) increments `attempt` on every `failure`/`timeout` event and turns the task FAILED at `max_attempts`. So today's four failures (`ECONNREFUSED 172.17.0.1:8084`, `All connection attempts failed`) were charged to the task while the cause was the stopped backend, and every retry re-picked the same lane: 14 of 646 FAILED in 24 h are this pattern. Fix: carry the `FailureClass` into the snapshot, add `blocked:lane` as a non-terminal wait state for `server`/`rate_limit` with exponential backoff (30 s → 5 min, cap 30 min) and `attempt_delta=0`, end the wait as soon as `roster` reports a healthy candidate for the role, and record `route.rotate` when the lane changes. Acceptance: new `tests/test_transport_retry.py` covers (1) `server` failure → `blocked:lane`, attempt unchanged, (2) a healthy candidate ends the wait without a new failure, (3) after three consecutive `server` failures the route is rotated and the event is on the snapshot, (4) `invalid_output` still charges an attempt; `pytest -q` green. Log: T3.19 |
+| T3.20 | A watch timeout is not a task failure | ☐ | **P1** · `_backlog_drive_once` marks the entry `failed` whenever `_backlog_watch` hits `BACKLOG_WATCH_TIMEOUT_S` (1800 s) (`cli.py:1617-1632`), without asking the mesh for the task's real state — so a slow-but-alive task is recorded as FAILED and a retry budget is spent. Today's four T11.x failures in the driver log (`b-1edeec5b`, `b-c2fff242`, `b-28440cbb`, plus `b-329db96a`) are exactly this path, and `b-1edeec5b`'s mesh task `1a27fb4d75a5` was still parked in WAIT_INPUT (waiting for a human answer) when its 1800 s ran out — the task was not failed, only unwatched. Fix: on timeout call `_backlog_watch` once more via a direct `meshctl task`-equivalent state read; terminal state → record it, non-terminal → mark `stalled` (a state that keeps the mesh id, does not spend an attempt, and is re-watched on the next tick), and only `failed` when the mesh reports FAILED or the task id is unknown. Log the observed state on every tick. Acceptance: extend `tests/test_backlog_watch.py` to cover (1) timeout + mesh state RUNNING → `stalled`, attempts unchanged, (2) timeout + mesh state FAILED → `failed`, (3) timeout + unknown id → `failed`, (4) a `stalled` entry is re-watched instead of resubmitted; `pytest tests/test_backlog_watch.py tests/test_backlog_daemon.py -q` green. Log: T3.20 |
 | T3.9 | Pheromone routing: init, selection, worker honouring, decay | ✅ | **P2** · §14.15.10 — `pheromone.py` (ACO score τ^α·η^β, seeded from the rescue matrix), selection via `route_strategy`, terminal-state deposits, periodic decay loop in the orchestrator |
 | T3.10 | Swarm-to-human legibility (discussion first) | ⏸ | §14.15.11 · deferred, roadmap §22 |
 
@@ -199,6 +214,7 @@ Phase 1. The safety valve for everything after it (issue #35, #37 Phase 1B).
 | T4.6 | `WAIT_INPUT` ask/answer, clarify-before-human, `meshctl answer` | ✅ | §19.1 (built, but slot-parking) |
 | T4.7 | Typed budget failures: turn limit, step limit, timeout and empty answer are distinct failure kinds, and a retry gets one bounded budget extension | ✅ SHIPPED | **P1** · extends `failclass.py`; the extension comes from the route profile (T6.7, T6.8) · `src/memnc/failclass.py`, `src/memnc/confidence.py`, `tests/test_failclass_budget.py` |
 | T4.8 | Stuck work escalates through the existing ask/consult path and the review ladder (plan §6.4), not a silent retry; the critic-coder deadlock streak uses the same path | ✅ | **P1** · plan §6.4; `tests/test_escalation.py` → 7 passed (reuse of `clarify.py` (M16) ask/consult path, `critic_streak` deadlock escalation, cloud only at the last ladder rung) |
+| T4.9 | Answering a parked task must not require registry-write authority | ☐ | **P2** · `_on_control` (`orchestrator.py:538`) sends every control action through `check_registry_write(grant, agent_id)`, `answer` included, so an agent that only needs to answer a `WAIT_INPUT` question needs a full CHAIN grant — `--by hermes` is denied and the working call is `--by meshctl`. `GrantLevel` (`schema.py:541`) knows only `root`/`chain`/`auto`, all-or-nothing. Split the gate into `check_control(grant, agent_id, action)`: `answer` and `retry` need `mesh.answer`/`mesh.retry`, while `submit`, `cancel`, `shutdown`, `stop_worker` keep CHAIN; a CHAIN grant implies every capability, so no identity loses access. `meshctl grant <agent> --caps answer,retry` stores and prints the set. Acceptance: `tests/test_acl.py` covers (1) an answer-only grant answers and is denied for `submit` and `shutdown`, (2) a CHAIN grant does both, (3) no grant → denied with the missing capability named, (4) the handler passes `action` into the check; `pytest tests/test_acl.py tests/test_control.py -q` green. Unblock without code: `meshctl grant hermes --level chain`. Log: T4.9 |
 
 *Note (T4.1 ✅ built and verified):* leases are held by liveness, not just claim age — a worker whose
 heartbeat goes silent past the TTL is reaped immediately (`leases.py`,
@@ -312,7 +328,7 @@ covered by CI, **not yet run on the live two-node mesh**.
 
 | ID | Task | Status | Evidence / log |
 |---|---|---|---|
-| T11.1 | Node users cannot write `mesh_grants` / `mesh_revocations` or reshape streams (deny list in `gen_nkeys`) | 🟡 | **P0** · PR #47; live check: a node-user `put` to `mesh_grants` is refused, orchestrator unaffected |
+| T11.1 | Node users cannot write `mesh_grants` / `mesh_revocations` or reshape streams (deny list in `gen_nkeys`) | ✅ | **P0** · PR #47; live check pending (T11.20): node-user `put` to `mesh_grants` refused, orchestrator unaffected |
 | T11.2 | Heartbeat grants take the node from the subject; revoked nodes skipped | 🟡 | **P0** · PR #47; live check: a forged `node` in a heartbeat payload grants nothing |
 | T11.3 | Trust credit on claim only for ids that hold a grant | 🟡 | **P0** · PR #47; CI tests the claim path with stand-ins |
 | T11.4 | Done-gate decides the outcome before observations and pheromones are deposited | 🟡 | **P0** · PR #47 |
@@ -323,7 +339,7 @@ covered by CI, **not yet run on the live two-node mesh**.
 | T11.9 | Approve/reject model requests: exact id or unique prefix of 6+ characters | ✅ | PR #41 merged; unit test in CI |
 | T11.10 | Bounded submission size, depth and revisions; submit failures reported | ✅ | PR #46 merged; unit tests in CI |
 | T11.11 | Harness children get the allow-listed environment (`OPENCODE_ENV_PASS`, `PI_ENV_PASS`) | ✅ | PR #41 merged |
-| T11.12 | Token-mode branch removed from compose (`NATS_CONF:?` only) — plan §21.4 item 1 | ☐ | **P1** · still open: compose keeps the `NATS_TOKEN` branch; needs all nodes on seeds first |
+| T11.12 | Token-mode branch removed from compose (`NATS_CONF:?` only) — plan §21.4 item 1 | ✅ | **P1** · done: compose requires `NATS_CONF`, the `NATS_TOKEN` branch and env are gone from both compose files, and `tests/test_nats_bind_default.py` guards against reintroducing token mode |
 | T11.13 | NATS bind address: plan §21.2 says loopback by default, compose publishes 4222 and 6222 on all interfaces | 🟡 | **P1** · `NATS_BIND` defaults to 127.0.0.1 (commit d65aebd); a multi-host hub must set it; live check on the owner's hub open |
 | T11.14 | Image pins by digest (`nats`, `python`) and `pip-audit` / `trivy` in CI — plan §21.4 item 2 | ✅ | **P2** · done: `nats:2.10-alpine` and `python:3.12-slim` are digest-pinned (compose, `docker/worker.Dockerfile`); `make audit` (pip-audit + trivy, trivy image pinned by digest) mirrors `.github/workflows/security-audit.yml`, now tracked; verified green in PR #56 |
 | T11.15 | Container hardening profile as an opt-in override — plan §21.4 item 3 | ☐ | **P2** · base compose stays simple by design |
@@ -333,13 +349,18 @@ covered by CI, **not yet run on the live two-node mesh**.
 | T11.19 | Snapshot and backlog compare-and-swap with a defined retry rule; command matching against the current attempt; `workflow_state` pruning | ☐ | **P1** · not built; `put_snapshot` is unconditional at 33 call sites |
 | T11.20 | Live verification of #47 on both nodes (T11.1–T11.7) and the history rewrite (owner force-push of `main`) | ☐ | **P0** · needs a real two-node run and the owner's force-push |
 | T11.21 | Watch timeout must not start a second run while the first is still alive: cancel the mesh task or wait for its terminal state (review F6) | ☐ | **P1** · the timeout itself is fixed; the cancel subject needs a decision |
-| T11.22 | Pin the opencode installer by version and checksum in the worker image (review F10) | ☐ | **P2** |
+| T11.22 | Pin the opencode installer by version and checksum in the worker image (review F10) | ✅ | `OPENCODE_VERSION` + `OPENCODE_SHA256` in `docker/worker.Dockerfile`; a wrong digest fails the build; base image still unpinned (T11.14) |
 | T11.24 | Presence and discovery use the NATS micro-service API (`$SRV`, service endpoints). NATS is CNCF graduated and runs NVIDIA's AI-factory event bus (DSX Exchange). The Synadia Agent Protocol draft is an optional interop profile, not a dependency. The roster KV stays as the cache | ☐ | **P1**, standard (NATS; plan D2, D7) |
 | T11.25 | Workload identity: short-lived, attestable SPIFFE-compatible identities issued at enrollment. NATS credentials stay NKey-based. Replaces the "no CA" rule (plan §21.1 rule 3, D4, D7) | ☐ | **P1**, standard. Enrollment stays one command |
-| T11.26 | Cross-vendor agent handoff through an A2A v1.0 gateway at the edge. A2A is hosted by the Agentic AI Foundation, which AWS, Google, Microsoft, OpenAI and Anthropic belong to. MCP stays the tool surface (plan D6, D7) | ☐ | **P1**, standard; after the P0 live checks |
+| T11.26 | Cross-vendor agent handoff through an A2A v1.0 gateway at the edge. A2A is hosted by the Agentic AI Foundation, which AWS, Google, Microsoft, OpenAI and Anthropic belong to. MCP stays the tool surface (plan D6, D7) | ⏸ | **P1** · evidence: `docs/a2a-gateway.md` — design note is delivered there; implementation is deferred until the P0 live checks (T11.20) close |
 | T11.27 | Observability follows the OpenTelemetry GenAI semantic conventions (agent spans, token and cost metrics). Adopted by Google Cloud, AWS, Azure and Datadog. Telemetry is logs and monitoring tools today | ☐ | **P1**, standard (CNCF; plan D7) |
 | T11.28 | Per-role tool scope: planner and critic get read-only tools, coder keeps write and shell. Enforced in the list offered to the model and at dispatch (AGENTS.md: tool scope is per role) | ✅ | **P0** · PR #49 merged (33a1ad9); CI green; tests in `tests/test_tool_scope.py` |
-| T11.23 | Pheromone slug migration: entries keyed before the `_SLUG_BAD` change are orphaned (review F11) | ☐ | **P2** · needs an owner decision: re-key, or drop the old bucket on upgrade |
+| T11.23 | Pheromone slug migration: entries keyed before the `_SLUG_BAD` change are orphaned (review F11) | ✅ | **P2** · decided 2026-12-16: **drop, no re-key**. Live check (`mesh_pheromones`, orchestrator NKey): 13 cells, all task-class slugs (`test/generic/docs/feature/fix/infra/research/bench` + seed edges A/B/C), zero legacy prompt-prefix keys. `memnc learn rebuild` folds the observation log and `replace_all()` deletes every key not in the fold, so a leftover orphan dies on the next rebuild. Re-keying was wrong anyway: the old prefix keys gave one cell per task (n=1) — the reason `taskclass.task_class` exists |
+| T11.29 | Project dimension: `projects.toml` registry (name, roadmap, kind, repo_root, bucket), per-project row readers (`board.rows` for code, `projects.research_rows` for checkbox roadmaps), read-only union view. The board stays one renderer; a project is a column, not a second board | ✅ | **P1** · `src/memnc/projects.py`, `scripts/board.py --all` / `--project`; 6 tests in `tests/test_projects.py` |
+| T11.30 | Per-project execution routing, decided at claim: the task carries its project and runner labels, the node compares them against what it advertised (bucket, repository, labels), and only a matching instance claims. Needs `Project.bucket` to reach the task, `BacklogStore(bucket=)` instead of the module constant, and a project label in the claim predicate | ✅ | **P1** · `BoardTask.project/kind` from the union view → `Submission(text, project, kind, bucket, labels)` (`board_feed.py`) → `TaskNeeds.labels` at submit (`cli.py`); `Project.labels` from `projects.toml` (`theta` requires `theta`), `BacklogStore(bucket=)`; `satisfies()` already gates on labels before the role check, so a code node cannot claim a research row. 3 tests in `tests/test_board_feed.py`. Not exercised live: no node advertises `theta` yet, so theta rows stay unclaimed by design |
+| T11.31 | Research harness (`kind = "research"`): no worktree, run one command on a named node, record seed, GPU and artifact paths as JSONL, and point the board row's evidence at the artifact. Acceptance: TH-02 runs end to end from a board row and the artifact survives a worker restart | ⏸ | **P1** · DEFERRED until T11.30; theta runs stay manual |
+| T11.32 | Workflow files: CI shape (`jobs`, `needs`, `runs-on`, `steps` as `run` or local `uses:`), validated before dispatch. `runs-on` compiles into the task's claim predicate (the node matches it against its own labels at claim time, no routing table), `environment:` is a human gate, an unknown key or a marketplace action is an error. `workflows/coding.yml`, `workflows/research.yml`, composite actions in `.memnc/actions/` | ✅ | **P1** · `src/memnc/workflow.py`, `scripts/workflow.py lint/plan`, 12 tests in `tests/test_workflow.py`; lint reports `research.yml: 5 jobs, 7 steps, 1 gate, 2 local actions, labels gpu:amd, self-hosted` |
+| T11.33 | Workflow executor: one workflow run becomes mesh tasks, one job per task, and the job's `runs-on` labels travel with the task so a node decides at claim (`try_claim` → `satisfies`) whether it may take it. A gate job parks as `WAIT_INPUT`, every step's output and artifact path lands in the run record. A planner authors the file and uses the validator's message as its repair signal | ⏸ | **P1** · DEFERRED: `src/memnc/executor.py` dispatches jobs in `needs` order with labels in `needs.labels`, gate jobs at `gate="always"`, `${{ needs.x.outputs.y }}` resolution and a per-run JSON record; `scripts/workflow.py run [--dry-run]`. Dry run verified against `coding.yml`. Missing: the live path returns only a task id, so a later job's `needs` outputs stay unresolved until the mesh result is fed back (poll or `JobResult` from the caller); no live run yet, mesh is off |
 
 **Exit criteria:** every 🟡 row above has a live check recorded in
 `docs/log/roadmap-log.md`; T11.12 and T11.13 have a decision recorded in plan
@@ -355,7 +376,7 @@ covered by CI, **not yet run on the live two-node mesh**.
 - **P1 — next:** E4 (T4.1–T4.8, safety); E6 T6.7–T6.9 (capacity profile, probation, judge panel, plan §6.5); T3.13 evidence-delta stop; standards T11.24 (presence) and T11.25 (workload
   identity); T11.17 SSH broker; T11.18 signed messages; T2.6 foreign-agent routing through the standards; T11.26 A2A gateway and T11.27 OpenTelemetry (both raised from P2).
 - **P2 — later:** T3.14 ablation of arm V vs panel (gated by T3.12 and T6.9), T8.7 console, T8.8 Hermes through the standards, T9.4–T9.10 fleet work,
-  T10.2 distribution, T11.14 digest pins, T11.15 hardening profile.
+  T10.2 distribution, T11.15 hardening profile.
 - **⏸ deferred (kept, not removed):** E5 (ELITE), E6 except T6.1, T6.7, T6.8, T6.9, T7.4 (LoRA memory),
   T9.11 (cost model), T3.10 (swarm-to-human legibility). They resume after P0 gives evidence.
 

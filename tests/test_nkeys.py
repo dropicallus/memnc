@@ -5,7 +5,11 @@ from __future__ import annotations
 import stat
 from pathlib import Path
 
-from memnc.config import Settings
+import pytest
+
+from memnc import cli
+from memnc.bus import Bus
+from memnc.config import Settings, require_nkeys_seed
 from scripts.gen_nkeys import (
     _node_pubs,
     _node_subs,
@@ -26,6 +30,56 @@ class TestFailClosedSeed:
         monkeypatch.delenv("NATS_NKEYS_SEED", raising=False)
         s = Settings(_env_file=None)
         assert s.nats_nkeys_seed is None
+
+
+class TestClientsRequireSeed:
+    """Removing the shared token must surface a clear config error, not an
+    AttributeError or an unauthenticated fallback."""
+
+    def _settings(self, monkeypatch, **kwargs) -> Settings:
+        monkeypatch.delenv("NATS_TOKEN", raising=False)
+        monkeypatch.delenv("NATS_NKEYS_SEED", raising=False)
+        return Settings(_env_file=None, **kwargs)
+
+    async def test_meshctl_connect_without_seed_fails_closed(self, monkeypatch):
+        settings = self._settings(monkeypatch)
+        with pytest.raises(RuntimeError, match="NATS_NKEYS_SEED is not set"):
+            await cli._connect(settings)
+
+    async def test_bus_connect_without_seed_fails_immediately(self, monkeypatch):
+        settings = self._settings(monkeypatch)
+        called = False
+
+        async def fake_connect(*args, **kwargs):
+            nonlocal called
+            called = True
+            raise AssertionError("nats.connect must not be attempted without a seed")
+
+        monkeypatch.setattr("memnc.bus.nats.connect", fake_connect)
+        with pytest.raises(RuntimeError, match="NATS_NKEYS_SEED is not set"):
+            await Bus(settings).connect(attempts=3)
+        assert not called
+
+    async def test_meshctl_connect_passes_seed_and_no_token(self, monkeypatch, tmp_path):
+        seed = tmp_path / "operator.nk"
+        seed.write_text("SUfake\n", encoding="utf-8")
+        settings = self._settings(monkeypatch, nats_nkeys_seed=str(seed))
+        seen = {}
+
+        async def fake_connect(*args, **kwargs):
+            seen.update(kwargs)
+            return object()
+
+        monkeypatch.setattr("memnc.cli.nats.connect", fake_connect)
+        await cli._connect(settings)
+        assert seen["nkeys_seed"] == str(seed)
+        assert "token" not in seen
+
+    def test_missing_seed_file_names_the_path(self, monkeypatch, tmp_path):
+        missing = tmp_path / "missing.nk"
+        settings = self._settings(monkeypatch, nats_nkeys_seed=str(missing))
+        with pytest.raises(RuntimeError, match="does not exist"):
+            require_nkeys_seed(settings)
 
 
 class TestGenerator:
@@ -82,6 +136,10 @@ class TestGenerator:
         # worker egress per schema.py
         for needed in (
             "mesh.task.*.events",
+            # P1.2: the step heartbeat travels on mesh.step.{task_id}; without
+            # this publish right NATS drops the beat silently and every slow
+            # claim looks stalled.
+            "mesh.step.*",
             "mesh.task.submit.>",
             "mesh.agent.*.result",
             "mesh.bid.*.*",
