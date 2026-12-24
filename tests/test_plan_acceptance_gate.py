@@ -120,6 +120,9 @@ def test_planner_prompt_carries_json_contract_and_rejection():
     assert '"kind": "file_exists"' in SYSTEM_PROMPTS[Role.PLANNER]
     assert "schema-validated" in SYSTEM_PROMPTS[Role.PLANNER]
     assert '"acceptance": [{"kind"' in SYSTEM_PROMPTS[Role.PLANNER]
+    # The example must show the {"plan": [...]} envelope; a bare step object
+    # teaches the model to emit a PlanStep and fails every plan as empty.
+    assert '{"plan": [{"step": 1' in SYSTEM_PROMPTS[Role.PLANNER]
 
     offenders = unverifiable_steps(
         [SimpleNamespace(step=1, description="x", files=["a"], changes=True, acceptance="works")]

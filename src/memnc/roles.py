@@ -66,7 +66,7 @@ SYSTEM_PROMPTS: dict[Role, str] = {
         "task closes as DONE. Ask a question only when a real decision is "
         "missing, never just because the workspace looks unfamiliar. "
         'Reply with ONLY a JSON object of the form:\n'
-        '{"step": 1, "id": "s1", "changes": true, "description": "...", '
+        '{"plan": [{"step": 1, "id": "s1", "changes": true, "description": "...", '
         '"files": ["path"], "acceptance": [{"kind": "file_exists", "args": ["path"]}]}], '
         '"notes": "..."}\n'
         'or {"question": "..."} to ask back, or {"noop": true, "notes": "..."}. '
