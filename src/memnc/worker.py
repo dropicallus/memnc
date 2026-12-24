@@ -3131,28 +3131,34 @@ class Worker:
                 passed = False
         if passed and len(py_files) == 1:
             path = safe_path(root, py_files[0].path)
-            proc = await asyncio.create_subprocess_exec(
-                sys.executable,
-                str(path),
-                stdout=asyncio.subprocess.PIPE,
-                stderr=asyncio.subprocess.STDOUT,
-                env=minimal_env(),
-            )
-            try:
-                out, _ = await asyncio.wait_for(proc.communicate(), timeout=30)
-            except TimeoutError:
-                proc.kill()
-                await proc.wait()
-                evidence.append(f"run {py_files[0].path}: TIMEOUT")
-                passed = False
+            # A module inside a package cannot be executed as a file
+            # ("python pkg/mod.py" fails on relative imports). Running it
+            # would blame the code for a tooling artefact.
+            if any((parent / "__init__.py").is_file() for parent in path.parents if parent == root or root in parent.parents):
+                evidence.append(f"run {py_files[0].path}: SKIPPED (package module)")
             else:
-                text = out.decode(errors="replace").strip()
-                evidence.append(
-                    f"run {py_files[0].path}: exit={proc.returncode}"
-                    + (f" output: {text[:300]}" if text else "")
+                proc = await asyncio.create_subprocess_exec(
+                    sys.executable,
+                    str(path),
+                    stdout=asyncio.subprocess.PIPE,
+                    stderr=asyncio.subprocess.STDOUT,
+                    env=minimal_env(),
                 )
-                if proc.returncode != 0:
+                try:
+                    out, _ = await asyncio.wait_for(proc.communicate(), timeout=30)
+                except TimeoutError:
+                    proc.kill()
+                    await proc.wait()
+                    evidence.append(f"run {py_files[0].path}: TIMEOUT")
                     passed = False
+                else:
+                    text = out.decode(errors="replace").strip()
+                    evidence.append(
+                        f"run {py_files[0].path}: exit={proc.returncode}"
+                        + (f" output: {text[:300]}" if text else "")
+                    )
+                    if proc.returncode != 0:
+                        passed = False
         joined = "\n".join(evidence)
         log.info("verify gate: passed=%s evidence=%s", passed, joined)
         if passed:

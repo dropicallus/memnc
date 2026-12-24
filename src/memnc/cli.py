@@ -18,6 +18,18 @@ from pathlib import Path
 
 import nats
 
+if __name__ == "__main__" and __package__ in (None, ""):
+    # Direct script execution (``python src/memnc/cli.py``): the imports
+    # below are relative, so put the repo's ``src/`` on the path and re-enter
+    # through the package. ``python -m memnc.cli`` is unaffected.
+    sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+    from memnc import cli as _cli  # noqa: E402
+
+    if len(sys.argv) < 2:
+        _cli.build_parser().print_help()
+        raise SystemExit(0)
+    raise SystemExit(_cli.main())
+
 from .backends import make_backend
 from .backlog import (
     BARE_REF_RE,
@@ -1363,6 +1375,7 @@ async def _backlog_watch(client, task_id: str, settings: Settings | None = None)
             kv = None
     subject = SUBJECT_EVENTS.format(task_id=task_id)
     subscription = await client.jetstream().subscribe(subject, ordered_consumer=True)
+    last_state = ""
     try:
         while True:
             try:
@@ -1372,6 +1385,11 @@ async def _backlog_watch(client, task_id: str, settings: Settings | None = None)
                     try:
                         entry = await kv.get(f"task.{task_id}")
                         state = str(json.loads(entry.value).get("state", "")).upper()
+                        # Log the observed mesh state on every watch tick (only
+                        # on change, so a long-running task stays quiet).
+                        if state and state != last_state:
+                            last_state = state
+                            print(f"watch {task_id}: mesh state {state}", flush=True)
                         if state in {"DONE", "FAILED", "CANCELED", "CANCELLED"}:
                             return f"task.{state.lower()}"
                     except Exception:  # noqa: BLE001 - missing key / decode
@@ -1386,6 +1404,86 @@ async def _backlog_watch(client, task_id: str, settings: Settings | None = None)
                 return event
     finally:
         await subscription.unsubscribe()
+
+
+async def _backlog_task_state(
+    client, task_id: str, settings: Settings | None = None
+) -> str | None:
+    """One direct state read for a mesh task (a ``meshctl state`` equivalent).
+
+    Returns the stored state string (e.g. ``RUNNING``, ``WAIT_INPUT``,
+    ``DONE``) or None when the id is unknown/unreadable: missing KV record,
+    KV hiccup or undecodable payload all mean "no answer", never an error.
+    """
+    if settings is None:
+        settings = Settings()
+    try:
+        kv = await client.jetstream().key_value(settings.kv_bucket)
+        entry = await kv.get(f"task.{task_id}")
+        state = str(json.loads(entry.value).get("state", ""))
+    except Exception:  # noqa: BLE001 - unknown/unreadable id is None, not a fault
+        return None
+    return state.upper() or None
+
+
+async def _backlog_stall(store, backlog_id: str, mesh_task_id: str) -> None:
+    """Mark a watched entry stalled: keep the mesh id, spend no attempt.
+
+    ``stalled`` means the watch window expired while the mesh task is still
+    alive: the entry keeps its ``mesh_task_id`` so the driver re-watches it
+    on the next tick instead of resubmitting, and ``attempts`` is untouched.
+    """
+    task = await store.get(backlog_id)
+    if task is None:
+        return
+    task.status = "stalled"
+    task.mesh_task_id = mesh_task_id
+    task.updated_at = datetime.now(UTC).isoformat(timespec="seconds")
+    kv = await store._ensure_kv()
+    await kv.put(task.id, task.model_dump_json().encode())
+
+
+async def _backlog_watch_result(client, settings: Settings, driver: str, store, task, mesh_task_id: str) -> str:
+    """Watch a mesh task to a terminal event and record the backlog outcome.
+
+    Returns the recorded status (``done``/``failed``/``stalled``). A watch
+    timeout is not a task failure (roadmap T3.20): on expiry one direct state
+    read decides what happened --
+
+    * terminal state     -> record the reported outcome (done/failed),
+    * non-terminal state -> mark the entry stalled (mesh id kept, no attempt
+      spent, re-watched on the next tick via the stalled branch of
+      ``_driver_cycle``),
+    * unknown/unreadable -> record failed.
+    """
+    try:
+        event = await asyncio.wait_for(
+            _backlog_watch(client, mesh_task_id, settings), timeout=BACKLOG_WATCH_TIMEOUT_S
+        )
+    except TimeoutError:
+        observed = await _backlog_task_state(client, mesh_task_id, settings)
+        print(
+            f"{driver}: {task.id} watch timed out after "
+            f"{BACKLOG_WATCH_TIMEOUT_S}s (mesh {mesh_task_id}, state {observed or 'unknown'})",
+            file=sys.stderr,
+            flush=True,
+        )
+        if observed is None:
+            final = "failed"
+        elif observed in TERMINAL_STATES:
+            final = "done" if observed == "DONE" else "failed"
+        else:
+            await _backlog_stall(store, task.id, mesh_task_id)
+            print(
+                f"{driver}: {task.id} -> stalled (mesh {mesh_task_id} still {observed})",
+                flush=True,
+            )
+            return "stalled"
+    else:
+        final = "done" if event in ("task.done", "state.done") else "failed"
+    await store.mark(task.id, final, mesh_task_id=mesh_task_id)
+    print(f"{driver}: {task.id} -> {final} (mesh {mesh_task_id})", flush=True)
+    return final
 
 
 async def cmd_backlog_add(args: argparse.Namespace, settings: Settings) -> int:
@@ -1577,6 +1675,16 @@ async def _resolve_backlog_task_text(
 async def _driver_cycle(client, settings: Settings, driver: str) -> bool:
     """One claim->submit->watch->mark cycle. Returns True when work was done."""
     store = await _backlog_store(client)
+    # A stalled entry (watch timed out while its mesh task is still alive) is
+    # re-watched, not resubmitted: it keeps its mesh id and attempt budget.
+    stalled = next(
+        (t for t in await store.list() if t.status == "stalled" and t.mesh_task_id),
+        None,
+    )
+    if stalled is not None:
+        print(f"{driver}: re-watching stalled {stalled.id} (mesh {stalled.mesh_task_id})", flush=True)
+        await _backlog_watch_result(client, settings, driver, store, stalled, stalled.mesh_task_id)
+        return True
     claimed = await store.next_claimable(driver, dep_checker=_mesh_dep_checker(settings))
     if claimed is None:
         return False
@@ -1626,25 +1734,7 @@ async def _driver_cycle(client, settings: Settings, driver: str) -> bool:
             context=_roadmap_context(claimed.prompt),
         )
         await store.mark(claimed.id, "claimed", mesh_task_id=mesh_task_id)
-        # A watched task that never reaches a terminal state used to wedge the
-        # whole driver: one stuck submission meant every later backlog entry
-        # sat at "planned" for hours. Bound the wait and treat the expiry as
-        # a failed attempt so the retry budget can move the work along.
-        try:
-            event = await asyncio.wait_for(
-                _backlog_watch(client, mesh_task_id, settings), timeout=BACKLOG_WATCH_TIMEOUT_S
-            )
-        except TimeoutError:
-            event = "watch.timeout"
-            print(
-                f"{driver}: {claimed.id} watch timed out after "
-                f"{BACKLOG_WATCH_TIMEOUT_S}s (mesh {mesh_task_id})",
-                file=sys.stderr,
-                flush=True,
-            )
-        final = "done" if event in ("task.done", "state.done") else "failed"
-        await store.mark(claimed.id, final, mesh_task_id=mesh_task_id)
-        print(f"{driver}: {claimed.id} -> {final} (mesh {mesh_task_id})", flush=True)
+        final = await _backlog_watch_result(client, settings, driver, store, claimed, mesh_task_id)
     except Exception as exc:  # noqa: BLE001 - failed submission burns one attempt
         if is_mesh_not_ready(exc):
             # "no responders" means nothing is subscribed to the submit subject

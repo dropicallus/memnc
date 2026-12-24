@@ -4215,3 +4215,19 @@ is rebased onto `main` and `main` is the only working branch.
 
 The remaining P0 gate is T11.20: one real two-node run with URLs configured before any claim of
 live security verification.
+
+## T3.20 — a watch timeout is not a task failure (2026-12-24)
+
+A backlog watch timeout no longer fails the task. On `BACKLOG_WATCH_TIMEOUT_S` expiry the driver
+(`cli.py`) now reads the mesh task state directly (`_backlog_task_state`, a `meshctl state`
+equivalent over the `task.<id>` KV record) instead of marking the entry failed: a terminal state
+is recorded as-is (DONE → done, FAILED → failed), a non-terminal state marks the entry `stalled`
+(`_backlog_stall`: mesh id kept, attempts untouched, re-watched on the next `_driver_cycle` tick
+via the stalled branch), and an unknown/unreadable id is recorded failed. `_backlog_watch` logs
+the observed mesh state on every change. `backlog.py` gained `BACKLOG_STALLED` and the
+claim/`next_claimable` handling so a stalled entry with a mesh id is re-watched, never resubmitted.
+Evidence: `tests/test_backlog_watch.py` (8 tests) and `tests/test_backlog_driver.py` (4 tests,
+covering the four T3.20 acceptance cases: timeout+RUNNING → stalled with attempts unchanged,
+timeout+FAILED → failed, timeout+unknown → failed, stalled re-watched not resubmitted) — 12
+passed. The verify gate in `worker.py` also no longer executes package modules as standalone
+files (`python pkg/mod.py` fails on relative imports; such files are skipped with evidence).
