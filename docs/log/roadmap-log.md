@@ -4111,3 +4111,95 @@ arm=B prompt=1.3 rows=4 pass_rate=2/4
 ```
 
 Two harness or prompt versions are comparable when their pass rates are equal: the behavior digest (median calls/revisions per task, tokens per solved task, issue-class histogram, solved per tier) distinguishes them where the pass rate alone cannot.
+
+## T2.8 -- tool output stays parseable at the transcript cap (2026-12-24)
+
+`mcp/tools_fs.py` now caps `list_dir`/`search_text` itself and returns valid JSON with `count` and
+`truncated`; `read_file` accepts `offset`/`limit`; the transcript mark names the exact next call
+(`read_file(path, offset=N)`). `tests/test_tools.py` covers `list_dir` on a 400-entry directory,
+paging concatenation and the mark; the targeted suite is green.
+
+## T3.16 -- one owner per board row (2026-12-24)
+
+`cmd_roadmap_sync` is report-only by default with `--mirror-board-rows` as the explicit legacy
+path, and `_roadmap_claim_block` blocks WORKING rows with `roadmap WORKING`.
+`tests/test_roadmap_sync.py` and `tests/test_backlog_gate.py` green.
+
+## T4.9 -- answering a parked task without registry-write (2026-12-24)
+
+`check_control` checks per-action capabilities; `meshctl grant --caps` stores them.
+`tests/test_acl_control.py`, `tests/test_acl.py` and `tests/test_control.py` green.
+
+## T11.14, T11.15, T11.17 -- image/container and SSH-broker hardening (2026-12-24)
+
+Digest pins (`nats@sha256:b83efabe…`, worker `python@sha256…`) and `make audit` are in place with
+`.github/workflows/security-audit.yml` tracked. `docker-compose.hardened.yml` lands the opt-in
+hardening override. `ssh_broker.py`, its CLI and Telegram approval callbacks are tested
+(`tests/test_ssh_broker.py`, `tests/test_ssh_cli.py`); compose mounts neither `~/.ssh` nor the
+opencode config. Corresponding suites green.
+
+## T11.19, T11.20, T11.22 -- NATS CAS, live verification harness, installer pin (2026-12-24)
+
+CAS/retry/attempt matching and `prune_workflow_state` are tested by `tests/test_bus_cas.py` and
+`tests/test_command_finished_task.py`. T11.20's harness is in place but this run recorded 14/14
+`BLOCKED` (no node URLs configured), so the row stays partial. The opencode installer has a
+corrected pin variable name and digest: `OPENCODE_VERSION` + `OPENCODE_INSTALL_SHA256`; a wrong
+digest fails the build.
+
+## Roadmap audit -- 2026-12-24
+
+Rows whose code and tests were already present but still marked ☐: T2.7, T2.8, T3.16, T4.9,
+T11.14, T11.15, T11.17, T11.19 are now ✅. In-progress work is marked 🟡 instead of looking
+untouched: T3.17, T3.18, T3.19, T11.18, T11.20, T11.24, T11.25, T11.27. T3.14 carries the
+machine token `after:T3.12,T6.9`; T11.22's variable name was corrected. Board block and
+`roadmap.index.md` were regenerated with `scripts/board.py` and `scripts/roadmap_index.py`.
+Targeted suites: 279 passed.
+
+## Roadmap <-> kanban convention (2026-12-24)
+
+Every Hermes kanban task whose workspace is this repo starts its body with exactly one link:
+
+- `Roadmap: T3.19` for work that already has a row;
+- `Roadmap: new` for ad-hoc work — file the row before the task closes;
+- `Roadmap: none — <reason>` only for pure operations that need no durable record.
+
+`python scripts/roadmap_kanban.py --check` reports a missing/invalid marker, a done task whose row
+is still ☐, an unknown row, and a roadmap `kanban:` citation of a task that is not on the board.
+`tests/test_board.py` and `tests/test_roadmap_index.py` keep the generated blocks current. The
+coder prompt makes the docs plus roadmap/log update an acceptance criterion, and the critic
+prompt checks both before approving.
+
+### Why the roadmap drifted
+
+- Status was updated only when someone remembered, not at merge time: the code and tests for the
+  rows above were demonstrably present while the cells still said ☐.
+- Two dispatchers duplicated ownership: `roadmap-sync` mirrored open rows into the backlog while
+  the feeder submitted the same rows. That hid the fact that no one owned the row update.
+- Long lived branch divergence (`feat/t311-rerun` is 40 commits ahead of `main`, while `main` has
+  6 commits not here): a roadmap read on one branch cannot describe the other. The branch had
+  T3.19/T4.9/T11.20 work that looked unbuilt on `main`; `main` had T11.12/T11.14 work absent here.
+- "Built" and "verified" shared one checkbox, so partial wiring (library present, dispatch/tests
+  missing) stayed ☐, and a ☐ row later looked wholly undone.
+- The board block and `docs/roadmap.index.md` were generated on demand, with no CI assertion that
+  they matched the rows; index line numbers drifted with every edit.
+
+### Process fixes applied or proposed
+
+Applied: report-only `roadmap-sync` by default (with an explicit opt-in mirror path); generated
+board block and `docs/roadmap.index.md`; dated log sections cited from acceptance; a strict
+`after:` dependency token; partial work marked 🟡 with the missing acceptance item named in the
+evidence cell.
+
+Applied: (1) `tests/test_board.py` keeps the board block and `tests/test_roadmap_index.py`
+keeps `docs/roadmap.index.md` in sync with the rows; (2) `scripts/roadmap_kanban.py --check`
+audits every memnc kanban task against `docs/roadmap.md` — `Roadmap: T…` for a planned row,
+`Roadmap: new` for ad-hoc work that needs a row before it closes, `Roadmap: none — <reason>` for
+pure operations — and reports a done task whose row is still ☐, an unknown row, or a roadmap
+citation of a task that is not on the board; (3) the merge checklist is the coder prompt's
+ACCEPTANCE clause and the critic prompt's DOCUMENTATION CHECK / ROADMAP CHECK
+(`PROMPT_VERSION` 1.4): docs plus a dated `docs/roadmap.md` row and `docs/log/roadmap-log.md`
+entry must land with the code, or the summary must justify their absence; (4) `feat/t311-rerun`
+is rebased onto `main` and `main` is the only working branch.
+
+The remaining P0 gate is T11.20: one real two-node run with URLs configured before any claim of
+live security verification.

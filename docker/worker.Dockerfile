@@ -41,7 +41,7 @@ ARG OPENCODE_VERSION=1.19.6
 # sha256 of the install script recorded for OPENCODE_VERSION; the build
 # aborts until the value is filled in, so a missing pin never installs
 # silently. Record it with: sha256sum <(curl -fsSL https://opencode.ai/install)
-ARG OPENCODE_INSTALL_SHA256=63662e2a1afe320ec3eda1a52b3ce9dad20af7fe6eb8a5779da8eb3878298f5e
+ARG OPENCODE_INSTALL_SHA256=46db1938207f40fa82c49e5c3ea55e774e3fc684eda4f0567a3e8b4ee036397b
 RUN curl -fsSL https://opencode.ai/install -o /tmp/opencode-install.sh \
     && if [ -n "${OPENCODE_INSTALL_SHA256}" ]; then \
          echo "${OPENCODE_INSTALL_SHA256}  /tmp/opencode-install.sh" | sha256sum -c -; \
