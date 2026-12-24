@@ -37,6 +37,7 @@ from .mcp.tools_shell import minimal_env
 from .observations import TaskObservation
 from .pheromone import SELF_REFLECT_EDGE
 from .roles import (
+    CODER_DOCS_ACCEPTANCE,
     CONSULT_SYSTEM_PROMPT,
     PROMPT_VERSION,
     SYSTEM_PROMPTS,
@@ -1764,6 +1765,10 @@ class Worker:
                 error=f"harness {harness_name!r} runs the coder role only",
             )
         prompt = build_user_prompt(role, envelope.payload or {}, self._message_tuple(envelope))
+        if harness_name != "discuss":
+            # External harnesses (pi, opencode) do not load SYSTEM_PROMPTS;
+            # append the coder's docs/roadmap acceptance explicitly.
+            prompt = f"{prompt.rstrip()}\n\n{CODER_DOCS_ACCEPTANCE}"
         if harness_name == "discuss":
             # DiscussHarness (14.14 item 4): debate the plan among models,
             # then execute the winner through the same in-proc tool loop.

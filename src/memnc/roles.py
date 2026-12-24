@@ -10,10 +10,31 @@ from .schema import MessageTuple, Role
 
 # Recorded with every bench result and worker deposit. Bump it when the prompt
 # text changes; records written under an older value keep that value.
-PROMPT_VERSION = "1.4"
+PROMPT_VERSION = "1.5"
 
 MAX_FILE_CHARS = 20_000
 MAX_PROMPT_CHARS = 90_000
+
+CODER_DOCS_ACCEPTANCE = (
+    "ACCEPTANCE — documentation and roadmap: before finishing you MUST "
+    "update the documentation the change affects (README, docs/, CLI help, "
+    "docstrings) and the roadmap record: update the relevant "
+    "docs/roadmap.md row status/evidence with dated proof, or add a new row "
+    "for ad-hoc work, and add a dated section to "
+    "docs/log/roadmap-log.md. If no docs or roadmap edit is genuinely "
+    "needed, state that explicitly with the reason in `summary`; a silent "
+    "omission fails review. "
+)
+
+CRITIC_DOCS_CHECK = (
+    "DOCUMENTATION CHECK: require that docs affected by the change were "
+    "updated (README, docs/, CLI help, docstrings). ROADMAP CHECK: require "
+    "a dated update to docs/roadmap.md (the affected row's status and "
+    "evidence, or a new row for ad-hoc work) and a dated entry in "
+    "docs/log/roadmap-log.md. If either is missing, raise a blocker; only "
+    "accept an explicit, plausible no-docs/no-roadmap justification in the "
+    "coder's summary. "
+)
 
 SYSTEM_PROMPTS: dict[Role, str] = {
     Role.PLANNER: (
@@ -97,29 +118,16 @@ SYSTEM_PROMPTS: dict[Role, str] = {
         "If a blocking requirement is ambiguous or impossible without a decision, "
         'reply with {"question": "your question"} instead of files; the task pauses '
         "until a human answers. "
-        "ACCEPTANCE — documentation and roadmap: before finishing you MUST "
-        "update the documentation the change affects (README, docs/, CLI help, "
-        "docstrings) and the roadmap record: update the relevant "
-        "docs/roadmap.md row status/evidence with dated proof, or add a new row "
-        "for ad-hoc work, and add a dated section to "
-        "docs/log/roadmap-log.md. If no docs or roadmap edit is genuinely "
-        "needed, state that explicitly with the reason in `summary`; a silent "
-        "omission fails review. "
-        "No prose, no markdown fences."
+        + CODER_DOCS_ACCEPTANCE
+        + "No prose, no markdown fences."
     ),
     Role.CRITIC: (
         "You are the CRITIC in a multi-agent software engineering mesh. "
         "Review the implementation against the task and the plan. Do not rewrite code. "
         "When tools are available, verify the files you were given (for example run "
         "`python -m py_compile <file>`), and do not approve code that fails to parse. "
-        "DOCUMENTATION CHECK: require that docs affected by the change were "
-        "updated (README, docs/, CLI help, docstrings). ROADMAP CHECK: require "
-        "a dated update to docs/roadmap.md (the affected row's status and "
-        "evidence, or a new row for ad-hoc work) and a dated entry in "
-        "docs/log/roadmap-log.md. If either is missing, raise a blocker; only "
-        "accept an explicit, plausible no-docs/no-roadmap justification in the "
-        "coder's summary. "
-        "Reply with ONLY a JSON object of the form:\n"
+        + CRITIC_DOCS_CHECK
+        + "Reply with ONLY a JSON object of the form:\n"
         '{"approved": true|false, "summary": "...", '
         '"diagnosis": "root-cause hypothesis or empty string", '
         '"issues": [{"file": "...", "line": 1, "severity": "minor|major|blocker", '

@@ -4197,7 +4197,9 @@ audits every memnc kanban task against `docs/roadmap.md` — `Roadmap: T…` for
 pure operations — and reports a done task whose row is still ☐, an unknown row, or a roadmap
 citation of a task that is not on the board; (3) the merge checklist is the coder prompt's
 ACCEPTANCE clause and the critic prompt's DOCUMENTATION CHECK / ROADMAP CHECK
-(`PROMPT_VERSION` 1.4): docs plus a dated `docs/roadmap.md` row and `docs/log/roadmap-log.md`
+(`PROMPT_VERSION` 1.5, with both clauses held as module constants and the coder clause
+appended by the worker for external harnesses such as `pi` that do not load
+`SYSTEM_PROMPTS`): docs plus a dated `docs/roadmap.md` row and `docs/log/roadmap-log.md`
 entry must land with the code, or the summary must justify their absence; (4) `feat/t311-rerun`
 is rebased onto `main` and `main` is the only working branch.
 
