@@ -665,8 +665,8 @@ async def prune_stale(repo: Path) -> int:
 class WorktreeTask:
     """Hand-rolled lifecycle for one sandboxed task.
 
-    One task owns exactly one branch (``mem-<task8>``) and one worktree at a
-    time. Later steps of the same task reuse the branch, so step 2 sees what
+    One task owns exactly one branch (``mem-<full task id>``) and one worktree
+    at a time. Later steps of the same task reuse the branch, so step 2 sees what
     step 1 committed without anything landing on the shared checkout.
 
     Usage::

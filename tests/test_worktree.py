@@ -158,6 +158,21 @@ async def test_close_removes_sandbox_wrapper_dir(repo):
 
 
 @pytest.mark.asyncio
+async def test_open_honours_shared_worktree_root(repo, tmp_path):
+    """WORKTREE_ROOT must keep task checkouts in the shared mount, not /tmp."""
+    root = tmp_path / "shared-worktrees"
+    root.mkdir()
+    task = WorktreeTask(repo, task_id="1a26b07b77c9aa8c2bb", root=root)
+    wt, _branch = await task.open()
+    try:
+        assert root in wt.parents
+        assert wt.name == "mem-1a26b07b77c9aa8c2bb"
+    finally:
+        await task.close()
+    assert not wt.exists()
+
+
+@pytest.mark.asyncio
 async def test_prune_stale_drops_records_of_vanished_worktrees(repo):
     """A container restart deletes /tmp/mtree-* but the .git record survives."""
     path = Path(tempfile.mkdtemp(prefix="mtree-")) / "mem-ghost"

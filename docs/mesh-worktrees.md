@@ -13,16 +13,20 @@ only remains useful on a host that wants its own clone per mesh node.
 `WORKTREE_REPO_ROOT=/workspace` plus `WORKTREE_SANDBOX=true` makes the worker
 create a throwaway worktree for the task:
 
-1. `tempfile.mkdtemp(prefix="mtree-")` inside the container, then
-   `git worktree add -b mem-<task8> <tmp>/mem-<task8> HEAD`.
+1. Under `WORKTREE_ROOT` (default in compose: `/workspace/.worktrees`, ignored by
+   git) a throwaway directory is created and
+   `git worktree add -b mem-<full task id> <root>/mtree-<rand>/mem-<task id> HEAD`
+   runs. The shared root matters: every local container mounts the same
+   `/workspace` but has its own `/tmp`, and `worktree prune` in one container
+   would otherwise drop the admin record of a worktree another container is
+   still using.
 2. The harness runs with that directory as its repo root.
-3. The worker harvests the changed files, commits on `mem-<task8>`, and removes
-   the worktree — **including the `mtree-*` wrapper**, which is owned by the
-   worker because it created it.
-4. On startup the worker runs `git worktree prune --expire=now`. The `.git`
-   directory is shared through the bind mount, so a container restart that
-   wipes `/tmp` would otherwise leave a dangling record for every in-flight
-   task, and `git worktree list` would accumulate them forever.
+3. The worker harvests the changed files, commits on `mem-<full task id>`, and
+   removes the worktree — **including the `mtree-*` wrapper**, which is owned by
+   the worker because it created it.
+4. On startup the worker runs `git worktree prune --expire=now`. A container
+   restart that wiped a checkout would otherwise leave a dangling record for
+   every in-flight task, and `git worktree list` would accumulate them forever.
 
 ## How code crosses nodes
 
@@ -49,7 +53,7 @@ store is the only shared truth about *what the code looked like* for a task.
 ## Inspecting the current state
 
 ```bash
-git worktree list                 # expect only /home/frank/memnc
+git worktree list                 # only main when idle; task worktrees while a coder runs
 git branch --list 'mem-*'         # per-task branches; delete merged ones
 scripts/mesh-worktree.sh list     # legacy lane helper (no-op here today)
 ```

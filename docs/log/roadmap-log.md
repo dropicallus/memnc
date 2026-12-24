@@ -4112,6 +4112,16 @@ arm=B prompt=1.3 rows=4 pass_rate=2/4
 
 Two harness or prompt versions are comparable when their pass rates are equal: the behavior digest (median calls/revisions per task, tokens per solved task, issue-class histogram, solved per tier) distinguishes them where the pass rate alone cannot.
 
+## T5.2 -- shared worktree root for local containers (2026-12-24)
+
+Compose left `WORKTREE_ROOT` unset, so task worktrees landed in each container's private
+`/tmp`. The git admin records live in the shared `/workspace/.git`; `git worktree prune`
+in one worker therefore saw another worker's live checkout as missing and could delete
+its record, and a re-created container lost the checkout. `WORKTREE_ROOT` now defaults to
+`/workspace/.worktrees` (ignored by git), tests cover that `WorktreeTask(root=...)` stays
+under it, and `docs/mesh-worktrees.md` documents the shared root; branch names in that
+doc now show the full task id.
+
 ## T2.8 -- tool output stays parseable at the transcript cap (2026-12-24)
 
 `mcp/tools_fs.py` now caps `list_dir`/`search_text` itself and returns valid JSON with `count` and

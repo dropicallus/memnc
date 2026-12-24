@@ -13,6 +13,10 @@ x-mesh-env: &mesh-env
   # the real tree instead of an empty directory.
   WORKTREE_SANDBOX: ${WORKTREE_SANDBOX:-true}
   WORKTREE_REPO_ROOT: ${WORKTREE_REPO_ROOT:-/workspace}
+  # Shared by every local worker container so `git worktree prune` in one
+  # container cannot drop the admin record of a worktree another container is
+  # using (each container has its own /tmp). Ignored via `.worktrees/`.
+  WORKTREE_ROOT: ${WORKTREE_ROOT:-/workspace/.worktrees}
   # Cross-node handoff: the merged coder files travel through the NATS object
   # store, so a critic/repair on another host reads the same bytes. The bucket
   # name must match the ACL in secrets/nats.conf ($O.>).
