@@ -1794,7 +1794,11 @@ class Worker:
         # too — same rule as the in-proc tool loop, one worktree per run.
         task: WorktreeTask | None = None
         if self.settings.worktree_sandbox and self.settings.worktree_repo_root:
-            task = WorktreeTask(Path(self.settings.worktree_repo_root), task_id=envelope.task_id)
+            task = WorktreeTask(
+                Path(self.settings.worktree_repo_root),
+                task_id=envelope.task_id,
+                root=getattr(self.settings, "worktree_root", None),
+            )
             try:
                 workspace, _branch = await task.open()
             except Exception as exc:  # noqa: BLE001

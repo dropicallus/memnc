@@ -101,10 +101,12 @@ def test_harness_runs_in_worktree(repo: Path, tmp_path: Path, monkeypatch) -> No
     monkeypatch.setattr(worker_mod, "get_harness", lambda name, model: _Harness(seen, prompts))
     flat = tmp_path / "flat"
     flat.mkdir()
+    shared = tmp_path / "shared-worktrees"
     fake = SimpleNamespace(
         settings=SimpleNamespace(
             worktree_sandbox=True,
             worktree_repo_root=repo,
+            worktree_root=shared,
             workspace_root=flat,
             coder_timeout_s=5,
             max_artifact_bytes=200_000,
@@ -122,6 +124,7 @@ def test_harness_runs_in_worktree(repo: Path, tmp_path: Path, monkeypatch) -> No
 
     assert res.ok, res.error
     assert seen and seen[0] != flat, "harness must not run in the shared workspace root"
+    assert shared in seen[0].parents, "harness worktree must honour the shared WORKTREE_ROOT"
     assert str(seen[0]) in prompts[0], "layout note must name the worktree the harness runs in"
     assert str(flat) not in prompts[0], "layout note must not point at the shared workspace root"
     assert CODER_DOCS_ACCEPTANCE in prompts[0], (
