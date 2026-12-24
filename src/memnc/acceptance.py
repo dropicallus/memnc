@@ -153,7 +153,11 @@ def parse_criteria(text: str) -> tuple[list[AcceptanceCriterion], list[str]]:
         line = raw.strip()
         if not line:
             continue
-        parts = shlex.split(line)
+        try:
+            parts = shlex.split(line)
+        except ValueError:
+            unparsed.append(line)
+            continue
         if not parts:
             unparsed.append(line)
             continue

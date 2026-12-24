@@ -13,7 +13,7 @@ from typing import Any, Literal
 
 from pydantic import BaseModel, Field, field_validator, model_validator
 
-from .acceptance import AcceptanceCriterion
+from .acceptance import AcceptanceCriterion, parse_criteria
 
 
 def new_id() -> str:
@@ -1005,6 +1005,41 @@ class HistoryEntry(BaseModel):
 
 class TaskSnapshot(BaseModel):
     """Durable workflow state, stored in the NATS KV bucket."""
+
+    @model_validator(mode="before")
+    @classmethod
+    def _upgrade_legacy_plan_acceptance(cls, data: Any) -> Any:
+        """Read pre-structured plans whose steps carry a string acceptance.
+
+        New plans must still pass the strict JSON contract in ``PlanStep``;
+        this only adapts snapshots written before that schema existed so a
+        legacy plan cannot make the whole board unreadable.
+        """
+        if not isinstance(data, dict):
+            return data
+        plan = data.get("plan")
+        if not isinstance(plan, dict):
+            return data
+        steps = plan.get("plan")
+        if not isinstance(steps, list):
+            return data
+        upgraded: list[Any] = []
+        changed = False
+        for step in steps:
+            if not isinstance(step, dict) or not isinstance(step.get("acceptance"), str):
+                upgraded.append(step)
+                continue
+            copy = dict(step)
+            criteria, _ = parse_criteria(copy["acceptance"])
+            copy["acceptance"] = [criterion.model_dump() for criterion in criteria]
+            if not criteria:
+                # A legacy prose-only step has no machine-checkable gate.
+                copy["changes"] = False
+            upgraded.append(copy)
+            changed = True
+        if not changed:
+            return data
+        return {**data, "plan": {**plan, "plan": upgraded}}
 
     task_id: str
     trace_id: str

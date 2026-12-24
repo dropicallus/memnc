@@ -70,6 +70,11 @@ class TestParseCriteria:
         criteria, unparsed = parse_criteria("the report must look nice")
         assert criteria == [] and unparsed == ["the report must look nice"]
 
+    def test_unclosed_quote_is_unparsed_not_a_crash(self):
+        criteria, unparsed = parse_criteria("file_exists 'unclosed\nfile_exists ok.md")
+        assert [c.args for c in criteria] == [["ok.md"]]
+        assert unparsed == ["file_exists 'unclosed"]
+
 
 class TestRunChecks:
     def test_file_checks(self, tmp_path: Path):

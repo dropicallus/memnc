@@ -55,3 +55,32 @@ def test_list_tasks_skips_unparseable_snapshot() -> None:
     bus.kv = _FakeKV({"task.a": _good("a"), "task.bad": _corrupt()})  # type: ignore[assignment]
     snaps = asyncio.run(bus.list_tasks())
     assert [s.task_id for s in snaps] == ["a"]
+
+
+def test_list_tasks_reads_legacy_string_acceptance() -> None:
+    payload = _snap("legacy")
+    payload["plan"] = {
+        "plan": [
+            {
+                "step": 1,
+                "description": "write report",
+                "files": ["report.md"],
+                "acceptance": "file_exists report.md",
+            },
+            {
+                "step": 2,
+                "description": "write prose",
+                "files": ["notes.md"],
+                "acceptance": "looks good to a reviewer",
+            },
+        ]
+    }
+    bus = Bus(None)  # type: ignore[arg-type]
+    bus.kv = _FakeKV({"task.legacy": json.dumps(payload).encode()})  # type: ignore[assignment]
+    snaps = asyncio.run(bus.list_tasks())
+    assert [s.task_id for s in snaps] == ["legacy"]
+    steps = snaps[0].plan.plan
+    assert [c.kind for c in steps[0].acceptance] == ["file_exists"]
+    assert steps[0].changes is True
+    assert steps[1].acceptance == []
+    assert steps[1].changes is False
