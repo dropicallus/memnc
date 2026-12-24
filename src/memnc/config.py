@@ -338,6 +338,23 @@ class Settings(BaseSettings):
     # them, so a node bundle may run N tasks at once — each in its own git
     # worktree, one pi/opencode process per slot.
     max_concurrency: int = Field(default=1, ge=1, le=16)
+    # Branch-cap drain gate: maximum number of simultaneously OPEN (unmerged)
+    # ``mem-*`` task branches before the driver stops claiming new work. The
+    # worker creates one branch per task and never merges them, so without this
+    # cap they accumulate (106 had accumulated). At the cap the
+    # driver blocks new claims and instead ensures a cleanup task
+    # (BacklogTask.cleanup=True) is queued; that task is exempt from the gate
+    # (drain priority) so the cap can never deadlock against its own trigger.
+    # ``0`` disables the gate entirely (no behaviour change). See memnc.branch_cap.
+    branch_cap: int = 3
+    # Ref the "landed" comparison uses to decide which mem-* branches are still
+    # open (not yet merged into the integration branch).
+    branch_main_ref: str = "main"
+    # Opt-in deadlock escape hatch: when the cap is exceeded and no cleanup can
+    # make progress, park (rename to ``parked/mem-*``, recoverable) the oldest
+    # open branches to drop the count. Default OFF — parking unmerged work is
+    # semi-destructive, so the operator decides. See memnc.branch_cap.
+    branch_auto_park: bool = False
     # DiscussHarness (14.14 item 4): models that debate the coder prompt as
     # text before one winner is executed by the in-proc tool loop. JSON env
     # list; empty falls back to [model_coder] (single-proposal degenerate case).
@@ -589,9 +606,11 @@ class Settings(BaseSettings):
     telegram_park_alerts: bool = True
     # Agent-first questions: the steering agent answers a parked clarifying
     # question; the operator only sees the escalation when it stays parked
-    # longer than park_alert_after_s. Set TELEGRAM_QUESTION_CARDS=1 to push
-    # the question card to the operator immediately again.
-    telegram_question_cards: bool = False
+    # longer than park_alert_after_s. Default True: push
+    # the question card to the operator immediately — cards now carry
+    # numbered options + a free-text button, so they are actionable as-is.
+    # Set TELEGRAM_QUESTION_CARDS=0 to go back to agent-first handling.
+    telegram_question_cards: bool = True
     telegram_park_alert_after_s: int = 600
 
     def model_for(self, role: Role) -> str:

@@ -24,6 +24,7 @@ import asyncio
 import json
 import logging
 import os
+import time
 from datetime import UTC, datetime
 from typing import Any
 
@@ -34,6 +35,8 @@ from .bus import Bus
 from .config import Settings, secret_text
 from .observations import TaskObservation  # noqa: F401  (format_status typing)
 from .schema import (
+    BC_ANSWER_PREFIX,
+    SUBJECT_BRANCH_CAP,
     SUBJECT_EVENTS,
     ModelRequest,
     model_pull_allowed,
@@ -105,6 +108,8 @@ def botfather_commands() -> list[dict[str, str]]:
 
 
 SUBJECT_ALL_EVENTS = SUBJECT_EVENTS.format(task_id="*")
+# SUBJECT_BRANCH_CAP — the control-plane topic the backlog driver publishes
+# branch-cap blocks on — is imported from schema (single source of truth).
 
 
 def allowed_chats(allow: str) -> set[str]:
@@ -222,6 +227,19 @@ def answer_buttons(task_id: str, options: list[str] | None = None) -> dict[str, 
     return inline_keyboard(rows)
 
 
+def branch_cap_buttons(n_options: int, ts: str) -> dict[str, Any]:
+    """Tappable options for a branch-cap escalation card.
+
+    One numbered row per option the driver offers (``bca:<ts>:<idx>``), plus
+    a free-text row (``bcf:<ts>:0``) that arms the chat's reply field. The
+    timestamp is baked into every button so a tap on a stale card (a newer
+    escalation replaced it) can be refused instead of mis-applied.
+    """
+    rows = [[(str(i + 1), f"bca:{ts}:{i}") for i in range(max(n_options, 0))]]
+    rows.append([("✍️ Free text", f"bcf:{ts}:0")])
+    return inline_keyboard(rows)
+
+
 # Default discrete answers offered on a WAIT_INPUT question card when the
 # asker did not provide explicit options. In sync with the callback indices in
 # answer_buttons() — options[0] -> aq:<id>:0, parsed back via this list.
@@ -253,9 +271,20 @@ def parse_callback(data: str) -> tuple[str, str, str] | None:
     if kind == "nd" and action in ("pause", "resume"):
         return "node", ident, action
     if kind == "aq":
-        if action.isdigit() and 0 <= int(action) < len(ANSWER_OPTIONS):
+        # Any non-negative index: question cards carry per-card options of
+        # variable length (TaskSnapshot.options); the callback resolves
+        # against the stored list, ANSWER_OPTIONS is only the fallback.
+        if action.isdigit():
             return "answer", ident, str(int(action))
         return None
+    if kind == "bca" and action.isdigit():
+        # Branch-cap escalation: numbered option tap; ident is the card
+        # timestamp baked into the buttons (stale cards are refused).
+        return "bcap", ident, str(int(action))
+    if kind == "bcf" and action == "0":
+        # Branch-cap escalation: free-text arm (ident = card timestamp).
+        # Only the rendered "0" action is valid — callback_data is untrusted.
+        return "bcap_text", ident, action
     return None
 
 
@@ -615,6 +644,13 @@ class TelegramObserver:
         # chat -> task id: a ✍️ answer button armed a ForceReply input field,
         # so the next plain message in that chat is the answer text.
         self._pending_answer: dict[str, str] = {}
+        # task id -> options rendered on its question card (callback answers
+        # resolve against this list, not the global default)
+        self._card_options: dict[str, list[str]] = {}
+        # branch-cap escalation: chat -> card timestamp of the newest card
+        # sent to it (stale-button refusal), and the live card's timestamp.
+        self._pending_control: dict[str, str] = {}
+        self._bc_card_ts: str = ""
         self._park_notified: set[str] = set()
 
     # -- outbound ----------------------------------------------------------
@@ -714,7 +750,16 @@ class TelegramObserver:
                                 if body:
                                     card += f"❓ {_clip(body, 4096)}\n"
                             card += "Choose an answer:"
-                            await self.broadcast(card, markup=answer_buttons(task_id))
+                            # getattr: a snapshot deserialized from an older bus
+                            # member may predate the options field (drift guard).
+                            opts = list(getattr(snapshot, "options", None) or [])
+                            if opts:
+                                self._card_options[task_id] = opts
+                            else:
+                                # Re-parked without options: drop stale ones so a
+                                # Yes/No card never resolves against an old list.
+                                self._card_options.pop(task_id, None)
+                            await self.broadcast(card, markup=answer_buttons(task_id, opts or None))
                         else:
                             await self.broadcast(line)
                 elif state == "DONE" and task_id:
@@ -774,7 +819,13 @@ class TelegramObserver:
             if question:
                 card += f"❓ {_clip(question, 4096)}\n"
             card += "The steering agent did not answer. Choose an answer:"
-            await self.broadcast(card, markup=answer_buttons(snapshot.task_id))
+            # getattr: snapshot may come from an older bus member without options.
+            opts = list(getattr(snapshot, "options", None) or [])
+            if opts:
+                self._card_options[snapshot.task_id] = opts
+            else:
+                self._card_options.pop(snapshot.task_id, None)
+            await self.broadcast(card, markup=answer_buttons(snapshot.task_id, opts or None))
         # A task that moved on may park again later; alert on the new question.
         self._park_notified &= waiting
 
@@ -853,6 +904,10 @@ class TelegramObserver:
         if _answers is None:
             _answers = {}
             self._pending_answer = _answers
+        _control = getattr(self, "_pending_control", None)
+        if _control is None:
+            _control = {}
+            self._pending_control = _control
         if not stripped.startswith("/"):
             # Plain chat text is not a command. Only when a guided /submit is
             # armed for this chat does the next plain message become the task
@@ -863,11 +918,18 @@ class TelegramObserver:
                 await self._control(chat, "submit", stripped)
             elif chat in _answers and stripped:
                 await self._answer_question(chat, _answers.pop(chat), stripped)
+            elif chat in self._pending_control and stripped:
+                # ✍️ armed on a branch-cap card: this plain message is the
+                # free-text answer, queued into KV for the driver.
+                self._pending_control.pop(chat, None)
+                await self._answer_branch_cap(chat, {"kind": "text", "text": stripped})
             return
         if pending is not None:
             # any explicit command aborts an armed draft (see guided submit)
             pending.discard(chat)
         _answers.pop(chat, None)
+        # any explicit command also cancels an armed branch-cap free text
+        self._pending_control.pop(chat, None)
         parts = stripped.split(maxsplit=2)
         if not parts:
             return
@@ -1087,9 +1149,16 @@ class TelegramObserver:
             elif kind == "node":
                 await self._control(chat, f"{action}_node", ident)
             elif kind == "answer":
-                # aq button: action is the ANSWER_OPTIONS index; publish the
-                # chosen answer text via the same task.answer write path.
-                answer_text = ANSWER_OPTIONS[int(action)]
+                # aq button: action is the index into the options rendered on
+                # THIS card (stored at render time); the global default only
+                # applies to cards sent when the snapshot carried no options.
+                # Resolve against the stored list, publish via task.answer.
+                opts = self._card_options.get(ident) or ANSWER_OPTIONS
+                idx = int(action)
+                if idx >= len(opts):
+                    await self.bot.send_message(chat, "Option no longer available")
+                    return
+                answer_text = opts[idx]
                 await self._answer_question(chat, ident, answer_text)
             elif kind == "answer_text":
                 # aqt button (✍️): no fixed option fits. Arm this chat and let
@@ -1104,6 +1173,37 @@ class TelegramObserver:
                     chat,
                     f"Answer for #{ident.lstrip('#')[:12]}: send the text now "
                     "(any /command cancels).",
+                    markup={"force_reply": True, "selective": True},
+                )
+            elif kind == "bcap":
+                # Branch-cap option tap: the card's buttons carry the render
+                # timestamp; a mismatch means a stale card was tapped.
+                if getattr(self, "_bc_card_ts", None) != ident:
+                    await self.bot.send_message(
+                        chat, "stale escalation card — use the newest one"
+                    )
+                    return
+                idx = int(action)
+                if idx < 0:
+                    return
+                await self._answer_branch_cap(chat, {"kind": "option", "idx": idx})
+            elif kind == "bcap_text":
+                # ✍️ on a branch-cap card: arm this chat; the next plain
+                # message is queued as a free-text answer (handle_command).
+                if getattr(self, "_bc_card_ts", None) != ident:
+                    await self.bot.send_message(
+                        chat, "stale escalation card — use the newest one"
+                    )
+                    return
+                _ctl = getattr(self, "_pending_control", None)
+                if _ctl is None:
+                    _ctl = {}
+                    self._pending_control = _ctl
+                self._pending_control[chat] = ident
+                await self.bot.send_message(
+                    chat,
+                    "Branch-cap answer: send the text now "
+                    '(e.g. "cap 5", "park"; any /command cancels).',
                     markup={"force_reply": True, "selective": True},
                 )
         finally:
@@ -1184,6 +1284,10 @@ class TelegramObserver:
         }
         try:
             await api_request(self.bus, verb, timeout=20, **args)
+            # Answer consumed: drop the stored card options so a later
+            # re-park can never resolve taps against a stale list.
+            self._card_options.pop(task_id, None)
+            self._card_options.pop(task_id.lstrip("#"), None)
             await self.bot.send_message(
                 chat, f"answered #{task_id.lstrip('#')[:12]}: {answer_text}"
             )
@@ -1191,6 +1295,69 @@ class TelegramObserver:
             await self.bot.send_message(chat, f"denied: {exc}")
         except Exception as exc:  # noqa: BLE001
             await self.bot.send_message(chat, f"answer failed: {exc}")
+
+    # -- branch-cap escalation (mesh.control.branch_cap) -------------------
+    async def on_control_event(self, msg: Msg) -> None:
+        """Escalation card for a branch-cap block: options + free text.
+
+        The backlog driver publishes ``branch_cap_reached`` when open mem-*
+        branches hit the cap and new claims are blocked. The card renders the
+        driver's numbered options as buttons plus a free-text row; answers
+        are queued into the KV bucket (``ctrl.branch_cap.answer.*``) for the
+        driver to consume on its next cycle.
+        """
+        try:
+            envelope = json.loads(msg.data)
+        except Exception:  # noqa: BLE001 - malformed envelope: ignore
+            return
+        if envelope.get("event") != "branch_cap_reached":
+            return
+        count = envelope.get("count", "?")
+        cap = envelope.get("cap", "?")
+        branches = [str(b) for b in (envelope.get("open_branches") or [])]
+        options = [str(o) for o in (envelope.get("options") or [])]
+        lines = [
+            f"⚠️ Branch cap reached: {count}/{cap} — new work is blocked.",
+            "The drain task is queued and exempt from the gate.",
+        ]
+        if branches:
+            lines.append("Open branches: " + ", ".join(branches))
+        for i, opt in enumerate(options):
+            lines.append(f"{i + 1}. {opt}")
+        if not options:
+            lines.append('No fixed options — send free text (e.g. "cap 5").')
+        else:
+            lines.append('Free text also works, e.g. "cap 5" or "park".')
+        ts = str(int(time.time()))
+        self._bc_card_ts = ts
+        await self.broadcast("\n".join(lines), markup=branch_cap_buttons(len(options), ts))
+
+    async def _answer_branch_cap(self, chat: str, answer: dict[str, Any]) -> None:
+        """Queue one branch-cap answer for the driver (KV, consumed oldest-first).
+
+        ``answer`` is ``{"kind": "option", "idx": n}`` for a button tap or
+        ``{"kind": "text", "text": "…"}`` for free text. The driver maps
+        option indices onto its action table and parses free text best-effort
+        (``cap <N>``, ``park``, …); unknown text is logged, never dropped.
+        """
+        try:
+            await self.bus.connect()
+            assert self.bus.kv is not None
+            key = f"{BC_ANSWER_PREFIX}{int(time.time() * 1000)}"
+            payload = {
+                "answer": answer,
+                "at": datetime.now(UTC).isoformat(),
+                "via": f"telegram:{chat}",
+            }
+            await self.bus.kv.put(key, json.dumps(payload).encode())
+        except Exception as exc:  # noqa: BLE001
+            await self.bot.send_message(chat, f"branch-cap answer failed: {exc}")
+            return
+        if answer.get("kind") == "option":
+            shown = f"option {int(answer.get('idx', -1)) + 1}"
+        else:
+            shown = _clip(str(answer.get("text", "")), 80)
+        await self.bot.send_message(chat, f"branch-cap answer queued: {shown}")
 
     # -- minimal model-request write path -----------------------------
     async def _decide(self, chat: str, action: str, request_id: str) -> None:
@@ -1232,6 +1399,8 @@ class TelegramObserver:
         assert self.bus.nc is not None
         await self.bus.nc.subscribe(SUBJECT_ALL_EVENTS, cb=self.on_event)
         log.info("telegram observer subscribed to %s", SUBJECT_ALL_EVENTS)
+        await self.bus.nc.subscribe(SUBJECT_BRANCH_CAP, cb=self.on_control_event)
+        log.info("telegram observer subscribed to %s", SUBJECT_BRANCH_CAP)
         while True:
             await asyncio.sleep(1.0)
 

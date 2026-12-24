@@ -55,12 +55,17 @@ from .harnesses import get_harness
 from .roadmap import missing as missing_roadmap_rows
 from .roadmap import open_tasks
 from .schema import (
+    BC_ANSWER_PREFIX,
+    BC_AUTO_PARK_KEY,
+    BC_CAP_OVERRIDE_KEY,
     CONTROL_CAPS,
+    SUBJECT_BRANCH_CAP,
     SUBJECT_CONTROL,
     SUBJECT_EVENTS,
     SUBJECT_LEDGER,
     SUBJECT_SUBMIT_NODE,
     TERMINAL_STATES,
+    BranchCapAction,
     ControlCommand,
     GrantLevel,
     TaskNeeds,
@@ -1672,9 +1677,239 @@ async def _resolve_backlog_task_text(
     return None
 
 
+async def _ensure_cleanup_task(store, count: int, cap: int, branches: list[str]):
+    """Queue a cleanup (drain) backlog task if none is already pending. Idempotent.
+
+    The branch-cap gate calls this when the cap is reached: instead of starting
+    new work it ensures a drain task exists (``cleanup=True`` -> gate-exempt and
+    sorted first), so the Planner/Worker can consolidate the open branches and
+    drop the count. Returns the task id, or ``None`` on failure.
+    """
+    try:
+        tasks = await store.list()
+    except Exception as exc:  # noqa: BLE001 - queueing must not crash the driver
+        print(f"branch-cap: cannot list backlog for cleanup task ({exc})", flush=True)
+        return None
+    for t in tasks:
+        if getattr(t, "cleanup", False) and t.status in ("planned", "claimed"):
+            return t.id  # a drain is already queued or in flight
+    recent = ", ".join(branches[:cap]) if branches else "?"
+    title = f"branch-cap drain: consolidate {count} open mem-* branches"
+    prompt = (
+        f"The parallel mem-* branch cap ({cap}) is reached with {count} open "
+        f"(unmerged) branches: {recent}. Consolidate them into a single PR so "
+        f"they can land and the count drops below the cap. Run "
+        f"scripts/mesh-consolidate.sh (DRY=1 first, then the real run) from the "
+        f"repo root. Do NOT start new feature work while the cap is reached."
+    )
+    try:
+        task = await store.add(title, prompt=prompt, cleanup=True)
+        print(f"branch-cap: queued cleanup task {task.id}", flush=True)
+        return task.id
+    except Exception as exc:  # noqa: BLE001
+        print(f"branch-cap: failed to queue cleanup task ({exc})", flush=True)
+        return None
+
+
+# Last escalation signature per driver. The driver loop ticks every few
+# seconds; without this an unchanged branch-cap block would publish a fresh
+# Telegram card on every idle tick.
+_BC_LAST_ESCALATION: dict[str, tuple] = {}
+
+
+def _branch_cap_should_escalate(driver: str, sig: tuple, state: dict | None = None) -> bool:
+    """True once per distinct blocked state; identical repeats stay quiet.
+
+    ``state`` is injectable for tests; production uses ``_BC_LAST_ESCALATION``.
+    """
+    table = _BC_LAST_ESCALATION if state is None else state
+    if table.get(driver) == sig:
+        return False
+    table[driver] = sig
+    return True
+
+
+async def _branch_cap_escalate(
+    client, settings: Settings, driver: str,
+    count: int, cap: int, branches: list[str],
+) -> None:
+    """Surface the blocked state (best effort; never raises).
+
+    Logging is the reliable channel; a mesh event on ``mesh.control.branch_cap``
+    gives operators/tools visibility. Neither may break the driver cycle.
+    """
+    recent = ", ".join(branches[:cap]) if branches else "?"
+    msg = (
+        f"branch-cap: {count}/{cap} open mem-* branches — new claims blocked, "
+        f"drain queued. open: {recent}"
+    )
+    print(f"{driver}: {msg}", flush=True)
+    try:
+        payload = json.dumps({
+            "event": "branch_cap_reached",
+            "count": count,
+            "cap": cap,
+            "open_branches": branches,
+            # Numbered options the Telegram observer renders as buttons
+            # (src/memnc/telegram.py: branch_cap_buttons). Order comes from
+            # the BranchCapAction enum — the single source of truth shared
+            # with the answer-side index mapping (_branch_cap_apply_option).
+            "options": [_BRANCH_CAP_CARD_TEXT[a] for a in BranchCapAction],
+            "at": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()),
+        }).encode()
+        await client.publish(SUBJECT_BRANCH_CAP, payload)
+    except Exception:  # noqa: BLE001 - escalation must not break the driver
+        pass
+
+
+# Card text per numbered option; keyed by the enum so a missing/extra option
+# fails loudly (KeyError) instead of silently desyncing the card numbering.
+_BRANCH_CAP_CARD_TEXT = {
+    BranchCapAction.WAIT: "Wait — the drain task is queued, re-check next cycle",
+    BranchCapAction.PARK_OLDEST: "Park the oldest mem-* branch now (frees one slot)",
+    BranchCapAction.AUTO_PARK_ON: "Enable auto-park: park the oldest on every future cap hit",
+}
+
+
+async def _branch_cap_kv(client, settings: Settings):
+    """KeyValue handle for runtime branch-cap overrides, or None."""
+    try:
+        js = client.jetstream()
+        try:
+            return await js.key_value(settings.kv_bucket)
+        except Exception:  # noqa: BLE001 - bucket missing -> create it
+            from nats.js.api import KeyValueConfig
+
+            return await js.create_key_value(
+                KeyValueConfig(
+                    bucket=settings.kv_bucket,
+                    replicas=getattr(settings, "nats_kv_replicas", 1),
+                    history=10,
+                )
+            )
+    except Exception:  # noqa: BLE001 - jetstream down
+        return None
+
+
+async def _branch_cap_apply_text(client, settings: Settings, text: str) -> str:
+    """Apply one free-text branch-cap answer; returns a short status line.
+
+    Recognised: ``cap <N>`` (raise the cap via KV override), ``park``
+    (park the oldest branch), ``auto-park on|off`` (KV override). Anything
+    else is reported back as unrecognized, never silently dropped.
+    """
+    kv = await _branch_cap_kv(client, settings)
+    low = text.strip().lower()
+    words = text.strip().split()
+    if low.startswith("cap ") and len(words) == 2 and words[1].isdigit():
+        n = int(words[1])
+        if n <= 0:
+            return "cap must be > 0"
+        if kv is None:
+            return "no KV — cap override not stored"
+        await kv.put(BC_CAP_OVERRIDE_KEY, str(n).encode())
+        return f"cap override set to {n}"
+    if low.replace("-", " ") in ("auto park on", "auto park off"):
+        if kv is None:
+            return "no KV — auto-park not stored"
+        on = low.endswith("on")
+        await kv.put(BC_AUTO_PARK_KEY, b"1" if on else b"0")
+        return "auto-park " + ("enabled" if on else "disabled")
+    if low == "park":
+        try:
+            from . import branch_cap as _bc
+            repo = _bc.resolve_repo(settings)
+            if repo is None:
+                return "no repo — cannot park"
+            parked = await _bc.auto_park_oldest(repo, settings.branch_main_ref, 1)
+            return f"parked: {', '.join(parked)}" if parked else "nothing to park"
+        except Exception as exc:  # noqa: BLE001
+            return f"park failed: {exc}"
+    return f"unrecognized answer: {text[:60]!r}"
+
+
+async def _branch_cap_apply_option(client, settings: Settings, idx: int) -> str:
+    """Apply one numbered branch-cap option (index into BranchCapAction)."""
+    actions = list(BranchCapAction)
+    if idx < 0 or idx >= len(actions):
+        return f"option {idx + 1} out of range"
+    action = actions[idx]
+    if action is BranchCapAction.WAIT:
+        return "wait — next cycle re-checks the cap"
+    if action is BranchCapAction.PARK_OLDEST:
+        try:
+            from . import branch_cap as _bc
+            repo = _bc.resolve_repo(settings)
+            if repo is None:
+                return "no repo — cannot park"
+            parked = await _bc.auto_park_oldest(repo, settings.branch_main_ref, 1)
+            return f"parked: {', '.join(parked)}" if parked else "nothing to park"
+        except Exception as exc:  # noqa: BLE001
+            return f"park failed: {exc}"
+    if action is BranchCapAction.AUTO_PARK_ON:
+        kv = await _branch_cap_kv(client, settings)
+        if kv is None:
+            return "no KV — auto-park not stored"
+        await kv.put(BC_AUTO_PARK_KEY, b"1")
+        return "auto-park enabled"
+    return f"unhandled action {action!r}"
+
+
+async def _branch_cap_consume_answers(client, settings: Settings) -> None:
+    """Apply branch-cap answers queued by the Telegram observer (best effort).
+
+    The observer (src/memnc/telegram.py) writes one KV key per answer into
+    ``settings.kv_bucket``: ``ctrl.branch_cap.answer.<ms>`` carrying
+    ``{"answer": {"kind": "option"|"text", ...}, ...}``. Keys are consumed
+    oldest-first and deleted after processing, so each answer applies
+    exactly once. Never raises — a broken queue must not stall the driver.
+    """
+    try:
+        kv = await _branch_cap_kv(client, settings)
+        if kv is None:
+            return
+        try:
+            # nats-py applies filters as a plain substring test, so the
+            # prefix itself (no wildcard) is the right filter expression.
+            keys = await kv.keys(filters=[BC_ANSWER_PREFIX])
+        except Exception:  # noqa: BLE001 - old server ignoring filters
+            keys = []
+        keys = sorted(k for k in keys if k.startswith(BC_ANSWER_PREFIX))
+        for key in keys:
+            try:
+                entry = await kv.get(key)
+                data = json.loads(entry.value.decode())
+                answer = data.get("answer") or {}
+                via = data.get("via", "?")
+                if answer.get("kind") == "option":
+                    status = await _branch_cap_apply_option(
+                        client, settings, int(answer.get("idx", -1))
+                    )
+                elif answer.get("kind") == "text":
+                    status = await _branch_cap_apply_text(
+                        client, settings, str(answer.get("text", ""))
+                    )
+                else:
+                    status = "malformed answer, skipped"
+                print(f"branch-cap answer [{via}]: {status}", flush=True)
+            except Exception as exc:  # noqa: BLE001 - one bad key must not block the rest
+                print(f"branch-cap answer {key} failed: {exc}", file=sys.stderr, flush=True)
+            finally:
+                try:
+                    await kv.delete(key)
+                except Exception:  # noqa: BLE001
+                    pass
+    except Exception as exc:  # noqa: BLE001
+        print(f"branch-cap answer queue unreadable: {exc}", file=sys.stderr, flush=True)
+
+
 async def _driver_cycle(client, settings: Settings, driver: str) -> bool:
     """One claim->submit->watch->mark cycle. Returns True when work was done."""
     store = await _backlog_store(client)
+    # Branch-cap answers from Telegram (numbered options / free text) are
+    # applied before the gate, so a "cap <N>" or "park" answer takes effect
+    # in the same cycle it arrives.
+    await _branch_cap_consume_answers(client, settings)
     # A stalled entry (watch timed out while its mesh task is still alive) is
     # re-watched, not resubmitted: it keeps its mesh id and attempt budget.
     stalled = next(
@@ -1685,6 +1920,62 @@ async def _driver_cycle(client, settings: Settings, driver: str) -> bool:
         print(f"{driver}: re-watching stalled {stalled.id} (mesh {stalled.mesh_task_id})", flush=True)
         await _backlog_watch_result(client, settings, driver, store, stalled, stalled.mesh_task_id)
         return True
+    # --- branch-cap drain gate: cap parallel mem-* task
+    # branches. At the cap, block new claims and instead ensure a cleanup drain
+    # is queued. Drain tasks (cleanup=True) are gate-exempt and sorted first, so
+    # the cap can never deadlock against its own trigger. cap<=0 = gate off.
+    # Runtime overrides from Telegram answers (KV; absent = config value).
+    cap = int(getattr(settings, "branch_cap", 0) or 0)
+    auto_park_on = bool(getattr(settings, "branch_auto_park", False))
+    _ov_kv = await _branch_cap_kv(client, settings)
+    if _ov_kv is not None:
+        try:
+            _e = await _ov_kv.get(BC_CAP_OVERRIDE_KEY)
+            cap = max(int(_e.value.decode(errors="replace") or "0"), 0)
+        except Exception:  # noqa: BLE001 - no override stored -> keep config cap
+            pass
+        try:
+            _e = await _ov_kv.get(BC_AUTO_PARK_KEY)
+            if _e is not None:
+                auto_park_on = _e.value.decode(errors="replace").strip() == "1"
+        except Exception:  # noqa: BLE001 - no override stored -> keep config value
+            pass
+    if cap > 0:
+        from . import branch_cap as _bc
+
+        repo = _bc.resolve_repo(settings)
+        if repo is not None:
+            main_ref = getattr(settings, "branch_main_ref", "main") or "main"
+            try:
+                open_branches = await _bc.list_open_mem_branches(repo, main_ref)
+            except Exception as exc:  # noqa: BLE001 - counting must never break the driver
+                print(f"{driver}: branch-cap count failed ({exc}); proceeding", flush=True)
+                open_branches = []
+            if len(open_branches) >= cap:
+                candidate = await store.peek_next_claimable(dep_checker=_mesh_dep_checker(settings))
+                if candidate is not None and getattr(candidate, "cleanup", False):
+                    pass  # next claim is the drain task -> let the normal flow take it
+                else:
+                    await _ensure_cleanup_task(store, len(open_branches), cap, open_branches)
+                    sig = (len(open_branches), cap, tuple(open_branches))
+                    if _branch_cap_should_escalate(driver, sig):
+                        await _branch_cap_escalate(
+                            client, settings, driver, len(open_branches), cap, open_branches,
+                        )
+                    if auto_park_on:
+                        parked = await _bc.auto_park_oldest(
+                            repo, main_ref, len(open_branches) - cap + 1,
+                        )
+                        if parked:
+                            print(
+                                f"{driver}: branch-cap auto-parked {len(parked)}: {', '.join(parked)}",
+                                flush=True,
+                            )
+                    return False
+            else:
+                # Below the cap: the next block is a new episode and must
+                # escalate again.
+                _BC_LAST_ESCALATION.pop(driver, None)
     claimed = await store.next_claimable(driver, dep_checker=_mesh_dep_checker(settings))
     if claimed is None:
         return False

@@ -130,6 +130,7 @@ def _observer():
     observer._last_state = {}
     observer._announced = set()
     observer._park_notified = set()
+    observer._card_options = {}
     return observer
 
 
@@ -382,7 +383,10 @@ def test_answer_buttons_and_parse_callback_roundtrip():
     # free-text answer arms the input field instead of picking an option
     assert parse_callback(f"aqt:{tid}:0") == ("answer_text", tid, "0")
     # untrusted / malformed inputs
-    assert parse_callback(f"aq:{tid}:999") is None  # out of range
+    # The aq index is NOT range-checked at parse time: a card's option list can
+    # be longer than the Yes/No default, so any non-negative int is syntactically
+    # valid; handle_callback bounds it against the stored options list.
+    assert parse_callback(f"aq:{tid}:999") == ("answer", tid, "999")
     assert parse_callback(f"aq:{tid}:x") is None  # not an int
     assert parse_callback("aq::0") is None  # empty id
     assert parse_callback("aqt::0") is None  # empty id
@@ -406,6 +410,7 @@ async def test_handle_callback_answer_publishes_chosen_option():
     try:
         obs.bot = _RecordingBot()
         obs.chats = {"111"}
+        obs._card_options = {}
         obs.bus = type("B", (), {})()  # _answer_question passes this to api_request
         await obs.handle_callback("111", None, "aq:1a1ad82fd5e07764bfe0756:1")
     finally:
