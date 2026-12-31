@@ -95,6 +95,7 @@ _OP_PUB = [
     "mesh.task.submit",
     "mesh.task.submit.>",
     "mesh.control",
+    "mesh.control.>",  # branch-cap escalation: Subscriber is the Telegram observer
     "mesh.ledger",
     "mesh.model.decision",
     "$JS.>",  # KV reads go through the JS API
@@ -175,7 +176,7 @@ def _node_pubs(node: str) -> list[str]:
 
 
 def _node_subs(node: str) -> list[str]:
-    return [
+    subs = [
         "mesh.task.>",  # tasks are broadcast/fan-out to all workers
         "mesh.agent.*.cmd",
         "mesh.agent.work",  # SUBJECT_AGENT_WORK: adapter work loop ingress
@@ -188,6 +189,11 @@ def _node_subs(node: str) -> list[str]:
         "$kv.>",
         "_INBOX.>",
     ]
+    if node.endswith("-telegram"):
+        # Interactive observer: receives the branch-cap escalation card event.
+        # Only the telegram identity reads control-plane events.
+        subs.append("mesh.control.branch_cap")
+    return subs
 
 
 def generate_config(

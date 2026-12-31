@@ -1,6 +1,6 @@
 # roadmap.md index
 
-389 lines, 23 headings. Open a range with read_file(path, offset=<line>, limit=<n>) — never read the whole file.
+397 lines, 24 headings. Open a range with read_file(path, offset=<line>, limit=<n>) — never read the whole file.
 Sections are listed with their line numbers; sub-entries are indented by level.
 
 - 1: memnc Roadmap
@@ -26,3 +26,4 @@ Sections are listed with their line numbers; sub-entries are indented by level.
   - 305: E10 Distribution and docs
   - 317: E11 Security and trust
   - 363: Sequencing
+  - 391: Log note — T3.20: a watch timeout is not a task failure (2026-12-24) [3.20]

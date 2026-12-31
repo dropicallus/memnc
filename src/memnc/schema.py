@@ -112,6 +112,36 @@ ROSTER_TTL = 60  # seconds; worker heartbeats refresh every ~20s
 # lifecycle applies.
 INSTANCE_KEY = "instance.{instance_id}"
 
+# --- control plane: branch-cap escalation contract (Bot <-> Driver) --------
+# Single source of truth for the branch-cap escalation chain: cli.py (driver)
+# publishes on SUBJECT_BRANCH_CAP, telegram.py (observer) queues answers under
+# BC_ANSWER_PREFIX, the driver consumes and applies them. NEVER re-inline
+# these literals: divergent copies once caused queued answers to be silently
+# dropped ("answer." vs "answers.") and a redaction placeholder ("***") to
+# reach the source. Contract tests live in tests/test_branch_cap.py.
+SUBJECT_BRANCH_CAP = "mesh.control.branch_cap"
+
+BC_ANSWER_PREFIX = "ctrl.branch_cap.answer."  # + "<unix-ms>": one KV key per queued answer
+BC_CAP_OVERRIDE_KEY = "ctrl.branch_cap.cap_override"  # int, max(n, 0); absent = settings.branch_cap
+BC_AUTO_PARK_KEY = "ctrl.branch_cap.auto_park"  # b"1"/b"0"; absent = settings.branch_auto_park
+
+
+class BranchCapAction(StrEnum):
+    """Numbered branch-cap options.
+
+    Definition order IS the wire contract: the driver's escalation payload
+    renders ``options`` in this order and the Telegram card numbers them 1:1,
+    so a tap's index maps back onto the enum position. Reorder only together
+    with the card text mapping in cli.py (_BRANCH_CAP_CARD_TEXT).
+    """
+
+    WAIT = "wait"                  # 0: do nothing, re-check next cycle
+    PARK_OLDEST = "park_oldest"    # 1: park the oldest mem-* branch now
+    AUTO_PARK_ON = "auto_park_on"  # 2: park the oldest on every future cap hit
+
+
+BRANCH_CAP_ACTIONS = tuple(a.value for a in BranchCapAction)
+
 # --- model demand planning -------------------------------------
 # When a task's needs.model is loaded nowhere but present on a node's local
 # disk (Ollama blob store), the orchestrator raises a ModelRequest. A human
@@ -1119,6 +1149,9 @@ class TaskSnapshot(BaseModel):
     # WAIT_INPUT: the agent's clarifying question and the role that asked it.
     question: str = ""
     question_role: Role | None = None
+    # WAIT_INPUT: optional answer options the asker offers (rendered as
+    # numbered buttons; empty falls back to the Telegram default Yes/No).
+    options: list[str] = Field(default_factory=list)
     # Cross-task ordering: ids this task waits for. While non-empty the task
     # stays in RECEIVED and is neither claimable nor dispatched; the
     # dependency sweep releases it once every id reached DONE and fails it

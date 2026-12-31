@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+from typing import Any
 
 from memnc.config import Settings
 from memnc.schema import TaskSnapshot
@@ -10,6 +11,8 @@ from memnc.telegram import (
     MIN_TASK_PREFIX,
     NOT_AUTHORIZED,
     TelegramObserver,
+    answer_buttons,
+    branch_cap_buttons,
     is_write_text,
     mreq_buttons,
     parse_callback,
@@ -40,6 +43,10 @@ class _FakeBot:
 class _FakeBus:
     def __init__(self, snapshots):
         self.snapshots = snapshots
+        self.kv: Any = None  # set by _kv_bus() for KV-write tests
+
+    async def connect(self):
+        """_answer_branch_cap connects before writing; no-op for tests."""
 
     async def list_tasks(self):
         return self.snapshots
@@ -381,3 +388,141 @@ def test_broadcast_without_markup_keeps_old_signature():
 def test_settings_no_new_required_fields():
     s = Settings(node_name="t")
     assert s.node_name == "t"
+
+
+# -- escalation cards: numbered options + free text -------------------------
+
+
+def test_answer_buttons_custom_options_are_numbered_row():
+    kb = answer_buttons(SNAP_A, ["Use cache", "Rebuild", "Skip"])
+    rows = kb["inline_keyboard"]
+    assert [b["text"] for b in rows[0]] == ["Use cache", "Rebuild", "Skip"]
+    assert [b["callback_data"] for b in rows[0]] == [
+        f"aq:{SNAP_A}:0",
+        f"aq:{SNAP_A}:1",
+        f"aq:{SNAP_A}:2",
+    ]
+    # second row: the free-text escape hatch
+    assert rows[1] == [{"text": "✍️ Free text", "callback_data": f"aqt:{SNAP_A}:0"}]
+
+
+def test_answer_buttons_default_is_yes_no_plus_fretext():
+    kb = answer_buttons(SNAP_A)
+    rows = kb["inline_keyboard"]
+    assert [b["text"] for b in rows[0]] == ["Yes", "No"]
+    assert rows[1][0]["text"] == "✍️ Free text"
+    assert rows[1][0]["callback_data"] == f"aqt:{SNAP_A}:0"
+
+
+def test_branch_cap_buttons_numbered_plus_fretext():
+    kb = branch_cap_buttons(3, "1703500000")
+    rows = kb["inline_keyboard"]
+    assert len(rows) == 2
+    assert [b["callback_data"] for b in rows[0]] == [
+        "bca:1703500000:0",
+        "bca:1703500000:1",
+        "bca:1703500000:2",
+    ]
+    assert rows[1] == [{"text": "✍️ Free text", "callback_data": "bcf:1703500000:0"}]
+
+
+def test_parse_callback_escalation_kinds():
+    assert parse_callback("aq:t-1:2") == ("answer", "t-1", "2")
+    assert parse_callback("aqt:t-1:0") == ("answer_text", "t-1", "0")
+    assert parse_callback("bca:170:1") == ("bcap", "170", "1")
+    assert parse_callback("bcf:170:0") == ("bcap_text", "170", "0")
+    # malformed shapes stay rejected
+    assert parse_callback("bca:t-1") is None
+    assert parse_callback("bcf:t-1:x") is None
+    assert parse_callback("aq:t-1") is None
+
+
+def test_aq_tap_resolves_against_rendered_card_options():
+    """A numbered tap resolves against the options stored at render time,
+    not the global Yes/No default (old cards showed stale options)."""
+    import memnc.api as api_mod
+
+    obs = _observer(_FakeBus([]))
+    obs._card_options = {"t-1": ["Use cache", "Rebuild", "Skip"]}
+    calls: list[tuple] = []
+
+    async def fake_api_request(bus: Any, verb: str, *, timeout: float = 0.0, **args: Any) -> dict:
+        calls.append((verb, args))
+        return {}
+
+    from typing import cast
+
+    orig = api_mod.api_request
+    api_mod.api_request = cast(Any, fake_api_request)
+    try:
+        asyncio.run(obs.handle_callback("42", 22, "aq:t-1:1"))
+    finally:
+        api_mod.api_request = orig
+    assert calls and calls[0][0] == "task.answer"
+    assert calls[0][1]["text"] == "Rebuild"
+    # consumed: the stored list is dropped so re-parks cannot resolve stale
+    assert "t-1" not in obs._card_options
+
+
+def _kv_bus() -> _FakeBus:
+    bus = _FakeBus([])
+
+    class _FakeKV:
+        def __init__(self):
+            self.puts: list[tuple] = []
+
+        async def put(self, key, value):
+            self.puts.append((key, value))
+
+    bus.kv = _FakeKV()  # type: ignore[attr-defined]
+    return bus
+
+
+def test_bcap_option_tap_queues_kv_answer():
+    """A branch-cap option tap writes the answer into KV under the driver's
+    answer prefix; a stale card timestamp is rejected."""
+    import json
+
+    bus = _kv_bus()
+    obs = _observer(bus)
+    obs._pending_control = {}
+    obs._bc_card_ts = "1703500000"
+    asyncio.run(obs.handle_callback("42", 22, "bca:1703500000:2"))
+    assert len(bus.kv.puts) == 1  # type: ignore[attr-defined]
+    key, raw = bus.kv.puts[0]  # type: ignore[attr-defined]
+    assert key.startswith("ctrl.branch_cap.answer.")
+    payload = json.loads(raw)
+    assert payload["answer"] == {"kind": "option", "idx": 2}
+
+    # stale card: timestamp no longer current -> nothing queued
+    obs._bc_card_ts = "9999999999"
+    asyncio.run(obs.handle_callback("42", 22, "bca:1703500000:0"))
+    assert len(bus.kv.puts) == 1  # type: ignore[attr-defined]
+
+
+def test_bcap_free_text_armed_then_queued():
+    """✍️ arms the chat; the next plain message becomes the free-text
+    answer; any explicit command cancels the arming."""
+    import json
+
+    bus = _kv_bus()
+    obs = _observer(bus)
+    obs._pending_control = {}
+    obs._bc_card_ts = "1703500000"
+    asyncio.run(obs.handle_callback("42", 22, "bcf:1703500000:0"))
+    assert "42" in obs._pending_control
+    assert any("send the text now" in m[1] for m in obs.bot.sent)
+
+    # plain message while armed -> queued as free text
+    asyncio.run(obs.handle_command("42", "cap 5"))
+    assert "42" not in obs._pending_control
+    assert len(bus.kv.puts) == 1  # type: ignore[attr-defined]
+    payload = json.loads(bus.kv.puts[0][1])  # type: ignore[attr-defined]
+    assert payload["answer"] == {"kind": "text", "text": "cap 5"}
+
+    # re-arm, then an explicit command cancels instead of queueing
+    asyncio.run(obs.handle_callback("42", 22, "bcf:1703500000:0"))
+    assert "42" in obs._pending_control
+    asyncio.run(obs.handle_command("42", "/nope"))
+    assert "42" not in obs._pending_control
+    assert len(bus.kv.puts) == 1  # type: ignore[attr-defined]

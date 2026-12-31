@@ -1771,12 +1771,20 @@ class Orchestrator:
         # Agent asked a clarifying question: surface it to the human.
         snapshot.question = action.reason
         snapshot.question_role = action.role
+        # Numbered options (if the agent gave any) ride along so the
+        # Telegram card renders buttons 1..N plus a free-text escape.
+        snapshot.options = list(action.options)
         snapshot.record("task.question", action.reason)
         await self.bus.put_snapshot(snapshot)
+        options_txt = ""
+        if action.options:
+            options_txt = " | options: " + "; ".join(
+                f"{i + 1}) {opt}" for i, opt in enumerate(action.options)
+            )
         await self.bus.emit_event(
             snapshot,
             "task.question",
-            f"question: {action.reason} — /answer {snapshot.task_id} <text>",
+            f"question: {action.reason}{options_txt} — /answer {snapshot.task_id} <text>",
         )
 
     async def _select_strategy(self, snapshot: TaskSnapshot, failed_edge: str = "") -> None:

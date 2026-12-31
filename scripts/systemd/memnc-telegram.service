@@ -1,0 +1,17 @@
+[Unit]
+Description=memnc telegram observer (task mirror + interactive branch-cap cards)
+After=network-online.target
+
+[Service]
+Type=simple
+WorkingDirectory=%h/memnc
+ExecStart=%h/memnc/scripts/telegram-bot.sh
+Restart=on-failure
+RestartSec=10
+Environment=PYTHONUNBUFFERED=1
+# Keep the bot token out of the journal.
+StandardOutput=journal
+StandardError=journal
+
+[Install]
+WantedBy=default.target

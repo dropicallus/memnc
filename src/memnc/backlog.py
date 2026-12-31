@@ -30,6 +30,12 @@ BACKLOG_DONE = "done"
 BACKLOG_FAILED = "failed"
 BACKLOG_TERMINAL = {BACKLOG_DONE, BACKLOG_FAILED}
 
+# A watch timeout is not a task failure (T3.20): when the watcher window
+# expires but the mesh task is still alive (non-terminal state), the entry is
+# parked as "stalled". Stalled keeps the mesh task id, spends no attempt and
+# is re-watched (never resubmitted) on the next driver tick.
+BACKLOG_STALLED = "stalled"
+
 MAX_ATTEMPTS = 3
 
 # How long the driver waits for one submitted mesh task before it treats the
@@ -125,7 +131,7 @@ class BacklogTask(BaseModel):
     title: str
     prompt: str = ""
     deps: list[str] = Field(default_factory=list)
-    status: str = "planned"  # planned | claimed | done | failed
+    status: str = "planned"  # planned | claimed | stalled | done | failed
     claimant: str = ""
     claimed_at: str = ""
     attempts: int = 0
@@ -137,6 +143,11 @@ class BacklogTask(BaseModel):
     # 14.14 per-task harness: forwarded into the TaskSubmission the driver
     # builds ("" = node default Settings.harness_coder).
     harness: str = ""
+    # Branch-cap drain marker: a cleanup task that consolidates/lands open
+    # mem-* branches. The driver's branch-cap gate EXEMPTS cleanup tasks —
+    # they stay claimable even when the cap is reached, otherwise the drain
+    # would deadlock against its own trigger. See memnc.branch_cap.
+    cleanup: bool = False
     created_at: str = Field(default_factory=_now)
     updated_at: str = Field(default_factory=_now)
 
@@ -168,6 +179,7 @@ class BacklogStore:
         prefer_node: str = "",
         strong_retry: bool = False,
         harness: str = "",
+        cleanup: bool = False,
     ) -> BacklogTask:
         task = BacklogTask(
             title=title,
@@ -177,6 +189,7 @@ class BacklogStore:
             prefer_node=prefer_node,
             strong_retry=strong_retry,
             harness=harness,
+            cleanup=cleanup,
         )
         kv = await self._ensure_kv()
         await kv.put(task.id, task.model_dump_json().encode())
@@ -233,10 +246,20 @@ class BacklogStore:
         except (KeyError, NotFoundError):
             return None
         task = BacklogTask.model_validate_json(entry.value)
-        # planned = free; claimed = only stealable once the claim is stale
-        if task.status != "planned" and not (task.status == "claimed" and _is_stale_claimed(task)):
+        # planned = free; claimed = only stealable once the claim is stale;
+        # stalled = parked with a live mesh task, claimable for re-watch only.
+        claimable = (
+            task.status == "planned"
+            or (task.status == "claimed" and _is_stale_claimed(task))
+            or (task.status == BACKLOG_STALLED and bool(task.mesh_task_id))
+        )
+        if not claimable:
             return None
-        task.status = "claimed"
+        if task.status != BACKLOG_STALLED:
+            # Re-claiming a stalled entry keeps the stalled status: the driver
+            # uses it to re-watch the existing mesh task instead of submitting
+            # a second run (T3.20).
+            task.status = "claimed"
         task.claimant = claimant
         task.claimed_at = _now()
         try:
@@ -321,19 +344,19 @@ class BacklogStore:
             await kv.put(task_id, by_id[task_id].model_dump_json().encode())
         return cascaded
 
-    async def next_claimable(
+    async def _find_claimable_candidate(
         self,
-        claimant: str,
         dep_checker: Callable[[str], Awaitable[bool]] | None = None,
     ) -> BacklogTask | None:
-        """First planned task whose deps are all satisfied; claims it atomically.
+        """First claimable task WITHOUT claiming it (for gate inspection).
 
-        A dep is satisfied when it is a done backlog entry, or when the
-        optional ``dep_checker`` accepts it (used by the driver to resolve
-        deps that reference mesh task ids; see
-        docs/roadmap.md).
+        Cleanup tasks sort first (drain priority): the branch-cap gate must be
+        able to see and claim a cleanup task even when the cap is reached, so
+        the drain is never blocked behind regular work. Relative order within
+        each group is preserved.
         """
         tasks = await self.list()
+        tasks = [t for t in tasks if t.cleanup] + [t for t in tasks if not t.cleanup]
         done_ids = {t.id for t in tasks if t.status == BACKLOG_DONE}
 
         async def satisfied(dep: str) -> bool:
@@ -348,7 +371,9 @@ class BacklogStore:
             return False
 
         for task in tasks:
-            if task.status != "planned" and not (
+            if task.status == BACKLOG_STALLED and task.mesh_task_id:
+                pass  # re-watch candidate: claim() enforces the mesh-id rule
+            elif task.status != "planned" and not (
                 task.status == "claimed" and _is_stale_claimed(task)
             ):
                 continue
@@ -359,10 +384,35 @@ class BacklogStore:
                     break
             if not deps_ok:
                 continue
-            claimed = await self.claim(task.id, claimant)
-            if claimed is not None:
-                return claimed
+            return task
         return None
+
+    async def peek_next_claimable(
+        self,
+        dep_checker: Callable[[str], Awaitable[bool]] | None = None,
+    ) -> BacklogTask | None:
+        """Next claimable task without claiming — used by the branch-cap gate
+        to decide whether the next work is a cleanup drain (allowed at cap) or
+        regular work (blocked at cap). Does NOT mutate claim state.
+        """
+        return await self._find_claimable_candidate(dep_checker)
+
+    async def next_claimable(
+        self,
+        claimant: str,
+        dep_checker: Callable[[str], Awaitable[bool]] | None = None,
+    ) -> BacklogTask | None:
+        """First planned task whose deps are all satisfied; claims it atomically.
+
+        A dep is satisfied when it is a done backlog entry, or when the
+        optional ``dep_checker`` accepts it (used by the driver to resolve
+        deps that reference mesh task ids; see
+        docs/roadmap.md). Cleanup tasks are preferred (drain priority).
+        """
+        candidate = await self._find_claimable_candidate(dep_checker)
+        if candidate is None:
+            return None
+        return await self.claim(candidate.id, claimant)
 
 
 def should_strong_retry(task: BacklogTask, strong_node: str) -> bool:

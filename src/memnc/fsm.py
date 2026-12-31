@@ -49,6 +49,9 @@ class Event:
     reason: str = ""
     result_id: str | None = None
     role: Role | None = None  # ask/answer: which role asked or is resumed
+    # ask events: numbered options for the human (rendered as Telegram
+    # buttons, 1:1). Empty = free-form question, answer via free text.
+    options: tuple[str, ...] = ()
     # DAG scheduler hints. ``all_steps_done`` advances CODING -> CRITIQUE;
     # ``exhausted`` stops re-auctioning a failed step and fails the task.
     all_steps_done: bool = False
@@ -60,6 +63,9 @@ class Action:
     type: ActionType
     role: Role | None = None
     reason: str = ""
+    # ask actions: numbered options carried through to the snapshot so the
+    # Telegram card can render them as buttons (1:1 with the list order).
+    options: tuple[str, ...] = ()
 
 
 def done_block_reason(snapshot: Any) -> str:
@@ -179,7 +185,7 @@ def _ask(state: TaskState, event: Event) -> Transition:
         return Transition(state)
     return Transition(
         TaskState.WAIT_INPUT,
-        (Action("ask", role=event.role, reason=event.reason),),
+        (Action("ask", role=event.role, reason=event.reason, options=event.options),),
         attempt_reset=True,
     )
 
