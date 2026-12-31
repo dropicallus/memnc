@@ -123,8 +123,19 @@ class TestGenerator:
         op_part = conf.split("nkey:")[2].split("nkey:")[0]
         assert "mesh.task.submit" in op_part
         assert "mesh.control" in op_part
+        # the backlog driver (operator identity) publishes branch-cap cards
+        assert "mesh.control.>" in op_part
         # operator must NOT get the blanket control plane
-        assert "mesh.>" not in op_part
+        assert "mesh.>'" not in op_part
+        assert '"mesh.>"' not in op_part
+
+    def test_only_telegram_nodes_read_branch_cap_events(self, tmp_path: Path) -> None:
+        generate_config("alpha", ["node-b", "node-b-telegram"], tmp_path)
+        assert "mesh.control.branch_cap" not in _node_subs("node-b")
+        assert "mesh.control.branch_cap" in _node_subs("node-b-telegram")
+        conf = (tmp_path / "nats.conf").read_text()
+        telegram_part = conf.split("nkey:")[4].split("nkey:")[0]
+        assert "mesh.control.branch_cap" in telegram_part
 
     def test_node_scopes_match_schema_subjects(self, tmp_path: Path):
         """Worker egress must cover the subjects schema.py actually uses."""
